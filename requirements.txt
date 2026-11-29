@@ -92,8 +92,6 @@ cymem==2.0.13
     #   preshed
     #   spacy
     #   thinc
-decorator==4.4.2
-    # via moviepy
 defusedxml==0.7.1
     # via
     #   nltk
@@ -217,10 +215,6 @@ idna==3.15
     #   httpx
     #   requests
     #   yarl
-imageio==2.37.3
-    # via moviepy
-imageio-ffmpeg==0.6.0
-    # via moviepy
 iniconfig==2.3.0
     # via pytest
 jinja2==3.1.6
@@ -274,8 +268,6 @@ matplotlib==3.10.8
     #   seaborn
 mdurl==0.1.2
     # via markdown-it-py
-moviepy==1.0.3
-    # via mega-rag-chatbot
 msgpack==1.2.3
     # via cachecontrol
 multidict==6.4.4
@@ -292,18 +284,14 @@ murmurhash==1.0.15
     #   thinc
 mutagen==1.47.0
     # via mega-rag-chatbot
-networkx==3.4.2
-    # via mega-rag-chatbot
 nltk==3.10.4
     # via mega-rag-chatbot
 numpy==2.4.3
     # via
     #   blis
     #   contourpy
-    #   imageio
     #   matplotlib
     #   mega-rag-chatbot
-    #   moviepy
     #   pandas
     #   scikit-learn
     #   scipy
@@ -351,7 +339,6 @@ pdfplumber==0.11.9
     # via mega-rag-chatbot
 pillow==13.0.0
     # via
-    #   imageio
     #   matplotlib
     #   pdfplumber
     #   reportlab
@@ -381,8 +368,6 @@ preshed==3.0.13
     # via
     #   spacy
     #   thinc
-proglog==0.1.12
-    # via moviepy
 propcache==0.4.1
     # via
     #   aiohttp
@@ -414,8 +399,6 @@ pyasn1-modules==0.4.2
     # via google-auth
 pycparser==3.0 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
     # via cffi
-pycryptodomex==3.23.0
-    # via mega-rag-chatbot
 pydantic==2.11.10
     # via
     #   cohere
@@ -492,7 +475,6 @@ requests==2.33.0
     #   huggingface-hub
     #   langsmith
     #   mega-rag-chatbot
-    #   moviepy
     #   pinecone-plugin-assistant
     #   pip-audit
     #   requests-toolbelt
@@ -572,17 +554,14 @@ tqdm==4.67.1
     # via
     #   huggingface-hub
     #   mega-rag-chatbot
-    #   moviepy
     #   nltk
     #   openai
-    #   proglog
     #   spacy
     #   transformers
 transformers==4.53.3
     # via mega-rag-chatbot
 typer==0.16.0
     # via
-    #   mega-rag-chatbot
     #   spacy
     #   weasel
 types-requests==2.33.0.20260327
@@ -629,9 +608,7 @@ wasabi==1.1.3
 weasel==1.0.0
     # via spacy
 websockets==15.0.1
-    # via
-    #   langsmith
-    #   mega-rag-chatbot
+    # via langsmith
 wrapt==2.1.2
     # via smart-open
 xxhash==3.6.0
