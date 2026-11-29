@@ -39,6 +39,7 @@ jest.mock("@/utils/server/auditLog", () => ({
 jest.mock("@/utils/server/blacklist", () => ({
   isEmailBlacklisted: jest.fn().mockResolvedValue(false),
   checkEmailBlacklist: jest.fn().mockResolvedValue({ blocked: false }),
+  isLoginBlockedByBlacklist: jest.fn().mockResolvedValue(false),
 }));
 
 jest.mock("@/utils/server/titleCatalog", () => ({
