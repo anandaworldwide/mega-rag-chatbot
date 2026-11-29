@@ -86,6 +86,7 @@ jest.mock("jsonwebtoken", () => ({
 jest.mock("@/utils/server/blacklist", () => ({
   isEmailBlacklisted: jest.fn().mockResolvedValue(false),
   isLoginBlockedByBlacklist: jest.fn().mockResolvedValue(false),
+  getLoginBlacklistGate: jest.fn().mockResolvedValue({ listed: false, unavailable: false }),
 }));
 
 jest.mock("@/utils/server/auditLog", () => ({
@@ -131,7 +132,7 @@ describe("Login API", () => {
   it("returns access denied when email is blacklisted", async () => {
     process.env.SITE_ID = "test-site";
     const blacklist = await import("@/utils/server/blacklist");
-    jest.mocked(blacklist.isLoginBlockedByBlacklist).mockResolvedValueOnce(true);
+    jest.mocked(blacklist.getLoginBlacklistGate).mockResolvedValueOnce({ listed: true, unavailable: false });
 
     const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
       method: "POST",
@@ -146,6 +147,31 @@ describe("Login API", () => {
 
     expect(res.statusCode).toBe(403);
     expect(res._getJSONData()).toEqual({ message: "Access denied. Please contact your administrator." });
+  });
+
+  it("returns 503 when the blacklist cannot be loaded", async () => {
+    process.env.SITE_ID = "test-site";
+    const blacklist = await import("@/utils/server/blacklist");
+    const { writeAuditLog } = await import("@/utils/server/auditLog");
+    jest.mocked(blacklist.getLoginBlacklistGate).mockResolvedValueOnce({ listed: false, unavailable: true });
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "POST",
+      body: {
+        email: "user@example.com",
+        password: "secret12",
+        redirect: "/",
+      },
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(503);
+    expect(res._getJSONData()).toEqual({ message: "Login is temporarily unavailable" });
+    expect(writeAuditLog).toHaveBeenCalledWith(req, "blacklist_unavailable", "user@example.com", {
+      endpoint: "login",
+    });
+    expect(writeAuditLog).not.toHaveBeenCalledWith(req, "blacklist_block", expect.anything(), expect.anything());
   });
 
   it("should validate password presence", async () => {
@@ -200,9 +226,13 @@ describe("Login API", () => {
     });
   });
 
-  it.each(["//evil.example", "//evil.example/phish", "/%2F%2Fevil.example", "https://evil.example/phish"])(
-    "rejects open-redirect target %s",
-    async (redirect) => {
+  it.each([
+    "//evil.example",
+    "//evil.example/phish",
+    "/%2F%2Fevil.example",
+    "https://evil.example/phish",
+    "\\\\evil.example",
+  ])("rejects open-redirect target %s", async (redirect) => {
       const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
         method: "POST",
         body: {
@@ -220,6 +250,42 @@ describe("Login API", () => {
       });
     }
   );
+
+  it("allows a relative path when :// appears only in the query string", async () => {
+    const mockEmail = "user@example.com";
+    const mockPassword = "validpass123";
+    const mockUserData = {
+      passwordHash: "mock-hash",
+      role: "user",
+      entitlements: { basic: true },
+      inviteStatus: "accepted",
+    };
+    const mockJwt = "mock-jwt";
+
+    (firestoreGet as jest.Mock).mockResolvedValue({
+      exists: true,
+      data: () => mockUserData,
+    });
+    (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+    (jwt.sign as jest.Mock).mockReturnValue(mockJwt);
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "POST",
+      body: {
+        email: mockEmail,
+        password: mockPassword,
+        redirect: "/search?q=https://example.com/doc",
+      },
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res._getJSONData()).toMatchObject({
+      message: "Authenticated",
+      redirect: "/search?q=https://example.com/doc",
+    });
+  });
 
   it("should authenticate valid email and password", async () => {
     const mockEmail = "user@example.com";

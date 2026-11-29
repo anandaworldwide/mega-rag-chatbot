@@ -269,6 +269,14 @@ describe("isEmailBlacklisted (S3-backed)", () => {
     nowSpy.mockRestore();
   });
 
+  it("reports login unavailable when S3_BUCKET_NAME is missing and there is no last-good copy", async () => {
+    delete process.env.S3_BUCKET_NAME;
+    const { getLoginBlacklistGate, isLoginBlockedByBlacklist } = await import("@/utils/server/blacklist");
+    const gate = await getLoginBlacklistGate("user@x.com", "login-site");
+    expect(gate).toEqual({ listed: false, unavailable: true });
+    await expect(isLoginBlockedByBlacklist("user@x.com", "login-site")).resolves.toBe(true);
+  });
+
   it("treats NoSuchKey as empty list", async () => {
     const err = Object.assign(new Error("not found"), { name: "NoSuchKey" });
     mockSend.mockRejectedValueOnce(err);

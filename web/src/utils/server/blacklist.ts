@@ -273,12 +273,31 @@ export async function isEmailBlacklisted(email: string, siteId: string): Promise
 }
 
 /**
- * Login and account-creation paths: deny when the address is listed or when the
- * blacklist cannot be loaded and there is no last-good cache.
+ * Login cookie-issue paths (`/api/login`, loginWithPassword, magicLogin,
+ * verifyMagicLink): deny when the address is listed or when the blacklist
+ * cannot be loaded and there is no last-good cache.
+ *
+ * requestLoginLink, verifyAccess, admin invite/approval paths, and JWT
+ * session re-checks still use isEmailBlacklisted / checkEmailBlacklist and
+ * fail open on S3 errors.
  */
 export async function isLoginBlockedByBlacklist(email: string, siteId: string): Promise<boolean> {
   const result = await checkEmailBlacklist(email, siteId);
   return result.blocked || result.failed;
+}
+
+export type LoginBlacklistGate = {
+  listed: boolean;
+  unavailable: boolean;
+};
+
+/**
+ * Distinguishes a listed address from a blacklist outage so login can return
+ * 403 vs 503. unavailable is true only when S3 failed and there is no last-good copy.
+ */
+export async function getLoginBlacklistGate(email: string, siteId: string): Promise<LoginBlacklistGate> {
+  const result = await checkEmailBlacklist(email, siteId);
+  return { listed: result.blocked, unavailable: result.failed };
 }
 
 export type BlacklistTextResult = {

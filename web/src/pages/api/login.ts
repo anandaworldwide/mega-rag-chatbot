@@ -10,7 +10,7 @@ import { withApiMiddleware } from "@/utils/server/apiMiddleware";
 import { db } from "@/services/firebase";
 import { getUsersCollectionName } from "@/utils/server/firestoreUtils";
 import { firestoreGet } from "@/utils/server/firestoreRetryUtils";
-import { isLoginBlockedByBlacklist } from "@/utils/server/blacklist";
+import { getLoginBlacklistGate } from "@/utils/server/blacklist";
 import { writeAuditLog } from "@/utils/server/auditLog";
 import { clearLibraryAccessCookies } from "@/utils/server/libraryAccess";
 
@@ -43,7 +43,15 @@ function sanitizeLoginRedirect(redirect: unknown): string | null {
   if (!decoded.startsWith("/") || decoded.startsWith("//")) {
     return null;
   }
-  if (decoded.includes("://")) {
+  try {
+    const parsed = new URL(decoded, "https://login.invalid");
+    if (parsed.protocol !== "https:" || parsed.host !== "login.invalid") {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+  } catch {
     return null;
   }
   return decoded;
@@ -92,9 +100,16 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     console.log("Received login request for email:", sanitizedEmail, "with redirect:", sanitizedRedirect);
 
     const siteIdLogin = process.env.SITE_ID;
-    if (siteIdLogin && (await isLoginBlockedByBlacklist(sanitizedEmail, siteIdLogin))) {
-      await writeAuditLog(req, "blacklist_block", sanitizedEmail, { endpoint: "login" });
-      return res.status(403).json({ message: "Access denied. Please contact your administrator." });
+    if (siteIdLogin) {
+      const gate = await getLoginBlacklistGate(sanitizedEmail, siteIdLogin);
+      if (gate.listed) {
+        await writeAuditLog(req, "blacklist_block", sanitizedEmail, { endpoint: "login" });
+        return res.status(403).json({ message: "Access denied. Please contact your administrator." });
+      }
+      if (gate.unavailable) {
+        await writeAuditLog(req, "blacklist_unavailable", sanitizedEmail, { endpoint: "login" });
+        return res.status(503).json({ message: "Login is temporarily unavailable" });
+      }
     }
 
     if (!db) {
