@@ -268,6 +268,8 @@ describe("Login API", () => {
     });
     (bcrypt.compare as jest.Mock).mockResolvedValue(true);
     (jwt.sign as jest.Mock).mockReturnValue(mockJwt);
+    (getUsersCollectionName as jest.Mock).mockReturnValue("users");
+    process.env.SECURE_TOKEN = "test-secret";
 
     const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
       method: "POST",
