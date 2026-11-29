@@ -72,6 +72,24 @@ function isAllowedAudioContentType(contentType: string): boolean {
   );
 }
 
+function inferAudioContentTypeFromKey(key: string): string {
+  const lower = key.toLowerCase();
+  if (lower.endsWith(".mp3")) return "audio/mpeg";
+  if (lower.endsWith(".wav")) return "audio/wav";
+  if (lower.endsWith(".m4a")) return "audio/mp4";
+  if (lower.endsWith(".aac")) return "audio/aac";
+  if (lower.endsWith(".ogg")) return "audio/ogg";
+  if (lower.endsWith(".flac")) return "audio/flac";
+  return "audio/mpeg";
+}
+
+function resolveAudioContentType(s3ContentType: string | undefined, key: string): string {
+  if (s3ContentType && s3ContentType.trim()) {
+    return s3ContentType;
+  }
+  return inferAudioContentTypeFromKey(key);
+}
+
 /**
  * Generates a signed URL for audio file access from S3 with security validation
  * @param audioS3Key - The S3 key for the audio file (e.g., "public/audio/library/filename.mp3")
@@ -244,9 +262,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       });
       const headResponse = await s3Client.send(headCommand);
 
-      // Verify content type is audio or binary/octet-stream (common for older uploads)
-      if (!headResponse.ContentType || !isAllowedAudioContentType(headResponse.ContentType)) {
-        console.warn(`Audio content-type validation failed: ${fullS3Key} has type ${headResponse.ContentType}`);
+      // Missing S3 ContentType: infer from the key extension, else audio/mpeg.
+      const effectiveType = resolveAudioContentType(headResponse.ContentType, fullS3Key);
+      if (!isAllowedAudioContentType(effectiveType)) {
+        console.warn(`Audio content-type validation failed: ${fullS3Key} has type ${effectiveType}`);
         return res.status(400).json({
           message: "File is not an audio document",
           actualType: headResponse.ContentType || "missing",

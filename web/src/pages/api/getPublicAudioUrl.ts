@@ -63,6 +63,24 @@ function isAllowedAudioContentType(contentType: string): boolean {
   );
 }
 
+function inferAudioContentTypeFromKey(key: string): string {
+  const lower = key.toLowerCase();
+  if (lower.endsWith(".mp3")) return "audio/mpeg";
+  if (lower.endsWith(".wav")) return "audio/wav";
+  if (lower.endsWith(".m4a")) return "audio/mp4";
+  if (lower.endsWith(".aac")) return "audio/aac";
+  if (lower.endsWith(".ogg")) return "audio/ogg";
+  if (lower.endsWith(".flac")) return "audio/flac";
+  return "audio/mpeg";
+}
+
+function resolveAudioContentType(s3ContentType: string | undefined, key: string): string {
+  if (s3ContentType && s3ContentType.trim()) {
+    return s3ContentType;
+  }
+  return inferAudioContentTypeFromKey(key);
+}
+
 /**
  * Generates a public (non-expiring) URL for audio files intended for copying/sharing
  * This endpoint is specifically for generating URLs that will be copied to clipboard
@@ -125,9 +143,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       });
       const headResponse = await s3Client.send(headCommand);
 
-      if (!headResponse.ContentType || !isAllowedAudioContentType(headResponse.ContentType)) {
+      const effectiveType = resolveAudioContentType(headResponse.ContentType, fullS3Key);
+      if (!isAllowedAudioContentType(effectiveType)) {
         console.warn(
-          `Audio content-type validation failed for public URL: ${fullS3Key} has type ${headResponse.ContentType}`
+          `Audio content-type validation failed for public URL: ${fullS3Key} has type ${effectiveType}`
         );
         return res.status(400).json({
           message: "File is not an audio document",

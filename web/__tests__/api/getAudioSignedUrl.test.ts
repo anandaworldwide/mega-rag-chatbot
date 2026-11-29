@@ -397,6 +397,27 @@ describe("/api/getAudioSignedUrl", () => {
       expect(res.statusCode).toBe(200);
     });
 
+    it("infers audio/mpeg from the key when S3 ContentType is missing", async () => {
+      mockS3Client.send.mockResolvedValue({});
+
+      const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+        method: "POST",
+        headers: {
+          authorization: "Bearer valid-jwt-token",
+        },
+        body: {
+          audioS3Key: "talk.mp3",
+          uuid: "123e4567-e89b-12d3-a456-426614174000",
+          docId: "doc-1",
+        },
+      });
+
+      await handler(req, res);
+
+      expect(res.statusCode).toBe(200);
+      expect(getSignedUrl).toHaveBeenCalled();
+    });
+
     it("should reject video/mpeg even though the subtype contains mpeg", async () => {
       mockS3Client.send.mockResolvedValue({
         ContentType: "video/mpeg",
