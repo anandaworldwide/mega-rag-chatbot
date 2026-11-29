@@ -30,11 +30,6 @@ const nextConfig = {
   webpack: (config, { dev, isServer }) => {
     config.experiments = { ...config.experiments, topLevelAwait: true };
 
-    // Ensure 'onnxruntime-node' is treated as external in the server build
-    if (isServer) {
-      config.externals = [...config.externals, "onnxruntime-node"];
-    }
-
     if (dev && !isServer) {
       // Disable optimization in development mode if needed (check if necessary)
       // config.optimization = {
@@ -91,8 +86,6 @@ const nextConfig = {
       },
     ],
   },
-  // External packages for server components (moved from experimental in Next.js 15)
-  serverExternalPackages: ["onnxruntime-node"],
 };
 
 export default nextConfig;
