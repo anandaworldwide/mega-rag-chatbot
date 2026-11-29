@@ -241,10 +241,55 @@ describe("sanitizeChatHistory", () => {
     [{}, "History must be an array"],
     [[{ role: "system", content: "hi" }], "History role must be user or assistant"],
     [[{ role: "user", content: 12 }], "History content must be a string"],
-    [[{ role: "user", content: "" }], "Question cannot be empty"],
-    [Array.from({ length: 41 }, () => ({ role: "user", content: "hi" })), "History exceeds maximum"],
+    [[{ role: "user", content: "" }], "History message cannot be empty"],
   ])("rejects malformed history %j", (history, messagePart) => {
     expect(() => sanitizeChatHistory(history)).toThrow(messagePart);
+  });
+
+  it("drops an empty assistant turn after a stopped answer", () => {
+    const result = sanitizeChatHistory([
+      { role: "user", content: "What is Kriya?" },
+      { role: "assistant", content: "A meditation path." },
+      { role: "assistant", content: "" },
+      { role: "user", content: "Tell me more." },
+    ]);
+    expect(result).toEqual([
+      { role: "user", content: "What is Kriya?" },
+      { role: "assistant", content: "A meditation path." },
+      { role: "user", content: "Tell me more." },
+    ]);
+  });
+
+  it("keeps the newest 40 messages when history is longer", () => {
+    const history = Array.from({ length: 41 }, (_, i) => ({
+      role: i % 2 === 0 ? "user" : "assistant",
+      content: `turn-${i}`,
+    }));
+    const result = sanitizeChatHistory(history);
+    expect(result).toHaveLength(40);
+    expect(result?.[0]).toEqual({ role: "assistant", content: "turn-1" });
+    expect(result?.[39]).toEqual({ role: "user", content: "turn-40" });
+  });
+
+  it("truncates a long assistant answer instead of rejecting it", () => {
+    const longAnswer = `${"A".repeat(4001)}\n- item`;
+    const result = sanitizeChatHistory([
+      { role: "user", content: "Summarize this." },
+      { role: "assistant", content: longAnswer },
+    ]);
+    expect(result).toHaveLength(2);
+    expect(result?.[1].role).toBe("assistant");
+    expect(result?.[1].content.length).toBe(4000);
+    expect(result?.[1].content.startsWith("A")).toBe(true);
+  });
+
+  it("keeps Markdown and newlines in assistant text", () => {
+    const markdown = "Line one.\n\n- item **one**\n- item `two`\n\n[link](/path)";
+    const result = sanitizeChatHistory([
+      { role: "user", content: "Show a list." },
+      { role: "assistant", content: markdown },
+    ]);
+    expect(result?.[1].content).toBe(markdown);
   });
 });
 

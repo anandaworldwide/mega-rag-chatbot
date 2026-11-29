@@ -330,24 +330,25 @@ export type SanitizedQuestionPair = {
  */
 export function validateAndSanitizeQuestion(
   question: string,
-  maxLength: number = 4000
+  maxLength: number = 4000,
+  errorNoun: string = "Question"
 ): SanitizedQuestionPair {
   if (typeof question !== "string") {
-    throw new Error("Question must be a string");
+    throw new Error(`${errorNoun} must be a string`);
   }
 
   // Check UTF-8 validity
   if (!isValidUTF8(question)) {
-    throw new Error("Question contains invalid UTF-8 encoding");
+    throw new Error(`${errorNoun} contains invalid UTF-8 encoding`);
   }
 
   // Check length
   if (question.length === 0) {
-    throw new Error("Question cannot be empty");
+    throw new Error(`${errorNoun} cannot be empty`);
   }
 
   if (question.length > maxLength) {
-    throw new Error(`Question exceeds maximum length of ${maxLength} characters`);
+    throw new Error(`${errorNoun} exceeds maximum length of ${maxLength} characters`);
   }
 
   const display = sanitizeUserText(question, {
@@ -369,15 +370,34 @@ export function validateAndSanitizeQuestion(
     .trim();
 
   if (display.length === 0 || model.length === 0) {
-    throw new Error("Question cannot be empty");
+    throw new Error(`${errorNoun} cannot be empty`);
   }
   return { display, model };
 }
 
 /**
- * Validates client-supplied chat history. The latest question is sanitized
- * separately; history must use the same rules so prompt-injection strings
- * cannot arrive only on prior turns.
+ * Lighter sanitizer for prior assistant turns: keep newlines and Markdown,
+ * still strip control characters and script-injection patterns.
+ */
+function sanitizeAssistantHistoryText(input: string): string {
+  if (!isValidUTF8(input)) {
+    throw new Error("History message contains invalid UTF-8 encoding");
+  }
+  let sanitized = input;
+  // Keep newline (0x0A) and tab (0x09). Strip other C0 controls and DEL.
+  // eslint-disable-next-line no-control-regex
+  sanitized = sanitized.replace(/[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]/g, "");
+  sanitized = sanitized.replace(/<script[^>]*>.*?<\/script>/gi, "");
+  sanitized = sanitized.replace(/on\w+\s*=/gi, "");
+  sanitized = sanitized.replace(/javascript:/gi, "");
+  sanitized = sanitized.replace(/data:text\/html/gi, "");
+  return sanitized;
+}
+
+/**
+ * Validates client-supplied chat history. User turns use the same rules as
+ * the latest question. Assistant turns keep Markdown and newlines, drop empty
+ * stopped answers, truncate over-long text, and keep only the newest messages.
  */
 export function sanitizeChatHistory(
   history: unknown,
@@ -392,12 +412,10 @@ export function sanitizeChatHistory(
 
   const maxMessages = options.maxMessages ?? 40;
   const maxLength = options.maxLength ?? 4000;
-  if (history.length > maxMessages) {
-    throw new Error(`History exceeds maximum of ${maxMessages} messages`);
-  }
+  const recentHistory = history.length > maxMessages ? history.slice(-maxMessages) : history;
 
   const sanitized: ChatMessage[] = [];
-  for (const item of history) {
+  for (const item of recentHistory) {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw new Error("History items must be objects");
     }
@@ -409,7 +427,16 @@ export function sanitizeChatHistory(
     if (typeof content !== "string") {
       throw new Error("History content must be a string");
     }
-    const { model } = validateAndSanitizeQuestion(content, maxLength);
+    if (role === "assistant") {
+      const truncated = content.length > maxLength ? content.slice(0, maxLength) : content;
+      const cleaned = sanitizeAssistantHistoryText(truncated);
+      if (cleaned.trim().length === 0) {
+        continue;
+      }
+      sanitized.push({ role, content: cleaned });
+      continue;
+    }
+    const { model } = validateAndSanitizeQuestion(content, maxLength, "History message");
     sanitized.push({ role, content: model });
   }
   return sanitized;
