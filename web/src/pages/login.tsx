@@ -4,6 +4,7 @@ import type { GetServerSideProps } from "next";
 import { SiteConfig } from "@/types/siteConfig";
 import { getSiteName, getTagline } from "@/utils/client/siteConfig";
 import { fetchWithAuth } from "@/utils/client/tokenManager";
+import { safeInternalPath } from "@/utils/safeInternalPath";
 import AdminApproverSelector from "@/components/AdminApproverSelector";
 import AuthLayout from "@/components/AuthLayout";
 import FeedbackModal from "@/components/FeedbackModal";
@@ -22,6 +23,13 @@ interface PendingRequestInfo {
 }
 
 const SERVER_ERROR_PREFIX = "We're having trouble signing you in due to a server problem.";
+
+function loginRedirectFromLocation(): string | undefined {
+  if (typeof window === "undefined") {
+    return undefined;
+  }
+  return safeInternalPath(new URLSearchParams(window.location.search).get("redirect"));
+}
 
 function buildSupportErrorMessage(contactEmail: string | null): string {
   if (contactEmail) {
@@ -137,10 +145,7 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
         },
         body: JSON.stringify({
           email,
-          redirect:
-            typeof window !== "undefined"
-              ? new URLSearchParams(window.location.search).get("redirect") || undefined
-              : undefined,
+          redirect: loginRedirectFromLocation(),
         }),
       });
 
@@ -226,20 +231,8 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
       });
 
       if (res.ok) {
-        console.log("LOGIN DEBUG: Login successful - redirecting");
-
-        // Use hard redirect to ensure cookies are available for full page load
-        // This ensures AuthGuard sees authenticated state immediately
-        const redirect = new URLSearchParams(window.location.search).get("redirect") || "/";
-        const action = new URLSearchParams(window.location.search).get("action");
-
-        console.log("LOGIN DEBUG: Redirect params - redirect:", redirect, "action:", action);
-
-        // Hard redirect works reliably because it triggers full page load
-        // where cookies are guaranteed to be available
-        const finalRedirect = action === "clone" && redirect !== "/" ? redirect : redirect;
-        console.log("LOGIN DEBUG: Hard redirect to:", finalRedirect);
-        window.location.href = finalRedirect;
+        // Full page load so the session cookie is available to AuthGuard.
+        window.location.href = loginRedirectFromLocation() ?? "/";
       } else if (res.status === 429) {
         setError("Too many attempts. Please try again later.");
         setIsSubmitting(false);
@@ -271,10 +264,7 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
         },
         body: JSON.stringify({
           email,
-          redirect:
-            typeof window !== "undefined"
-              ? new URLSearchParams(window.location.search).get("redirect") || undefined
-              : undefined,
+          redirect: loginRedirectFromLocation(),
         }),
       });
 

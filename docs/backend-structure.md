@@ -130,7 +130,8 @@ API endpoints are defined in `pages/api/` and `app/api/`. Most endpoints are pro
   - **Purpose:** Main endpoint for handling user chat queries. Implements the RAG pipeline.
   - **Auth:** Requires JWT authentication (validated via `appRouterJwtUtils.ts`).
   - **Logic:** Takes user question, history, and selected namespace. Retrieves relevant context from Pinecone, interacts
-    with LLM via LangChain, streams the response, logs interaction to Firestore.
+    with LLM via LangChain, streams the response, logs interaction to Firestore. On a no-login site the stored
+    uuid is the signed visitor cookie. A different body uuid is rejected.
   - **Response:** Streams `StreamingResponseData` containing text chunks, source documents, and related questions.
 
 **Authentication & Authorization:**

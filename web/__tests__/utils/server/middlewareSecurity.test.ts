@@ -117,6 +117,11 @@ describe("middleware security behavior", () => {
     expect(response.status).toBe(403);
   });
 
+  it("does not throw when the query has a bad percent sequence", () => {
+    const response = middleware(makeRequest("/login?%ZZ"));
+    expect(response.status).not.toBe(500);
+  });
+
   it("fails closed with 503 when site config is missing", () => {
     loadSiteConfigSync.mockReturnValue(null);
     const response = middleware(makeRequest("/"));

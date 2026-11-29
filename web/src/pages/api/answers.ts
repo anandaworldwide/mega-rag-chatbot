@@ -24,6 +24,18 @@ import { requireAdminRole } from "@/utils/server/authz";
 import { writeAuditLog } from "@/utils/server/auditLog";
 import { canReadAnswerVisitorFields, isAnswersPageAllowed } from "@/utils/server/answersPageAuth";
 
+const ANSWERS_MAX_PAGE = 1000;
+const ANSWERS_MAX_LIMIT = 50;
+
+function clampAnswersQueryInt(value: string | string[] | undefined, fallback: number, max: number): number {
+  const raw = Array.isArray(value) ? value[0] : value;
+  const parsed = parseInt(raw ?? "", 10);
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    return fallback;
+  }
+  return Math.min(Math.floor(parsed), max);
+}
+
 // Retrieves answers based on specified criteria (page, limit)
 // Returns an array of answers and the total number of pages, sorted by most recent
 async function getAnswers(
@@ -166,8 +178,8 @@ async function handleGetRequest(req: NextApiRequest, res: NextApiResponse) {
     } else {
       // Handle fetching answers with pagination or keyword search
       const { page, limit, q, daysBack } = req.query;
-      const pageNumber = parseInt(page as string) || 1;
-      const limitNumber = parseInt(limit as string) || 10;
+      const pageNumber = clampAnswersQueryInt(page, 1, ANSWERS_MAX_PAGE);
+      const limitNumber = clampAnswersQueryInt(limit, 10, ANSWERS_MAX_LIMIT);
       const searchTerm = typeof q === "string" ? q.trim() : "";
 
       if (searchTerm) {

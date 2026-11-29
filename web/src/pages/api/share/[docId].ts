@@ -1,7 +1,9 @@
 /**
  * Public, read-only share payload.
- * Reads the shared document, then returns display fields for turns in that
- * convId up to the shared timestamp. No uuid, email, IP, or other user data.
+ * Reads the shared document, then returns display fields for the newest
+ * turns in that convId at or before the shared timestamp.
+ * A missing share timestamp returns that one turn only.
+ * No uuid, email, IP, or other user data.
  */
 
 import type { NextApiRequest, NextApiResponse } from "next";
@@ -51,6 +53,38 @@ function timestampSeconds(value: unknown): number | null {
     }
   }
   return null;
+}
+
+function firestoreTimestampBound(value: unknown): unknown | null {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return value;
+  }
+  if (typeof value === "object" && value !== null) {
+    const record = value as { seconds?: unknown; _seconds?: unknown; toDate?: unknown };
+    if (
+      typeof record.toDate === "function" ||
+      typeof record.seconds === "number" ||
+      typeof record._seconds === "number"
+    ) {
+      return value;
+    }
+  }
+  return null;
+}
+
+function compareTurns(left: PublicShareTurn, right: PublicShareTurn): number {
+  const leftSeconds = timestampSeconds(left.timestamp);
+  const rightSeconds = timestampSeconds(right.timestamp);
+  if (leftSeconds == null && rightSeconds == null) {
+    return 0;
+  }
+  if (leftSeconds == null) {
+    return 1;
+  }
+  if (rightSeconds == null) {
+    return -1;
+  }
+  return leftSeconds - rightSeconds;
 }
 
 function toPublicTurn(id: string, data: Record<string, unknown>): PublicShareTurn {
@@ -112,24 +146,24 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     let turns: PublicShareTurn[] = [sharedTurn];
 
     const convId = data.convId;
-    if (typeof convId === "string" && convId.length > 0) {
+    const shareSeconds = timestampSeconds(data.timestamp);
+    const timestampBound = firestoreTimestampBound(data.timestamp);
+    if (typeof convId === "string" && convId.length > 0 && shareSeconds != null && timestampBound != null) {
       const query = db
         .collection(collectionName)
         .where("convId", "==", convId)
-        .orderBy("timestamp", "asc")
+        .where("timestamp", "<=", timestampBound)
+        .orderBy("timestamp", "desc")
         .limit(SHARE_TURN_LIMIT);
 
       const snapshot = await firestoreQueryGet(query, "share conversation turns", `convId: ${convId}`);
-      const shareSeconds = timestampSeconds(data.timestamp);
       const convTurns = (snapshot?.docs || [])
         .map((doc: { id: string; data: () => Record<string, unknown> }) => toPublicTurn(doc.id, doc.data() || {}))
         .filter((turn: PublicShareTurn) => {
-          if (shareSeconds == null) {
-            return true;
-          }
           const turnSeconds = timestampSeconds(turn.timestamp);
-          return turnSeconds == null || turnSeconds <= shareSeconds;
-        });
+          return turnSeconds != null && turnSeconds <= shareSeconds;
+        })
+        .sort(compareTurns);
 
       if (convTurns.length > 0) {
         turns = convTurns;

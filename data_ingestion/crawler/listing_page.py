@@ -34,6 +34,21 @@ _LISTING_TITLE_PREFIXES = (
     "healing prayers blog",
     "questions and answers:",
 )
+_QA_TITLE_PREFIX = "questions and answers:"
+_QA_ARCHIVE_SEGMENTS = {"ask", "ask-category", "questions-and-answers"}
+
+
+def _path_segments(url: str) -> list[str]:
+    parsed = urlparse(url if "://" in url else f"https://{url}")
+    return [part for part in parsed.path.lower().split("/") if part]
+
+
+def _qa_title_is_archive(url: str) -> bool:
+    """True for an ask archive path, false for a content or blog article."""
+    segments = _path_segments(url)
+    if "content" in segments or "blog" in segments:
+        return False
+    return any(segment in _QA_ARCHIVE_SEGMENTS for segment in segments)
 
 
 def is_listing_page(title: str, url: str) -> bool:
@@ -46,7 +61,11 @@ def is_listing_page(title: str, url: str) -> bool:
         or _SEARCHED_FOR.search(lowered)
     ):
         return True
-    if any(lowered.startswith(prefix) for prefix in _LISTING_TITLE_PREFIXES):
+    for prefix in _LISTING_TITLE_PREFIXES:
+        if not lowered.startswith(prefix):
+            continue
+        if prefix == _QA_TITLE_PREFIX and not _qa_title_is_archive(url):
+            continue
         return True
     return url_is_listing(url)
 

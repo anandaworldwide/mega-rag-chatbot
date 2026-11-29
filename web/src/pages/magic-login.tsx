@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 import Head from "next/head";
 import Link from "next/link";
 import { useRouter } from "next/router";
+import { safeInternalPath } from "@/utils/safeInternalPath";
 
 export default function MagicLoginPage() {
   const router = useRouter();
@@ -31,23 +32,18 @@ export default function MagicLoginPage() {
         await initializeTokenManager();
 
         // Redirect to intended page or home after a short delay
-        let target = "/";
-        if (typeof redirect === "string") {
-          // If redirect came double-encoded (e.g., %252Fanswers?page%3D2), decode twice defensively
-          let decoded = redirect;
-          try {
-            decoded = decodeURIComponent(decoded);
-          } catch {
-            // Ignore decode errors - use value as-is
-          }
-          try {
-            decoded = decodeURIComponent(decoded);
-          } catch {
-            // Ignore decode errors - use value as-is
-          }
-          // Only allow internal redirects
-          if (decoded.startsWith("/")) target = decoded;
+        let decoded = typeof redirect === "string" ? redirect : "";
+        try {
+          decoded = decodeURIComponent(decoded);
+        } catch {
+          // Keep the query value when it is not encoded.
         }
+        try {
+          decoded = decodeURIComponent(decoded);
+        } catch {
+          // A second decode is only for a double-encoded path.
+        }
+        const target = safeInternalPath(decoded) ?? "/";
         setTimeout(() => router.replace(target), 800);
       } catch (e: any) {
         setStatus("error");

@@ -22,6 +22,36 @@ import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
 import { createIndexErrorResponse } from "@/utils/server/firestoreIndexErrorHandler";
 import { randomUUID } from "crypto";
 
+const FIRESTORE_BATCH_LIMIT = 500;
+
+const CLONE_COPY_FIELDS = [
+  "question",
+  "answer",
+  "sources",
+  "title",
+  "collection",
+  "suggestions",
+  "model",
+  "mediaTypes",
+  "selectedLibraries",
+  "sourceCount",
+  "titleScope",
+  "restatedQuestion",
+  "relatedQuestionsV2",
+  "temperature",
+  "isLocationQuery",
+] as const;
+
+function copyCloneFields(data: Record<string, unknown>): Record<string, unknown> {
+  const copied: Record<string, unknown> = {};
+  for (const field of CLONE_COPY_FIELDS) {
+    if (data[field] !== undefined) {
+      copied[field] = data[field];
+    }
+  }
+  return copied;
+}
+
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -134,41 +164,38 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // Generate new IDs for the cloned conversation
     const newConvId = randomUUID();
 
-    // Clone all messages in the conversation
-    const batch = database.batch();
-    const clonedMessages: any[] = [];
+    // Copy display fields only. Leave source ip, email, history, and uuid behind.
+    const clonedMessages: Array<{ ref: FirebaseFirestore.DocumentReference; data: Record<string, unknown> }> = [];
     const baseTimestamp = new Date();
 
     conversationSnapshot.docs.forEach((doc, index) => {
-      const data = doc.data();
-
-      // Create new document reference for cloned message
+      const data = (doc.data() || {}) as Record<string, unknown>;
       const newDocRef = database.collection(collectionName).doc();
-
-      // Preserve ordering by incrementing timestamp for each message
       const messageTimestamp = new Date(baseTimestamp.getTime() + index * 1000);
 
-      // Clone the message data with new IDs and ownership
-      const clonedData: any = {
-        ...data,
+      const clonedData: Record<string, unknown> = {
+        ...copyCloneFields(data),
         convId: newConvId,
         uuid: userUuid,
-        timestamp: messageTimestamp, // Increment timestamp to preserve order
-        clonedFrom: doc.id, // Track the source document
+        timestamp: messageTimestamp,
+        clonedFrom: doc.id,
         clonedAt: baseTimestamp,
       };
 
-      // Only add email field for login-required sites
       if (userEmail) {
         clonedData.email = userEmail;
       }
 
-      batch.set(newDocRef, clonedData);
-      clonedMessages.push({ id: newDocRef.id, ...clonedData });
+      clonedMessages.push({ ref: newDocRef, data: clonedData });
     });
 
-    // Commit all cloned messages
-    await batch.commit();
+    for (let offset = 0; offset < clonedMessages.length; offset += FIRESTORE_BATCH_LIMIT) {
+      const batch = database.batch();
+      for (const message of clonedMessages.slice(offset, offset + FIRESTORE_BATCH_LIMIT)) {
+        batch.set(message.ref, message.data);
+      }
+      await batch.commit();
+    }
 
     return res.status(200).json({
       success: true,
