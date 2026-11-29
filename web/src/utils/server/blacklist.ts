@@ -264,8 +264,8 @@ export async function checkEmailBlacklist(email: string, siteId: string): Promis
 
 /**
  * Returns true if email is on the blacklist for this site. Always false if the site disables blacklist checks.
- * On S3 errors (other than missing object), blocked stays false. Login paths must use
- * isLoginBlockedByBlacklist so an outage cannot admit a blocked user.
+ * On S3 errors (other than missing object), blocked stays false.
+ * Login cookie-issue paths use getLoginBlacklistGate. They skip the list when the list is unavailable.
  */
 export async function isEmailBlacklisted(email: string, siteId: string): Promise<boolean> {
   const { blocked } = await checkEmailBlacklist(email, siteId);
@@ -274,16 +274,17 @@ export async function isEmailBlacklisted(email: string, siteId: string): Promise
 
 /**
  * Login cookie-issue paths (`/api/login`, loginWithPassword, magicLogin,
- * verifyMagicLink): deny when the address is listed or when the blacklist
- * cannot be loaded and there is no last-good cache.
+ * verifyMagicLink) block a listed address. When S3 fails and no last-good
+ * cache exists, these paths skip the list check, write audit event
+ * `blacklist_unavailable`, and continue the login.
  *
  * requestLoginLink, verifyAccess, admin invite/approval paths, and JWT
- * session re-checks still use isEmailBlacklisted / checkEmailBlacklist and
- * fail open on S3 errors.
+ * session re-checks still use isEmailBlacklisted / checkEmailBlacklist.
+ * Those paths skip the list when S3 fails.
  */
 export async function isLoginBlockedByBlacklist(email: string, siteId: string): Promise<boolean> {
   const result = await checkEmailBlacklist(email, siteId);
-  return result.blocked || result.failed;
+  return result.blocked;
 }
 
 export type LoginBlacklistGate = {
@@ -292,8 +293,9 @@ export type LoginBlacklistGate = {
 };
 
 /**
- * Distinguishes a listed address from a blacklist outage so login can return
- * 403 vs 503. unavailable is true only when S3 failed and there is no last-good copy.
+ * Distinguishes a listed address from a blacklist outage.
+ * unavailable is true only when S3 failed and there is no last-good copy.
+ * Login handlers skip the list check in that case and continue.
  */
 export async function getLoginBlacklistGate(email: string, siteId: string): Promise<LoginBlacklistGate> {
   const result = await checkEmailBlacklist(email, siteId);

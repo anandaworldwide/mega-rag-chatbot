@@ -149,11 +149,24 @@ describe("Login API", () => {
     expect(res._getJSONData()).toEqual({ message: "Access denied. Please contact your administrator." });
   });
 
-  it("returns 503 when the blacklist cannot be loaded", async () => {
+  it("continues login when the blacklist cannot be loaded", async () => {
     process.env.SITE_ID = "test-site";
+    process.env.SECURE_TOKEN = "test-secret";
     const blacklist = await import("@/utils/server/blacklist");
     const { writeAuditLog } = await import("@/utils/server/auditLog");
     jest.mocked(blacklist.getLoginBlacklistGate).mockResolvedValueOnce({ listed: false, unavailable: true });
+    (firestoreGet as jest.Mock).mockResolvedValue({
+      exists: true,
+      data: () => ({
+        passwordHash: "mock-hash",
+        role: "user",
+        entitlements: { basic: true },
+        inviteStatus: "accepted",
+      }),
+    });
+    (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+    (jwt.sign as jest.Mock).mockReturnValue("mock-jwt");
+    (getUsersCollectionName as jest.Mock).mockReturnValue("users");
 
     const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
       method: "POST",
@@ -166,8 +179,8 @@ describe("Login API", () => {
 
     await handler(req, res);
 
-    expect(res.statusCode).toBe(503);
-    expect(res._getJSONData()).toEqual({ message: "Login is temporarily unavailable" });
+    expect(res.statusCode).toBe(200);
+    expect(res._getJSONData()).toEqual({ message: "Authenticated", redirect: "/" });
     expect(writeAuditLog).toHaveBeenCalledWith(req, "blacklist_unavailable", "user@example.com", {
       endpoint: "login",
     });

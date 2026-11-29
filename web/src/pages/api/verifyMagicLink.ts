@@ -44,7 +44,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
     if (gate.unavailable) {
       await writeAuditLog(req, "blacklist_unavailable", normalizedVerifyEmail, { endpoint: "verifyMagicLink" });
-      return res.status(503).json({ error: "Login is temporarily unavailable" });
     }
   }
 

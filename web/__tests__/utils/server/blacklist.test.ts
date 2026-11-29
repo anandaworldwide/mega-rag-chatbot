@@ -274,7 +274,7 @@ describe("isEmailBlacklisted (S3-backed)", () => {
     const { getLoginBlacklistGate, isLoginBlockedByBlacklist } = await import("@/utils/server/blacklist");
     const gate = await getLoginBlacklistGate("user@x.com", "login-site");
     expect(gate).toEqual({ listed: false, unavailable: true });
-    await expect(isLoginBlockedByBlacklist("user@x.com", "login-site")).resolves.toBe(true);
+    await expect(isLoginBlockedByBlacklist("user@x.com", "login-site")).resolves.toBe(false);
   });
 
   it("treats NoSuchKey as empty list", async () => {
@@ -299,7 +299,7 @@ describe("isEmailBlacklisted (S3-backed)", () => {
     await expect(isEmailBlacklisted("bad@x.com", "login-site")).resolves.toBe(false);
     const failedCheck = await checkEmailBlacklist("bad@x.com", "login-site");
     expect(failedCheck.failed).toBe(true);
-    await expect(isLoginBlockedByBlacklist("bad@x.com", "login-site")).resolves.toBe(true);
+    await expect(isLoginBlockedByBlacklist("bad@x.com", "login-site")).resolves.toBe(false);
     expect(mockSend).toHaveBeenCalledTimes(1);
 
     // Advance past the 5s fail-open TTL but well under the healthy TTL.

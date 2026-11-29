@@ -108,7 +108,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }
       if (gate.unavailable) {
         await writeAuditLog(req, "blacklist_unavailable", sanitizedEmail, { endpoint: "login" });
-        return res.status(503).json({ message: "Login is temporarily unavailable" });
       }
     }
 
