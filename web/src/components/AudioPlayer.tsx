@@ -47,13 +47,6 @@ interface AudioPlayerProps {
   enableGlobalSpaceToggle?: boolean; // Allow spacebar to toggle play/pause (e.g., in modal overlays)
 }
 
-// Loading spinner component for visual feedback during audio loading
-export const LoadingSpinner = () => (
-  <div className="flex justify-center items-center">
-    <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
-  </div>
-);
-
 export function AudioPlayer({
   src,
   startTime,
