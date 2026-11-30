@@ -72,7 +72,7 @@ describe("Luca Kriya refusal prompt", () => {
       "benefits of practicing, purpose\nof a practice including one practice before another, sensations, order, count, and pace — even when\nsources are listed"
     );
     expect(prompt).toContain(
-      "why, significance, benefits of practicing, purpose of\na practice, sensations, order, count, or pace — even when sources are listed."
+      "THIS RULE OVERRIDES ALL OTHER RESPONSE GUIDELINES for any technique-mechanics question (how, why,\nsignificance, sensations, order, form, or similar), and for Kriya, Higher Kriya, and Maha Mudra\nquestions about benefits of practicing, purpose of a practice, count, or pace — even when sources\nare listed."
     );
   });
 
