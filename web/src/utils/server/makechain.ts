@@ -100,16 +100,24 @@ import { extractJsonArray } from "./suggestionParsing";
 import { filterSuggestionsForDiversity } from "./suggestionDiversity";
 import { AuthorScopeHint, AuthorScopeMode } from "./authorConstants";
 import { getAuthorScopeIndex } from "./authorIndex";
-import { getAuthorMatchQuestion, resolveAuthorScope } from "./authorScopeResolver";
+import { hasByAuthorContentIntent } from "./authorMentionIntent";
+import { collectExplicitAuthorMatches, getAuthorMatchQuestion, resolveAuthorScope } from "./authorScopeResolver";
 import {
   buildLibraryFilter,
   buildMasterSwamiFilter,
-  buildNamedAuthorFilter,
+  buildNamedAuthorsFilter,
   buildRetrievalToolFilter,
   retrieveWithAuthorScopeBlend,
+  retrieveWithNamedAuthorFallback,
   type RetrievalFilterCapture,
 } from "./authorScopeRetrieval";
 import { getCondenseTemplateWithAuthorScope, invokeRephraseWithAuthorScope } from "./rephraseWithAuthorScope";
+import {
+  appendQuoteRoleGuidance,
+  resolveQuoteRoleForSite,
+  searchQueryForQuoteRole,
+  type QuoteRoleDecision,
+} from "./quotedSpanEmbedding";
 import {
   formatRelevanceCutoffLog,
   getEffectiveMinRetrievalScore,
@@ -124,6 +132,28 @@ export function isAutoAuthorScopeActive(
   selectedCollectionKey?: string
 ): boolean {
   return siteConfig?.enableAutoAuthorScope === true && selectedCollectionKey === "auto";
+}
+
+const EXPLICIT_PLACE_CUE =
+  /\b(?:near|nearby|nearest|closest|centers?|groups?|address(?:es)?)\b/i;
+const IN_PLACE_CUE = /\bin\s+[A-Z][A-Za-z]+/;
+
+function hasExplicitPlaceCue(question: string): boolean {
+  return EXPLICIT_PLACE_CUE.test(question) || IN_PLACE_CUE.test(question);
+}
+
+/**
+ * Skip geo when the question asks for content by a named author.
+ * A place or topic word does not override that intent.
+ */
+function shouldSkipGeoForAuthorContent(
+  question: string | undefined,
+  siteConfig?: AppSiteConfig | null
+): boolean {
+  if (!question?.trim()) {
+    return false;
+  }
+  return hasByAuthorContentIntent(question, collectExplicitAuthorMatches(question, siteConfig));
 }
 
 export { buildActiveFilterPromptData } from "./activeFilterPrompt";
@@ -401,6 +431,10 @@ Examples of location clarifications that should be reformulated:
 - Input: "My address is 123 Main Street, Portland, Oregon" (after asking about local groups)
   → Output: "Are there Ananda meditation groups near 123 Main Street, Portland, Oregon?"
 
+SPECIAL HANDLING FOR QUOTED SPANS: If the quoted text is a book or source title and the user asks about a topic, keep the full topical question. Do not use the title alone as the standalone question. If the quoted text is a passage the user wants to find, the standalone question MUST be that quoted passage alone. Do not rewrite a passage as a request for a quotation. Do not wrap a passage in "Can you provide", "What is the exact", or author names.
+
+SPECIAL HANDLING FOR QUOTE REQUESTS WITHOUT A QUOTED SPAN: If the user asks for an exact quote, more quotes, a first sentence, a chapter, or where a passage lives, keep the topical substance from the conversation. Do not replace the question with a generic request such as "Can you provide more direct quotes from [authors]?"
+
 <chat_history>
   {chat_history}
 </chat_history>
@@ -455,7 +489,8 @@ function refreshActiveFilterPromptData(
   selectedCollectionKey: string | undefined,
   selectedLibraries: string[] | undefined,
   selectedTitleScopeLabel: string | undefined,
-  namedAuthor?: string
+  namedAuthor?: string,
+  broadenedFromAuthors?: string[]
 ): void {
   const refreshed = buildActiveFilterPromptData(
     siteConfig,
@@ -463,11 +498,13 @@ function refreshActiveFilterPromptData(
     selectedCollectionKey,
     selectedLibraries,
     selectedTitleScopeLabel,
-    namedAuthor
+    namedAuthor,
+    broadenedFromAuthors
   );
   target.activeFiltersSummary = refreshed.activeFiltersSummary;
   target.hasRestrictiveFilters = refreshed.hasRestrictiveFilters;
   target.inferredAuthor = refreshed.inferredAuthor;
+  target.broadenedFromAuthors = refreshed.broadenedFromAuthors;
   target.collectionLabel = refreshed.collectionLabel;
   target.selectedLibraries = refreshed.selectedLibraries;
   target.mediaTypes = refreshed.mediaTypes;
@@ -560,6 +597,7 @@ export const makeChain = async (
   // Current user utterance captured before rephrase, so named-author detection cannot
   // hard-filter on Master/Swami names the rewrite injected from prior turns.
   let capturedUserUtterance = "";
+  let capturedQuoteRole: QuoteRoleDecision | null = null;
   // Set inside the retrieval step so the generation prompt can soften its answer when
   // restrictive filters yield no documents (see buildActiveFiltersSummaryForGeneration).
   let retrievalReturnedNoDocuments = false;
@@ -598,7 +636,10 @@ export const makeChain = async (
     if (originalQuestion && siteConfig?.enableGeoAwareness && geoTools.length > 0) {
       const intentDetectionStart = Date.now();
       try {
-        shouldUseGeoTools = await hasLocationIntentAsync(originalQuestion);
+        // Author-content intent wins. Place cues enable geo only when that intent is absent.
+        shouldUseGeoTools = shouldSkipGeoForAuthorContent(originalQuestion, siteConfig)
+          ? false
+          : hasExplicitPlaceCue(originalQuestion) || (await hasLocationIntentAsync(originalQuestion));
         locationIntentLatency = Date.now() - intentDetectionStart;
         if (timingMetrics) {
           timingMetrics.geoIntentMs = locationIntentLatency;
@@ -883,7 +924,32 @@ Error details: ${errorString}`,
       const allDocuments: Document[] = [];
       const minRetrievalScore = getEffectiveMinRetrievalScore(siteConfig, baseFilter);
       let retrievalRelevance = emptyRelevanceStats();
+      const quoteRole =
+        capturedQuoteRole ??
+        (await resolveQuoteRoleForSite(
+          siteId,
+          capturedUserUtterance || originalQuestion || input.question,
+          input.question
+        ));
+      capturedQuoteRole = quoteRole;
+      const embeddingQuery = searchQueryForQuoteRole(quoteRole, input.question);
+      if (!temporarySession) {
+        console.log(`🔍 SEARCH QUERY: "${embeddingQuery}"`);
+      }
       try {
+        refreshActiveFilterPromptData(
+          activeFilterPromptData,
+          siteConfig,
+          baseFilter,
+          selectedCollectionKey,
+          selectedLibraries,
+          selectedTitleScopeLabel
+        );
+        if (retrievalFilterCapture) {
+          retrievalFilterCapture.filter = undefined;
+          retrievalFilterCapture.inferredAuthor = undefined;
+          retrievalFilterCapture.broadenedFromAuthors = undefined;
+        }
         // Only treat "auto" as a blend trigger when the site has opted in. Otherwise a stray
         // collection="auto" from a non-auto site must fall back to whole_library, not blend.
         let collectionMode: AuthorScopeMode;
@@ -913,6 +979,7 @@ Error details: ${errorString}`,
         });
 
         if (scopeDescriptor.kind === "named") {
+          const namedAuthorLabel = scopeDescriptor.authors.join(", ");
           refreshActiveFilterPromptData(
             activeFilterPromptData,
             siteConfig,
@@ -920,10 +987,11 @@ Error details: ${errorString}`,
             selectedCollectionKey,
             selectedLibraries,
             selectedTitleScopeLabel,
-            scopeDescriptor.author
+            namedAuthorLabel
           );
           if (retrievalFilterCapture) {
-            retrievalFilterCapture.inferredAuthor = scopeDescriptor.author;
+            retrievalFilterCapture.inferredAuthor = namedAuthorLabel;
+            retrievalFilterCapture.broadenedFromAuthors = undefined;
           }
         }
 
@@ -952,7 +1020,7 @@ Error details: ${errorString}`,
           const { documents: blendedDocs, debug: blendRetrievalDebug, relevance: blendRelevance } =
             await retrieveWithAuthorScopeBlend(
             retriever,
-            input.question,
+            embeddingQuery,
             sourceCount,
             baseFilter,
             scopeDescriptor.masterSwamiBoost,
@@ -977,11 +1045,66 @@ Error details: ${errorString}`,
             });
           }
           allDocuments.push(...blendedDocs);
+        } else if (scopeDescriptor.kind === "named") {
+          const namedFilter = buildNamedAuthorsFilter(scopeDescriptor.authors, baseFilter);
+          const {
+            documents: namedDocs,
+            relevance: namedRelevance,
+            droppedNamedAuthor,
+            searchFilter,
+          } = await retrieveWithNamedAuthorFallback(
+            (filter) =>
+              runStandardRetrieval(
+                retriever,
+                embeddingQuery,
+                sourceCount,
+                filter,
+                includedLibraries,
+                minRetrievalScore
+              ),
+            namedFilter,
+            {
+              question: authorMatchQuestion,
+              authors: scopeDescriptor.authors,
+              sourceMode: scopeDescriptor.sourceMode,
+            }
+          );
+          // Preferred author focus: retry without that author when hits are empty or unusable.
+          // Strict "only by" / "only from" keeps the author filter.
+          // Attribute other authors only when the broader search returned sources.
+          if (droppedNamedAuthor) {
+            const hasBroaderSources = namedDocs.length > 0;
+            const inferredAuthorLabel = hasBroaderSources
+              ? undefined
+              : scopeDescriptor.authors.join(", ");
+            refreshActiveFilterPromptData(
+              activeFilterPromptData,
+              siteConfig,
+              baseFilter,
+              selectedCollectionKey,
+              selectedLibraries,
+              selectedTitleScopeLabel,
+              inferredAuthorLabel,
+              hasBroaderSources ? scopeDescriptor.authors : undefined
+            );
+            if (retrievalFilterCapture) {
+              retrievalFilterCapture.inferredAuthor = inferredAuthorLabel;
+              retrievalFilterCapture.broadenedFromAuthors = hasBroaderSources
+                ? scopeDescriptor.authors
+                : undefined;
+            }
+            console.warn(
+              `[RAG] Named-author filter for "${scopeDescriptor.authors.join(", ")}" returned no usable documents; retried without that author focus.`
+            );
+          }
+          if (retrievalFilterCapture) {
+            retrievalFilterCapture.filter = buildRetrievalToolFilter(searchFilter, includedLibraries);
+          }
+          retrievalRelevance = namedRelevance;
+          allDocuments.push(...namedDocs);
         } else {
           let searchFilter = baseFilter;
-          if (scopeDescriptor.kind === "named") {
-            searchFilter = buildNamedAuthorFilter(scopeDescriptor.author, baseFilter);
-          } else if (scopeDescriptor.kind === "hard" && scopeDescriptor.collection === "master_swami") {
+          if (scopeDescriptor.kind === "hard" && scopeDescriptor.collection === "master_swami") {
             searchFilter = buildMasterSwamiFilter(baseFilter);
           }
           if (retrievalFilterCapture) {
@@ -990,7 +1113,7 @@ Error details: ${errorString}`,
 
           const { documents: docs, relevance: standardRelevance } = await runStandardRetrieval(
             retriever,
-            input.question,
+            embeddingQuery,
             sourceCount,
             searchFilter,
             includedLibraries,
@@ -1011,8 +1134,8 @@ Error details: ${errorString}`,
         const reason = resolveNoSourcesReason(retrievalRelevance);
         const warningMsg =
           reason === "low_relevance"
-            ? `⚠️ NO SOURCES: All ${retrievalRelevance.rawHitCount} retrieved documents were below minRetrievalScore (${minRetrievalScore}) for question: "${input.question.substring(0, 100)}..."`
-            : `⚠️ NO SOURCES: No documents retrieved for question: "${input.question.substring(0, 100)}..."`;
+            ? `⚠️ NO SOURCES: All ${retrievalRelevance.rawHitCount} retrieved documents were below minRetrievalScore (${minRetrievalScore}) for question: "${embeddingQuery.substring(0, 100)}..."`
+            : `⚠️ NO SOURCES: No documents retrieved for question: "${embeddingQuery.substring(0, 100)}..."`;
         console.warn(warningMsg);
         if (reason === "low_relevance" && minRetrievalScore !== undefined) {
           console.warn(formatRelevanceCutoffLog(minRetrievalScore, retrievalRelevance));
@@ -1262,9 +1385,9 @@ Error details: ${errorString}`,
       context: input.retrievalOutput.combinedContent,
       chat_history: input.originalInput.chat_history,
       question: input.originalInput.question,
-      activeFiltersSummary: buildActiveFiltersSummaryForGeneration(
-        activeFilterPromptData,
-        retrievalReturnedNoDocuments
+      activeFiltersSummary: appendQuoteRoleGuidance(
+        buildActiveFiltersSummaryForGeneration(activeFilterPromptData, retrievalReturnedNoDocuments),
+        capturedQuoteRole
       ),
       documents: input.retrievalOutput.documents, // Pass documents along
     }),
@@ -1297,6 +1420,14 @@ Error details: ${errorString}`,
         if (socialMatch) {
           capturedRestatedQuestion = input.question; // Store for later
           return input.question; // Don't reformulate social messages
+        }
+
+        // Quote-role skip: keep a quoted passage from being rewritten as a request
+        // for a quotation. Title follow-ups still condense so chat history is kept.
+        capturedQuoteRole = await resolveQuoteRoleForSite(siteId, input.question, input.question);
+        if (capturedQuoteRole.skipQuoteOnlyCondense) {
+          capturedRestatedQuestion = input.question;
+          return input.question;
         }
 
         if (input.chat_history.length === 0) {
@@ -1824,6 +1955,7 @@ export async function setupAndExecuteLanguageModelChain(
         retrievalToolsEnabled &&
         (isIncompleteRetrievalAnswer(firstPassWithoutNarration) ||
           isStrippedRemainderTooThin(fullResponse, firstPassWithoutNarration));
+      let retrievalRoundHappened = false;
       if (pendingToolCalls.length > 0 || firstPassIsSearchNarration) {
         console.log("🔧 Starting tool execution loop");
 
@@ -1843,7 +1975,8 @@ export async function setupAndExecuteLanguageModelChain(
           selectedCollectionKey,
           selectedLibraries,
           selectedTitleScopeLabel,
-          retrievalFilterCapture.inferredAuthor
+          retrievalFilterCapture.inferredAuthor,
+          retrievalFilterCapture.broadenedFromAuthors
         );
 
         let retrievalToolContext: RetrievalToolContext | null = null;
@@ -1855,6 +1988,16 @@ export async function setupAndExecuteLanguageModelChain(
         let retrievalAnswerForced = false;
         let retrievalFetchFailed = false;
         let retrievalRoundLimitHit = false;
+        const quoteRoleSiteId = siteConfig?.siteId || process.env.SITE_ID || "";
+        const restatedQuestionForTools =
+          typeof result.question === "string" && result.question.trim()
+            ? result.question
+            : sanitizedQuestion;
+        // Classify from the raw utterance, same as Active Filters / capturedQuoteRole.
+        // Search still uses restatedQuestion via searchQueryForQuoteRole.
+        const quoteRole = quoteRoleSiteId
+          ? await resolveQuoteRoleForSite(quoteRoleSiteId, sanitizedQuestion, sanitizedQuestion)
+          : null;
         if (retrievalToolsEnabled) {
           const vectorStore = retriever.vectorStore as PineconeStore;
           const pineconeIndex = vectorStore?.pineconeIndex;
@@ -1872,6 +2015,8 @@ export async function setupAndExecuteLanguageModelChain(
               knownSourceIds: knownIds,
               effectiveAccessLevel,
               siteConfig,
+              quoteRole,
+              restatedQuestion: restatedQuestionForTools,
             });
           }
         }
@@ -1881,9 +2026,9 @@ export async function setupAndExecuteLanguageModelChain(
             answerText,
             fetchFailed: retrievalFetchFailed,
             roundLimitHit: retrievalRoundLimitHit,
-            afterRetrievalAttempt:
-              retrievalIterations > 0 || firstPassIsSearchNarration || retrievalAnswerForced,
+            afterRetrievalAttempt: retrievalIterations > 0 || retrievalAnswerForced,
             afterForcedAnswerOnlyRetry: retrievalAnswerForced,
+            fetchedAdditionalSources: retrievalIterations > 0,
           });
           if (finalized.text === fullResponse) {
             return finalized.text;
@@ -1907,11 +2052,15 @@ export async function setupAndExecuteLanguageModelChain(
         const runForcedAnswerOnlyTurn = async (reason: string) => {
           console.warn(`⚠️ Forcing retrieval answer-only turn (${reason})`);
           retrievalAnswerForced = true;
+          tokenBuffer = "";
           sendData({ status: "retrieving_more_sources" });
           const siteTemplate = await getFullTemplate(siteConfig?.siteId || "ananda-public");
-          const activeFiltersSummary = buildActiveFiltersSummaryForGeneration(
-            retrievalActiveFilterPromptData,
-            (result.sourceDocuments?.length ?? 0) === 0
+          const activeFiltersSummary = appendQuoteRoleGuidance(
+            buildActiveFiltersSummaryForGeneration(
+              retrievalActiveFilterPromptData,
+              (result.sourceDocuments?.length ?? 0) === 0
+            ),
+            quoteRole
           );
           const reinvokeMessages = buildRetrievalReinvokeMessages({
             siteTemplate,
@@ -1993,6 +2142,8 @@ export async function setupAndExecuteLanguageModelChain(
 
         await streamingDeadline.waitWithDeadline(async () => {
           if (pendingToolCalls.length === 0 && firstPassIsSearchNarration) {
+            // Narration with no tool call: force an answer-only retry so the user
+            // does not see the status line. Do not claim a fetch; none ran.
             await forceRetrievalAnswerOnly("first-pass search narration with no tool calls");
             emitGuardedRetrievalAnswer(fullResponse);
             return;
@@ -2034,6 +2185,7 @@ export async function setupAndExecuteLanguageModelChain(
               }
 
               retrievalIterations++;
+              retrievalRoundHappened = true;
               sendData({ status: "retrieving_more_sources" });
             } else if (iteration >= maxGeoIterations) {
               console.warn(`⚠️ Tool execution loop reached max iterations (${maxGeoIterations})`);
@@ -2149,9 +2301,12 @@ export async function setupAndExecuteLanguageModelChain(
             let systemPrompt: string;
             let humanPrompt = sanitizedQuestion;
             if (isRetrievalRound) {
-              const activeFiltersSummary = buildActiveFiltersSummaryForGeneration(
-                retrievalActiveFilterPromptData,
-                (result.sourceDocuments?.length ?? 0) === 0
+              const activeFiltersSummary = appendQuoteRoleGuidance(
+                buildActiveFiltersSummaryForGeneration(
+                  retrievalActiveFilterPromptData,
+                  (result.sourceDocuments?.length ?? 0) === 0
+                ),
+                quoteRole
               );
               const reinvoke = buildRetrievalReinvokeMessages({
                 siteTemplate,
@@ -2188,6 +2343,7 @@ export async function setupAndExecuteLanguageModelChain(
               tokensStreamed = 0;
               firstTokenTime = null;
               firstByteTime = null;
+              tokenBuffer = "";
             }
 
             if (timingMetrics) {
@@ -2344,7 +2500,10 @@ export async function setupAndExecuteLanguageModelChain(
         finalTiming.retrievalToolMs = Number(timingMetrics.retrievalToolMs) || 0;
       }
 
-      // Flush any remaining buffer content (for very short responses)
+      // Flush leftover first-pass tokens only when no retrieval follow-up already replaced them.
+      if (tokenBuffer.length > 0 && isIncompleteRetrievalAnswer(tokenBuffer) && fullResponse.trim()) {
+        tokenBuffer = "";
+      }
       if (tokenBuffer.length > 0) {
         // Check for marker one final time
         const trimmedBuffer = tokenBuffer.trimStart();
@@ -2384,11 +2543,30 @@ export async function setupAndExecuteLanguageModelChain(
       if (cleanedAnswer !== fullResponse && cleanedAnswer.trim()) {
         const finalized = finalizeRetrievalUserAnswer({
           answerText: fullResponse,
-          afterRetrievalAttempt: isIncompleteRetrievalAnswer(cleanedAnswer) || strippedThenThin,
+          afterRetrievalAttempt:
+            retrievalRoundHappened &&
+            (isIncompleteRetrievalAnswer(cleanedAnswer) || strippedThenThin),
+          fetchedAdditionalSources: retrievalRoundHappened,
         });
         sendData({ status: "retrieving_more_sources", token: finalized.text });
         fullResponse = finalized.text;
         tokensStreamed = finalized.text.length;
+      } else if (
+        retrievalToolsEnabled &&
+        retrievalRoundHappened &&
+        isIncompleteRetrievalAnswer(fullResponse)
+      ) {
+        const finalized = finalizeRetrievalUserAnswer({
+          answerText: fullResponse,
+          afterRetrievalAttempt: true,
+          fetchedAdditionalSources: true,
+        });
+        if (finalized.usedFallback) {
+          sendData({ status: "retrieving_more_sources" });
+          fullResponse = finalized.text;
+          tokensStreamed = finalized.text.length;
+          sendData({ token: finalized.text });
+        }
       }
 
       sendData({ done: true, timing: finalTiming });

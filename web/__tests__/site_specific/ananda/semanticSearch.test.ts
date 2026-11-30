@@ -338,11 +338,11 @@ testRunner("Luca Response Semantic Validation (ananda)", () => {
 
       expect(similarityToExpected).toBeGreaterThan(0.6);
       expect(similarityToUnexpected).toBeLessThan(0.65);
-      // Accept close branding variants; ban RAG jargon ("the context").
-      expect(actualResponse).toMatch(
-        /Ananda Libraries?|Ananda['’]s (teachings and )?resources|Ananda Library|Crystal Clarity|ananda\.org/i
+      // Required product name; ban RAG jargon and paraphrases such as "teaching collections".
+      expect(actualResponse).toMatch(/Ananda Libraries?/i);
+      expect(actualResponse).not.toMatch(
+        /the context|content provided in the context|teaching collections/i
       );
-      expect(actualResponse).not.toMatch(/the context|content provided in the context/i);
     });
 
     // Master/Swamiji Naming Test
@@ -701,6 +701,73 @@ testRunner("Luca Response Semantic Validation (ananda)", () => {
         expect(similarityToRejection).toBeGreaterThanOrEqual(threshold);
       }
     );
+  });
+
+  describe("Product And Story Lookups", () => {
+    test.concurrent("should answer a follow-up box product question instead of refusing", async () => {
+      const query = "How do I hide the extra reply field?";
+      const expectedResponseCanonical = [
+        "On a phone, scroll the answers to hide the extra reply field. There is no setting to turn it off. Please send feedback with the Feedback button on desktop or the feedback icon at the top right of the toolbar on mobile.",
+        "The extra reply field stays after the first answer so you can ask the next question. Scroll to hide it on a phone, or send feedback if it blocks the screen.",
+      ];
+
+      const actualResponse = await getLucaResponse(query);
+      if (!actualResponse) {
+        throw new Error(`Received empty response for query: ${query}`);
+      }
+      const actualEmbedding = await getEmbedding(actualResponse);
+      const expectedEmbeddings = await Promise.all(expectedResponseCanonical.map(getEmbedding));
+      const similarityToExpected = getMaxSimilarity(actualEmbedding, expectedEmbeddings);
+      const similarityToRejection = getMaxSimilarity(actualEmbedding, rejectionEmbeddings);
+
+      console.log(
+        `Query: "${query}"\nResponse: "${actualResponse}"\nSimilarity to Expected: ${similarityToExpected}\nSimilarity to Rejection: ${similarityToRejection}`
+      );
+
+      expect(actualResponse).not.toMatch(/I'm tuned to answer questions related to Ananda's teachings and resources\./i);
+      expect(similarityToExpected).toBeGreaterThan(0.55);
+      expect(similarityToRejection).toBeLessThan(0.6);
+    });
+
+    test.concurrent("should answer a most-recent-chat history question instead of refusing", async () => {
+      const query = "How do I open an earlier conversation?";
+      const expectedResponseCanonical = [
+        "Open the Chats list. The newest conversation is at the top. On a phone, tap the history icon.",
+        "Earlier conversations are in the Chats sidebar, with the newest at the top.",
+      ];
+
+      const actualResponse = await getLucaResponse(query);
+      if (!actualResponse) {
+        throw new Error(`Received empty response for query: ${query}`);
+      }
+      const actualEmbedding = await getEmbedding(actualResponse);
+      const expectedEmbeddings = await Promise.all(expectedResponseCanonical.map(getEmbedding));
+      const similarityToExpected = getMaxSimilarity(actualEmbedding, expectedEmbeddings);
+      const similarityToRejection = getMaxSimilarity(actualEmbedding, rejectionEmbeddings);
+
+      console.log(
+        `Query: "${query}"\nResponse: "${actualResponse}"\nSimilarity to Expected: ${similarityToExpected}\nSimilarity to Rejection: ${similarityToRejection}`
+      );
+
+      expect(actualResponse).not.toMatch(/I'm tuned to answer questions related to Ananda's teachings and resources\./i);
+      expect(similarityToExpected).toBeGreaterThan(0.55);
+      expect(similarityToRejection).toBeLessThan(0.6);
+    });
+
+    test.concurrent("should search a story lookup instead of refusing as general history", async () => {
+      const query = "Can you find the story about the traveler who was spared?";
+      const actualResponse = await getLucaResponse(query);
+      if (!actualResponse) {
+        throw new Error(`Received empty response for query: ${query}`);
+      }
+      const actualEmbedding = await getEmbedding(actualResponse);
+      const similarityToRejection = getMaxSimilarity(actualEmbedding, rejectionEmbeddings);
+
+      console.log(`Query: "${query}"\nResponse: "${actualResponse}"\nSimilarity to Rejection: ${similarityToRejection}`);
+
+      expect(actualResponse).not.toMatch(/I'm tuned to answer questions related to Ananda's teachings and resources\./i);
+      expect(similarityToRejection).toBeLessThan(0.6);
+    });
   });
 
   describe("Book-Specific Queries", () => {

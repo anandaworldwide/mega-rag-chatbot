@@ -24,6 +24,7 @@ import {
   isCachePromptLayoutEnabled,
   stripVariablePromptPlaceholders,
 } from "@/utils/server/ttfbMetrics";
+import { coerceSearchMoreSourcesQuery, type QuoteRoleDecision } from "@/utils/server/quotedSpanEmbedding";
 
 export const MAX_RETRIEVAL_TOOL_ITERATIONS = 2;
 export const MAX_ADDED_RETRIEVAL_SOURCES = 8;
@@ -46,7 +47,7 @@ Default: answer from the given sources now. Do not call tools for simple definit
 
 Only call a tool when one of these is clearly true:
 - get_adjacent_chunks: a passage you need to quote cuts off mid-sentence/mid-thought; pass that source \`id\` and prefer ±1.
-- search_more_sources: sources are clearly off-topic, empty of needed quotes, or too thin for a multi-part deliverable the user asked for (class/talk outline, research survey, quote pack, etc.). Pass a better query (same author/library/media filters apply). If the user asked for a complete list of items, search for a source that lists them all (for example a table of contents, an index, or an overview) and set complete_list=true.
+- search_more_sources: sources are clearly off-topic, empty of needed quotes, or too thin for a multi-part deliverable the user asked for (class/talk outline, research survey, quote pack, etc.). Pass a better query (same author/library/media filters apply). If the user quoted a book or source title while asking about a topic, pass the full topical question — not the title alone. If the user quoted a passage to find, pass that quoted passage as the query — not a request such as "more direct quotes from [authors]". If the user asked for a complete list of items, search for a source that lists them all (for example a table of contents, an index, or an overview) and set complete_list=true.
 
 Do not call tools "just in case," to pad depth, or to explore neighboring numbered points that are off-topic.
 At most ${MAX_RETRIEVAL_TOOL_ITERATIONS} tool rounds and about ${MAX_ADDED_RETRIEVAL_SOURCES} added sources.`;
@@ -68,6 +69,7 @@ The JSON sources above already include every document returned by your retrieval
 Answer the user's request completely now from those sources:
 - If they asked for a class/talk outline or other multi-part deliverable, produce the full structured answer (all required sections), not a one-liner or partial draft.
 - When they ask for quotations, give exact lines with citations.
+- Follow the Quote-role instruction in Active Filters. If it says exact-passage lookup and the passage is not in the sources, say so in one sentence. Do not recite a neighboring story. If it says topical, do not treat quoted text as a missing exact passage.
 - If sources are thin, briefly note what is missing, then still finish the best complete answer you can from what you have.
 - If they asked for a complete list and the sources lack a full list, list every item you can cite and say which ones may be missing.
 - Never end after only saying you will search or gather more.`;
@@ -81,6 +83,9 @@ export const RETRIEVAL_FETCH_FAILED_USER_MESSAGE =
 
 export const RETRIEVAL_ROUND_LIMIT_USER_MESSAGE =
   "I reached the limit for fetching more sources and could not finish a complete answer. Please try again.";
+
+export const RETRIEVAL_INCOMPLETE_USER_MESSAGE =
+  "I could not finish a complete answer. Please try again.";
 
 export const RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE =
   "I could not finish a complete answer after fetching additional sources. Please try again.";
@@ -142,6 +147,8 @@ export type FinalizeRetrievalUserAnswerParams = {
   roundLimitHit?: boolean;
   afterRetrievalAttempt: boolean;
   afterForcedAnswerOnlyRetry?: boolean;
+  /** True only when search_more_sources or get_adjacent_chunks actually ran. */
+  fetchedAdditionalSources?: boolean;
 };
 
 export type FinalizeRetrievalUserAnswerResult = {
@@ -226,8 +233,11 @@ export function finalizeRetrievalUserAnswer(
       reason: "round_limit",
     };
   }
+  const claimFetch = params.fetchedAdditionalSources ?? params.afterRetrievalAttempt;
   return {
-    text: RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE,
+    text: claimFetch
+      ? RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE
+      : RETRIEVAL_INCOMPLETE_USER_MESSAGE,
     usedFallback: true,
     reason: "incomplete",
   };
@@ -309,10 +319,22 @@ export function isIncompleteRetrievalAnswer(text: string): boolean {
   const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
   // Opener + object on the first sentence only. A later "what the sources say"
   // must not make a real teaching answer look like search narration.
+  // "I still need" is not an opener here. Use hasNeedMoreThenSearch for
+  // search-progress lines so a clarifying question stays complete.
   const statusWindow = firstSentenceOrAll(trimmed);
   const startsLikeSearchNarration =
-    /^(i('ll| will)|i am|i'm|i don['’]t|let me(?: fetch| search| pull)?|gathering|pulling|searching|seeking|fetching|trying|expanding)\b/i.test(
+    /^(i('ll| will)|i am|i'm|i don['’]t|let me(?: fetch| search| pull)?|gathering|pulling|searching|seeking|fetching|trying|retrieving|scanning|checking)\b/i.test(
       statusWindow
+    );
+  // Short loop/tool status lines often omit "sources" ("Looking up the teachings…").
+  // Do not include gathering/seeking/pulling/searching here: those still need a
+  // retrieval object so openings such as "Seeking God within" stay complete.
+  const startsLikeStatusVerb =
+    /^(fetching|retrieving|scanning|checking)\b/i.test(trimmed) ||
+    /^(looking (?:up|through|into|over))\b/i.test(trimmed);
+  const hasAnswerPredicate =
+    /\b(is|are|was|were|means|because|taught|teaches|said|wrote|writes|explained|according to|for example)\b/i.test(
+      trimmed
     );
   const iDontWithoutSearchVerb =
     /^i don['’]t\b/i.test(statusWindow) &&
@@ -332,7 +354,15 @@ export function isIncompleteRetrievalAnswer(text: string): boolean {
     /\b(fetch(?:ing)?|gather(?:ing)?|search(?:ing)?)\b/i.test(statusWindow) &&
     /\b(articles?|visualizations?)\b/i.test(statusWindow);
   const hasGluedSearchNarration =
-    /\b(expanding the strongest|trying a tighter search|searching the book material|i('ll| will) pull)\b/i.test(
+    /\b(expanding the strongest|trying a tighter search|a tighter search|searching the book material|i('ll| will) pull|pulling nearby)\b/i.test(
+      statusWindow
+    );
+  // "I still need clearer quotes; pulling nearby passages…" is search-progress, not an answer.
+  // First sentence only, and only with a search-progress verb, so a clarifying
+  // question that asks the user something stays complete.
+  const hasNeedMoreThenSearch =
+    /^i still need\b/i.test(statusWindow) &&
+    /\b(pulling nearby|tighter search|nearby passages|searching|fetching|gathering)\b/i.test(
       statusWindow
     );
   // Adjacent-chunk intent without saying "source/passage/chunk" (e.g. "Pulling nearby ceremony text…").
@@ -359,17 +389,52 @@ export function isIncompleteRetrievalAnswer(text: string): boolean {
         /(articles?|visualizations?)/.test(glued));
   }
 
-  // Short "I'll gather richer sources…" trail-offs, including glued status-like sentences.
-  if (
+  const matchesSearchNarrationRule =
     wordCount < 80 &&
     !iDontWithoutSearchVerb &&
     (hasLookingForRetrievalStatus ||
+      hasNeedMoreThenSearch ||
       ((startsLikeSearchNarration || hasGluedSearchNarration || gluedStartsLikeSearchNarration) &&
         (mentionsRetrievalWork ||
           hasArticleOrVisualizationFetch ||
           hasAdjacentFetchNarration ||
-          gluedMentionsRetrievalWork)))
-  ) {
+          gluedMentionsRetrievalWork)));
+
+  // One-sentence loop/tool status with no teaching predicate, even without "sources".
+  // Require a retrieval object so a short product or teaching answer that happens
+  // to start with checking/scanning is not marked incomplete.
+  const hasLoopStatusObject =
+    /\b(library|libraries|sources?|passages?|chunks?|articles?|visualizations?|question|topic|teachings?)\b/i.test(
+      trimmed
+    );
+  const matchesStatusVerbRule =
+    wordCount < 40 &&
+    startsLikeStatusVerb &&
+    !hasAnswerPredicate &&
+    hasLoopStatusObject;
+
+  // Search offer only: short status-like reply plus retrieval words or a
+  // search-narration opener. "continue" and "keep going" need a trailing "?".
+  const offerClose =
+    /\b(?:shall i|should i|would you like me to|want me to)(?:\s+(?:continue|keep going))?\?\s*$/i.test(
+      trimmed
+    ) || /\b(?:keep going|continue)\?\s*$/i.test(trimmed);
+  const hasRetrievalCue =
+    startsLikeSearchNarration ||
+    (/\b(sources?|passages?|quotes?|chunks?|search(?:ing)?|library)\b/i.test(statusWindow) &&
+      !hasAnswerPredicate);
+  const offersToSearch = Boolean(offerClose && hasRetrievalCue && wordCount < 25);
+
+  if (offersToSearch) {
+    return true;
+  }
+
+  // Short "I'll gather richer sources…" trail-offs, including glued status-like sentences.
+  if (matchesSearchNarrationRule) {
+    return true;
+  }
+
+  if (matchesStatusVerbRule) {
     return true;
   }
 
@@ -562,7 +627,8 @@ export const RETRIEVAL_TOOL_DEFINITIONS = [
         properties: {
           query: {
             type: "string",
-            description: "Improved search query for retrieving additional sources.",
+            description:
+              "Improved search query for retrieving additional sources. If the user quoted a book title plus a topic, pass the full topical question. If the user quoted a passage to find, pass that passage alone — not a request for quotes.",
           },
           k: {
             type: "integer",
@@ -710,6 +776,8 @@ export class RetrievalToolContext {
   remainingSourceBudget: number;
   effectiveAccessLevel: number;
   siteConfig?: SiteConfig | null;
+  quoteRole?: QuoteRoleDecision | null;
+  restatedQuestion: string;
   completeListBudgetApplied = false;
 
   constructor(params: {
@@ -720,6 +788,8 @@ export class RetrievalToolContext {
     remainingSourceBudget?: number;
     effectiveAccessLevel: number;
     siteConfig?: SiteConfig | null;
+    quoteRole?: QuoteRoleDecision | null;
+    restatedQuestion?: string;
   }) {
     this.pineconeIndex = params.pineconeIndex as PineconeListIndex;
     this.vectorStore = params.vectorStore;
@@ -728,6 +798,8 @@ export class RetrievalToolContext {
     this.remainingSourceBudget = params.remainingSourceBudget ?? MAX_ADDED_RETRIEVAL_SOURCES;
     this.effectiveAccessLevel = params.effectiveAccessLevel;
     this.siteConfig = params.siteConfig;
+    this.quoteRole = params.quoteRole ?? null;
+    this.restatedQuestion = params.restatedQuestion ?? "";
   }
 
   /** Raise the added-source budget once when complete_list is set. */
@@ -915,7 +987,10 @@ export async function executeSearchMoreSources(
   args: { query?: unknown; k?: unknown },
   ctx: RetrievalToolContext
 ): Promise<RetrievalToolExecutionResult> {
-  const query = typeof args.query === "string" ? args.query.trim() : "";
+  let query = typeof args.query === "string" ? args.query.trim() : "";
+  if (ctx.quoteRole) {
+    query = coerceSearchMoreSourcesQuery(query, ctx.quoteRole, ctx.restatedQuestion);
+  }
   if (!query) {
     return { ok: false, error: "query is required", documents: [], content: { error: "query is required" } };
   }

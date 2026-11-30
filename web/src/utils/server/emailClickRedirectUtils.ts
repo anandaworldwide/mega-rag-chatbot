@@ -70,15 +70,24 @@ function hostnameFromAllowedDomain(domain: string): string {
  * - exact allowedFrontEndDomains (port stripped)
  * - accessControl.originUrl, parent_site_url, help_url, redirectMappings
  * - NEXT_PUBLIC_BASE_URL
- * - localhost and 127.0.0.1
+ * - localhost and 127.0.0.1 only when allowLoopback is true
  *
  * Wildcard entries such as `**-ananda-web-services-projects.vercel.app` are
  * ignored. A suffix match would also allow
  * `evil-ananda-web-services-projects.vercel.app`.
  */
-export function isAllowedClickRedirectHost(hostname: string, siteConfig: SiteConfig | null): boolean {
+export function clickRedirectAllowsLoopback(nodeEnv: string | undefined = process.env.NODE_ENV): boolean {
+  return nodeEnv !== "production";
+}
+
+export function isAllowedClickRedirectHost(
+  hostname: string,
+  siteConfig: SiteConfig | null,
+  options: { allowLoopback?: boolean } = {}
+): boolean {
   const normalized = hostname.toLowerCase();
-  if (normalized === "localhost" || normalized === "127.0.0.1") {
+  const allowLoopback = options.allowLoopback ?? clickRedirectAllowsLoopback();
+  if (allowLoopback && (normalized === "localhost" || normalized === "127.0.0.1")) {
     return true;
   }
 

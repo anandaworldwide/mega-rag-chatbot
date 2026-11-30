@@ -130,7 +130,8 @@ API endpoints are defined in `pages/api/` and `app/api/`. Most endpoints are pro
   - **Purpose:** Main endpoint for handling user chat queries. Implements the RAG pipeline.
   - **Auth:** Requires JWT authentication (validated via `appRouterJwtUtils.ts`).
   - **Logic:** Takes user question, history, and selected namespace. Retrieves relevant context from Pinecone, interacts
-    with LLM via LangChain, streams the response, logs interaction to Firestore.
+    with LLM via LangChain, streams the response, logs interaction to Firestore. On a no-login site the stored
+    uuid is the signed visitor cookie. A different body uuid is rejected.
   - **Response:** Streams `StreamingResponseData` containing text chunks, source documents, and related questions.
 
 **Authentication & Authorization:**
@@ -650,10 +651,17 @@ if (siteConfig?.requireLogin) {
   - Initializes Pinecone vector store connection for the relevant namespace.
   - Uses `ConversationalRetrievalQAChain` which:
     1. Optionally rephrases the question based on history.
-    2. Performs similarity search in Pinecone to find relevant document chunks.
-    3. Injects retrieved context and chat history into the LLM prompt.
-    4. Calls the LLM (e.g., OpenAI) to generate an answer.
-    5. Streams the answer back to the client.
+    2. Quote-role (`quotedSpanEmbedding.ts`) is shared by embedding, condense skip, retrieval tools,
+       and exact-quote miss wording. A recognized catalog title plus a topic embeds the original
+       question. A genuine quoted passage embeds that passage. Length alone is not a passage signal.
+       Catalog matching is exact prefix only. The same decision is appended to Active Filters so
+       static miss rules cannot treat a quoted title or uncertain text as an exact-passage miss.
+       Site/library brand names such as "Ananda Libraries" are not quoted spans, authors, or title scopes.
+       Title-scope Pinecone filters stay user-selected; quote-role never applies them automatically.
+    3. Performs similarity search in Pinecone to find relevant document chunks.
+    4. Injects retrieved context and chat history into the LLM prompt.
+    5. Calls the LLM (e.g., OpenAI) to generate an answer.
+    6. Streams the answer back to the client.
   - Handles source document formatting and logging.
 - **Retrieval tool callbacks (`tools/retrievalTools.ts`, gated by `enableRetrievalTools`):**
   - When enabled (currently `ananda` / Luca and `jairam`) and the answer model is not Anthropic, the answer model is
@@ -762,9 +770,31 @@ embeddings.
 
 - **Runtime Detection Module (`web/src/utils/server/locationIntentDetector.ts`):**
   - Loads site-specific embeddings into memory cache on initialization
+  - Keyword fast path matches English location phrases (`near me`, `nearest`,
+    `where is`, `center in`, …) and the three-letter codes `usa` and `uae`.
+    Two-letter ISO country codes are not keywords; they collide with function words
+    in other languages (Italian `il`/`se`, German `de`, Spanish `es`) and skip library
+    search. There is no Spanish or French keyword list. Named-place questions in
+    those languages use the embedding path until a separate classifier PR.
+  - Country-only nearest/closest returns a directory sample.
+    Cap the sample at 8 rows. If the named country has 0 domestic rows, include up to
+    8 foreign rows. If the named country has domestic rows, include up to 5 foreign
+    rows, then fill remaining slots with domestic rows. Pick foreign rows by distance
+    to the country geocode rectangle (`bounds`, else `viewport`). Keep a foreign row
+    only if that distance is at most 500 miles (about 800 km). Drop farther foreign
+    rows. If fewer rows qualify, return fewer rows. If none qualify, return 0 rows.
+    Keep directory order. Do not show miles on country-only results. Do not call them
+    nearest. If the named country has 0 domestic rows, the tool may say that no center
+    is listed in that country. If it has domestic rows, omit that sentence. A
+    geocoding failure or invalid country box uses its own copy and does not say
+    that no center is listed. Explicit English "only in" stays country-filtered
+    only when `getCanonicalCountryLabel` finds a country in that phrase or in
+    `userProvidedLocation`. A non-country phrase such as "evenings" uses the
+    normal path and does not geocode.
+    There is no hardcoded country-to-country map.
   - Implements contrastive scoring algorithm:
-    - Positive similarity threshold: >= 0.44
-    - Contrastive threshold: positive similarity must exceed negative by >= 0.1
+    - Positive similarity threshold: >= 0.37
+    - Contrastive threshold: positive similarity must exceed negative by >= 0.05
   - Average latency: ~250ms per query (includes OpenAI API call for query embedding)
   - Graceful fallback if embeddings unavailable
 

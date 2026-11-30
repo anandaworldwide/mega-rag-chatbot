@@ -43,13 +43,11 @@ import jwt from "jsonwebtoken";
 import { Socket } from "net";
 import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
 import * as passwordUtils from "@/utils/server/passwordUtils";
-import CryptoJS from "crypto-js";
 import { sendOpsAlert } from "@/utils/server/emailOps";
 
 // Mock modules
 jest.mock("@/utils/server/loadSiteConfig");
 jest.mock("@/utils/server/passwordUtils");
-jest.mock("crypto-js");
 jest.mock("jsonwebtoken");
 jest.mock("@/utils/env", () => ({
   isDevelopment: jest.fn().mockReturnValue(false),
@@ -102,11 +100,6 @@ describe("/api/web-token", () => {
 
     // Set up isTokenValid mock to return true by default
     (passwordUtils.isTokenValid as jest.Mock).mockReturnValue(true);
-
-    // Set up CryptoJS.SHA256 mock
-    (CryptoJS.SHA256 as jest.Mock).mockReturnValue({
-      toString: () => "hashed-secure-token",
-    });
 
     // Set up jwt.sign mock
     (jwt.sign as jest.Mock).mockImplementation(() => "test-jwt-token");
@@ -187,7 +180,6 @@ describe("/api/web-token", () => {
     // Should succeed without checking authentication
     expect(statusMock).toHaveBeenCalledWith(200);
     expect(passwordUtils.isTokenValid).not.toHaveBeenCalled();
-    expect(CryptoJS.SHA256).not.toHaveBeenCalled();
   });
 
   it("should issue anonymous token when no auth cookie on login-required site", async () => {
@@ -220,7 +212,6 @@ describe("/api/web-token", () => {
     expect(statusMock).toHaveBeenCalledWith(200);
     expect(jsonMock).toHaveBeenCalledWith({ token: "test-jwt-token" });
     // Should not use legacy validation methods
-    expect(CryptoJS.SHA256).not.toHaveBeenCalled();
     expect(passwordUtils.isTokenValid).not.toHaveBeenCalled();
   });
 
@@ -239,7 +230,6 @@ describe("/api/web-token", () => {
     expect(statusMock).toHaveBeenCalledWith(200);
     expect(jsonMock).toHaveBeenCalledWith({ token: "test-jwt-token" });
     // Should not require siteAuth path (skips hash/timestamp path)
-    expect(CryptoJS.SHA256).not.toHaveBeenCalled();
     expect(passwordUtils.isTokenValid).not.toHaveBeenCalled();
   });
 

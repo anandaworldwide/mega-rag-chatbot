@@ -300,6 +300,23 @@ describe("/api/email/click", () => {
     expect(mockFirestoreSet).not.toHaveBeenCalled();
   });
 
+  it("sends an unsigned loopback target home in production", async () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const { req, res } = createClickRequest("http://127.0.0.1/phish", { sig: null });
+
+      await handler(req, res);
+
+      expect(res.statusCode).toBe(302);
+      expect(redirectUrl(res)).toBe("/");
+      expect(redirectUrl(res)).not.toContain("127.0.0.1");
+      expect(mockFirestoreSet).not.toHaveBeenCalled();
+    } finally {
+      process.env.NODE_ENV = originalNodeEnv;
+    }
+  });
+
   it("does not follow a backslash target and writes no record", async () => {
     const { req, res } = createClickRequest("\\\\evil");
 

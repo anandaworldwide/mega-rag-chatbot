@@ -692,6 +692,48 @@ https://example.com/page2,2025-07-13 09:30:00,Test Page 2
 
         crawler.close()
 
+    def test_download_csv_data_installs_tracking_block(self):
+        """CSV download pages install the block list before they open the site."""
+        crawler = WebsiteCrawler(self.site_id, self.site_config)
+        mock_browser = Mock()
+        mock_page = Mock()
+        mock_browser.new_page.return_value = mock_page
+
+        def session_side_effect(page):
+            # The route must exist before the page opens the main site.
+            page.route.assert_called_once()
+            return True
+
+        def navigate_side_effect(page, download_info):
+            download_info["content"] = "URL\nhttps://example.com/page1"
+
+        with (
+            patch.object(
+                crawler, "_establish_csv_session", side_effect=session_side_effect
+            ),
+            patch.object(crawler, "_create_download_handler"),
+            patch.object(
+                crawler, "_navigate_to_csv_url", side_effect=navigate_side_effect
+            ),
+            patch.object(
+                crawler,
+                "_parse_csv_content",
+                return_value=[{"URL": "https://example.com/page1"}],
+            ),
+        ):
+            crawler.download_csv_data(mock_browser)
+
+        pattern, handler = mock_page.route.call_args.args
+        self.assertEqual(pattern, "**/*")
+        route = Mock()
+        route.request.resource_type = "script"
+        route.request.url = "https://connect.facebook.net/en_US/fbevents.js"
+        handler(route)
+        route.abort.assert_called_once()
+        route.continue_.assert_not_called()
+
+        crawler.close()
+
     def test_download_csv_data_failure(self):
         """Test CSV data download failure handling."""
         crawler = WebsiteCrawler(self.site_id, self.site_config)
@@ -3211,7 +3253,7 @@ class Test404PineconeDeletion(BaseWebsiteCrawlerTest):
 
         crawler.close()
 
-    @patch.dict(os.environ, {"OPENAI_EMBEDDING_DIMENSION": "1536"})
+    @patch.dict(os.environ, {"OPENAI_INGEST_EMBEDDINGS_DIMENSION": "1536"})
     def test_remove_url_from_pinecone(self):
         """Test that remove_url_from_pinecone calls Pinecone correctly."""
         crawler = WebsiteCrawler(self.site_id, self.site_config)
@@ -3243,7 +3285,7 @@ class Test404PineconeDeletion(BaseWebsiteCrawlerTest):
 
         crawler.close()
 
-    @patch.dict(os.environ, {"OPENAI_EMBEDDING_DIMENSION": "1536"})
+    @patch.dict(os.environ, {"OPENAI_INGEST_EMBEDDINGS_DIMENSION": "1536"})
     def test_remove_url_from_pinecone_no_vectors(self):
         """Test remove_url_from_pinecone when no vectors are found."""
         crawler = WebsiteCrawler(self.site_id, self.site_config)
@@ -3291,7 +3333,7 @@ class Test404PineconeDeletion(BaseWebsiteCrawlerTest):
 
         crawler.close()
 
-    @patch.dict(os.environ, {"OPENAI_EMBEDDING_DIMENSION": "1536"})
+    @patch.dict(os.environ, {"OPENAI_INGEST_EMBEDDINGS_DIMENSION": "1536"})
     def test_end_to_end_404_pinecone_cleanup_integration(self):
         """Test the complete end-to-end flow: 404 retry exhaustion -> automatic Pinecone cleanup."""
         from crawler.crawl_loop import _process_pinecone_deletions
@@ -3365,6 +3407,7 @@ class Test404PineconeDeletion(BaseWebsiteCrawlerTest):
 
         crawler.close()
 
+    @patch.dict(os.environ, {"OPENAI_INGEST_EMBEDDINGS_DIMENSION": "1536"})
     def test_maintenance_cycle_handles_multiple_deleted_urls(self):
         """Test that the maintenance cycle can handle multiple 404'd URLs at once."""
         from crawler.crawl_loop import _process_pinecone_deletions
