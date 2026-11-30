@@ -25,6 +25,7 @@ import { writeAuditLog } from "@/utils/server/auditLog";
 import { isDevelopment } from "@/utils/env";
 import { isEmailBlacklisted } from "@/utils/server/blacklist";
 import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
+import { safeInternalPath } from "@/utils/safeInternalPath";
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
@@ -68,7 +69,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           { merge: true },
           "store login token"
         );
-        await sendLoginEmail(normalizedEmail, token, redirect, req);
+        await sendLoginEmail(normalizedEmail, token, safeInternalPath(redirect), req);
         return res.status(200).json({ message: "login-link-sent" });
       }
       if (data?.inviteStatus === "pending") {

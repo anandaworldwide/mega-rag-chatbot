@@ -197,6 +197,25 @@ describe("Answers API", () => {
       expect(res._getJSONData().answers.length).toBe(2);
     });
 
+    it("caps a huge page and limit", async () => {
+      mockDb.get.mockResolvedValueOnce({ docs: [] });
+      mockGetTotalDocuments.mockResolvedValueOnce(10);
+
+      const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+        method: "GET",
+        query: {
+          page: "999999",
+          limit: "5000",
+        },
+      });
+
+      await handler(req, res);
+
+      expect(res.statusCode).toBe(200);
+      expect(mockDb.limit).toHaveBeenCalledWith(50);
+      expect(mockDb.offset).toHaveBeenCalledWith(49950);
+    });
+
     it("should return search results when q is provided", async () => {
       mockSearchAnswersByQuestion.mockResolvedValueOnce({
         answers: [

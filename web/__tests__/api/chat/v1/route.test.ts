@@ -34,6 +34,14 @@
  * Opportunities for improvement:
  * - Cover more edge cases in request parameters
  */
+jest.mock("@/utils/server/uuidUtils", () => {
+  const actual = jest.requireActual("@/utils/server/uuidUtils");
+  return {
+    ...actual,
+    getVerifiedUuidFromSignedCookie: jest.fn(() => "423e4567-e89b-42d3-a456-426614174000"),
+  };
+});
+
 import { NextRequest } from "next/server";
 import * as makeChainModule from "@/utils/server/makechain";
 import jwt from "jsonwebtoken";
