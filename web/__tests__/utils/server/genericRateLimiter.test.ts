@@ -1,4 +1,8 @@
-import { genericRateLimiter, deleteRateLimitCounter } from "../../../src/utils/server/genericRateLimiter";
+import {
+  genericRateLimiter,
+  decrementRateLimitCounter,
+  deleteRateLimitCounter,
+} from "../../../src/utils/server/genericRateLimiter";
 import { NextApiRequest, NextApiResponse } from "next";
 import * as ipUtils from "../../../src/utils/server/ipUtils";
 import * as envModule from "../../../src/utils/env";
@@ -739,6 +743,270 @@ describe("genericRateLimiter", () => {
       count: 4,
       lastRequestTime: now,
     });
+  });
+});
+
+describe("decrementRateLimitCounter", () => {
+  const mockReq = {} as NextApiRequest;
+  const mockRes = {
+    status: jest.fn().mockReturnThis(),
+    json: jest.fn(),
+  } as unknown as NextApiResponse;
+  const loginPasswordWindowMs = 15 * 60 * 1000;
+  const loginPasswordMax = 10;
+  const loginPasswordName = "login-password";
+
+  let consoleWarnSpy: jest.SpyInstance;
+  let consoleErrorSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    consoleWarnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    consoleErrorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+
+    jest.spyOn(ipUtils, "getClientIp").mockReturnValue("127.0.0.1");
+    jest.spyOn(envModule, "isDevelopment").mockReturnValue(false);
+
+    if (!firebase.db) {
+      firebase.db = {
+        collection: firebase.mockCollection,
+      };
+    }
+
+    firebase.mockGet.mockResolvedValue({ exists: false });
+    firebase.mockSet.mockResolvedValue(undefined);
+    firebase.mockUpdate.mockResolvedValue(undefined);
+    firebase.mockDelete.mockResolvedValue(undefined);
+
+    firestoreRetryUtils.retryOnCode14.mockImplementation(async (callback: () => Promise<any>) => {
+      return await callback();
+    });
+    firestoreRetryUtils.isCode14Error.mockReturnValue(false);
+
+    if (firebase.db) {
+      jest.spyOn(firebase.db, "collection").mockReturnValue({
+        doc: firebase.mockDoc,
+      } as any);
+    }
+  });
+
+  afterEach(() => {
+    consoleWarnSpy.mockRestore();
+    consoleErrorSpy.mockRestore();
+  });
+
+  it("blocks login-password at max 10 within the 15 minute window", async () => {
+    const now = Date.now();
+    jest.spyOn(Date, "now").mockReturnValue(now);
+    firebase.mockGet.mockResolvedValue({
+      exists: true,
+      data: () => ({
+        count: 10,
+        firstRequestTime: now - 1000,
+      }),
+    });
+
+    const result = await genericRateLimiter(mockReq, mockRes, {
+      windowMs: loginPasswordWindowMs,
+      max: loginPasswordMax,
+      name: loginPasswordName,
+    });
+
+    expect(result).toBe(false);
+    expect(mockRes.status).toHaveBeenCalledWith(429);
+    expect(firebase.mockUpdate).not.toHaveBeenCalled();
+    expect(firebase.mockSet).not.toHaveBeenCalled();
+  });
+
+  it("uses the login-password collection and docId scheme", async () => {
+    firebase.mockGet.mockResolvedValue({
+      exists: true,
+      data: () => ({ count: 2, firstRequestTime: Date.now() }),
+    });
+
+    await decrementRateLimitCounter(mockReq, loginPasswordName);
+
+    expect(firebase.mockCollection).toHaveBeenCalledWith("prod_rateLimits");
+    expect(firebase.mockDoc).toHaveBeenCalledWith("127_0_0_1_login-password");
+  });
+
+  it("does not leave a count from a successful attempt", async () => {
+    const now = Date.now();
+    const firstRequestTime = now - 30000;
+    jest.spyOn(Date, "now").mockReturnValue(now);
+
+    firebase.mockGet
+      .mockResolvedValueOnce({
+        exists: true,
+        data: () => ({
+          count: 3,
+          firstRequestTime,
+        }),
+      })
+      .mockResolvedValueOnce({
+        exists: true,
+        data: () => ({
+          count: 4,
+          firstRequestTime,
+        }),
+      });
+
+    const allowed = await genericRateLimiter(mockReq, mockRes, {
+      windowMs: loginPasswordWindowMs,
+      max: loginPasswordMax,
+      name: loginPasswordName,
+    });
+    expect(allowed).toBe(true);
+
+    await decrementRateLimitCounter(mockReq, loginPasswordName);
+
+    expect(firebase.mockUpdate).toHaveBeenNthCalledWith(1, {
+      count: 4,
+      lastRequestTime: now,
+    });
+    expect(firebase.mockUpdate).toHaveBeenNthCalledWith(2, {
+      count: 3,
+    });
+    expect(firebase.mockDelete).not.toHaveBeenCalled();
+    expect(firebase.mockUpdate.mock.calls[1][0]).not.toHaveProperty("firstRequestTime");
+  });
+
+  it("keeps a failure count after increment and no decrement", async () => {
+    const now = Date.now();
+    const firstRequestTime = now - 30000;
+    jest.spyOn(Date, "now").mockReturnValue(now);
+
+    firebase.mockGet.mockResolvedValue({
+      exists: true,
+      data: () => ({
+        count: 3,
+        firstRequestTime,
+      }),
+    });
+
+    const allowed = await genericRateLimiter(mockReq, mockRes, {
+      windowMs: loginPasswordWindowMs,
+      max: loginPasswordMax,
+      name: loginPasswordName,
+    });
+
+    expect(allowed).toBe(true);
+    expect(firebase.mockUpdate).toHaveBeenCalledWith({
+      count: 4,
+      lastRequestTime: now,
+    });
+    expect(firebase.mockDelete).not.toHaveBeenCalled();
+    expect(firebase.mockUpdate.mock.calls[0][0]).not.toHaveProperty("firstRequestTime");
+  });
+
+  it("does not clear earlier failures on success", async () => {
+    const now = Date.now();
+    const firstRequestTime = now - 45000;
+    jest.spyOn(Date, "now").mockReturnValue(now);
+
+    firebase.mockGet
+      .mockResolvedValueOnce({
+        exists: true,
+        data: () => ({
+          count: 3,
+          firstRequestTime,
+        }),
+      })
+      .mockResolvedValueOnce({
+        exists: true,
+        data: () => ({
+          count: 4,
+          firstRequestTime,
+        }),
+      });
+
+    const allowed = await genericRateLimiter(mockReq, mockRes, {
+      windowMs: loginPasswordWindowMs,
+      max: loginPasswordMax,
+      name: loginPasswordName,
+    });
+    expect(allowed).toBe(true);
+
+    await decrementRateLimitCounter(mockReq, loginPasswordName);
+
+    expect(firebase.mockUpdate).toHaveBeenNthCalledWith(2, { count: 3 });
+    expect(firebase.mockDelete).not.toHaveBeenCalled();
+    expect(firebase.mockSet).not.toHaveBeenCalled();
+    expect(firebase.mockUpdate.mock.calls[1][0].firstRequestTime).toBeUndefined();
+  });
+
+  it("does not let count go below 0", async () => {
+    const firstRequestTime = Date.now() - 10000;
+    firebase.mockGet.mockResolvedValue({
+      exists: true,
+      data: () => ({
+        count: 0,
+        firstRequestTime,
+      }),
+    });
+
+    await decrementRateLimitCounter(mockReq, loginPasswordName);
+
+    expect(firebase.mockUpdate).toHaveBeenCalledWith({ count: 0 });
+    expect(firebase.mockDelete).not.toHaveBeenCalled();
+    expect(firebase.mockUpdate.mock.calls[0][0]).not.toHaveProperty("firstRequestTime");
+  });
+
+  it("is a no-op when the doc is missing", async () => {
+    firebase.mockGet.mockResolvedValue({ exists: false });
+
+    await decrementRateLimitCounter(mockReq, loginPasswordName);
+
+    expect(firebase.mockUpdate).not.toHaveBeenCalled();
+    expect(firebase.mockSet).not.toHaveBeenCalled();
+    expect(firebase.mockDelete).not.toHaveBeenCalled();
+  });
+
+  it("does not change firstRequestTime or reset the window", async () => {
+    const firstRequestTime = 1_700_000_000_000;
+    firebase.mockGet.mockResolvedValue({
+      exists: true,
+      data: () => ({
+        count: 5,
+        firstRequestTime,
+        lastRequestTime: firstRequestTime + 1000,
+      }),
+    });
+
+    await decrementRateLimitCounter(mockReq, loginPasswordName);
+
+    expect(firebase.mockUpdate).toHaveBeenCalledTimes(1);
+    expect(firebase.mockUpdate).toHaveBeenCalledWith({ count: 4 });
+    expect(firebase.mockSet).not.toHaveBeenCalled();
+    expect(firebase.mockDelete).not.toHaveBeenCalled();
+  });
+
+  it("skips decrement if db is not available", async () => {
+    const originalDb = firebase.db;
+    firebase.db = null;
+
+    await decrementRateLimitCounter(mockReq, loginPasswordName);
+
+    expect(consoleWarnSpy).toHaveBeenCalledWith(
+      "Firestore database not initialized, skipping rate limit counter decrement"
+    );
+    expect(firebase.mockGet).not.toHaveBeenCalled();
+    expect(firebase.mockUpdate).not.toHaveBeenCalled();
+    expect(firebase.mockDelete).not.toHaveBeenCalled();
+
+    firebase.db = originalDb;
+  });
+
+  it("logs decrement errors and does not throw", async () => {
+    firebase.mockGet.mockRejectedValue(new Error("Database error"));
+
+    await expect(decrementRateLimitCounter(mockReq, loginPasswordName)).resolves.toBeUndefined();
+
+    expect(consoleErrorSpy).toHaveBeenCalledWith(
+      "Error decrementing rate limit counter for IP 127.0.0.1, category: login-password:",
+      expect.any(Error)
+    );
+    expect(firebase.mockDelete).not.toHaveBeenCalled();
   });
 });
 

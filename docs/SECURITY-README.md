@@ -210,7 +210,7 @@ Users can authenticate using either method:
 
 **Rate Limiting**:
 
-- Password login: 5 attempts per 15 minutes per IP
+- Password login: 10 attempts per 15 minutes per IP. A successful HTTP 200 login decrements that IP count by 1. The rate-limit doc is not deleted. Failed logins still count.
 - Password reset request: 3 attempts per hour per IP
 - Change password: 5 attempts per 15 minutes per IP
 
