@@ -44,6 +44,8 @@ jest.mock("@/utils/server/firestoreUtils", () => ({
 
 jest.mock("@/utils/server/blacklist", () => ({
   isEmailBlacklisted: jest.fn().mockResolvedValue(false),
+  isLoginBlockedByBlacklist: jest.fn().mockResolvedValue(false),
+  getLoginBlacklistGate: jest.fn().mockResolvedValue({ listed: false, unavailable: false }),
 }));
 
 jest.mock("@/utils/server/auditLog", () => ({
@@ -108,7 +110,7 @@ describe("/api/auth/magicLogin", () => {
   it("returns 403 when email is blacklisted", async () => {
     process.env.SITE_ID = "test-site";
     const blacklist = await import("@/utils/server/blacklist");
-    jest.mocked(blacklist.isEmailBlacklisted).mockResolvedValueOnce(true);
+    jest.mocked(blacklist.getLoginBlacklistGate).mockResolvedValueOnce({ listed: true, unavailable: false });
 
     const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
       method: "POST",
@@ -117,6 +119,37 @@ describe("/api/auth/magicLogin", () => {
 
     await handler(req, res);
     expect(res.statusCode).toBe(403);
+  });
+
+  it("continues login when the blacklist cannot be loaded", async () => {
+    process.env.SITE_ID = "test-site";
+    const blacklist = await import("@/utils/server/blacklist");
+    const { writeAuditLog } = await import("@/utils/server/auditLog");
+    jest.mocked(blacklist.getLoginBlacklistGate).mockResolvedValueOnce({ listed: false, unavailable: true });
+    mockFirestoreGet.mockResolvedValueOnce({
+      exists: true,
+      data: () => ({
+        inviteStatus: "accepted",
+        loginTokenExpiresAt: { toMillis: () => Date.now() + 3600000 },
+        loginTokenHash: "hash",
+        role: "user",
+        uuid: "11111111-1111-1111-1111-111111111111",
+      }),
+    } as any);
+    jest.mocked(bcrypt.compare).mockResolvedValueOnce(true as never);
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "POST",
+      body: { token: "valid-token", email: "user@example.com" },
+    });
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res._getJSONData()).toEqual({ message: "ok" });
+    expect(writeAuditLog).toHaveBeenCalledWith(req, "blacklist_unavailable", "user@example.com", {
+      endpoint: "magicLogin",
+    });
+    expect(writeAuditLog).not.toHaveBeenCalledWith(req, "blacklist_block", expect.anything(), expect.anything());
   });
 
   it("returns 400 when token or email missing", async () => {
