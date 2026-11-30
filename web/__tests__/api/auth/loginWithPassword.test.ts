@@ -72,6 +72,8 @@ jest.mock("@/utils/server/auditLog", () => ({
 
 jest.mock("@/utils/server/blacklist", () => ({
   isEmailBlacklisted: jest.fn().mockResolvedValue(false),
+  isLoginBlockedByBlacklist: jest.fn().mockResolvedValue(false),
+  getLoginBlacklistGate: jest.fn().mockResolvedValue({ listed: false, unavailable: false }),
 }));
 
 jest.mock("@/utils/server/apiMiddleware", () => ({
@@ -150,7 +152,7 @@ describe("Password Login API", () => {
   it("returns access denied when blacklisted", async () => {
     process.env.SITE_ID = "test-site";
     const blacklist = await import("@/utils/server/blacklist");
-    jest.mocked(blacklist.isEmailBlacklisted).mockResolvedValueOnce(true);
+    jest.mocked(blacklist.getLoginBlacklistGate).mockResolvedValueOnce({ listed: true, unavailable: false });
 
     const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
       method: "POST",
@@ -159,6 +161,38 @@ describe("Password Login API", () => {
     await handler(req, res);
     expect(res._getStatusCode()).toBe(403);
     expect(mockDecrementRateLimitCounter).not.toHaveBeenCalled();
+  });
+
+  it("continues login when the blacklist cannot be loaded", async () => {
+    process.env.SITE_ID = "test-site";
+    const blacklist = await import("@/utils/server/blacklist");
+    const { writeAuditLog } = await import("@/utils/server/auditLog");
+    jest.mocked(blacklist.getLoginBlacklistGate).mockResolvedValueOnce({ listed: false, unavailable: true });
+    mockFirestoreGet.mockResolvedValueOnce({
+      exists: true,
+      data: () => ({
+        inviteStatus: "accepted",
+        passwordHash: "hash",
+        role: "user",
+        uuid: "11111111-1111-1111-1111-111111111111",
+      }),
+    } as any);
+    mockComparePassword.mockResolvedValueOnce(true);
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "POST",
+      body: { email: "user@example.com", password: "Password1" },
+    });
+    await handler(req, res);
+
+    expect(res._getStatusCode()).toBe(200);
+    expect(res._getJSONData()).toEqual({ message: "ok" });
+    expect(writeAuditLog).toHaveBeenCalledWith(req, "blacklist_unavailable", "user@example.com", {
+      endpoint: "loginWithPassword",
+    });
+    expect(writeAuditLog).not.toHaveBeenCalledWith(req, "blacklist_block", expect.anything(), expect.anything());
+    expect(mockDecrementRateLimitCounter).toHaveBeenCalledTimes(1);
+    expect(mockDecrementRateLimitCounter).toHaveBeenCalledWith(req, "login-password");
   });
 
   it("returns 400 when email is missing", async () => {
