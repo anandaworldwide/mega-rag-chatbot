@@ -650,7 +650,9 @@ if (siteConfig?.requireLogin) {
   - Selects appropriate prompt based on namespace (`site-config/prompts/`).
   - Initializes Pinecone vector store connection for the relevant namespace.
   - Uses `ConversationalRetrievalQAChain` which:
-    1. Optionally rephrases the question based on history.
+    1. Optionally rephrases the question based on history. Non-English questions are restated in
+       English for library search and location checks (`englishRetrievalQuery.ts`). The answer prompt
+       keeps the original utterance so the model can reply in the user language.
     2. Quote-role (`quotedSpanEmbedding.ts`) is shared by embedding, condense skip, retrieval tools,
        and exact-quote miss wording. A recognized catalog title plus a topic embeds the original
        question. A genuine quoted passage embeds that passage. Length alone is not a passage signal.
