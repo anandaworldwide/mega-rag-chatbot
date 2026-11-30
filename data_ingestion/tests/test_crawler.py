@@ -1,10 +1,12 @@
 #!/usr/bin/env python
 """Unit tests for the website crawler functionality."""
 
+import io
 import json
 import os
 import shutil
 import sqlite3
+import urllib.error
 
 # Mock spaCy at module level to prevent loading in any test
 import sys
@@ -74,6 +76,7 @@ urllib.request.urlopen = _robots_response  # type: ignore[assignment]
 
 # Load after mock setup.
 from crawler.config import (  # noqa: E402
+    USER_AGENT,
     ensure_scheme,
     load_config,
 )
@@ -1970,6 +1973,108 @@ class TestRobotsTxtCompliance(BaseWebsiteCrawlerTest):
         self.assertTrue(
             any("Could not load robots.txt" in line for line in logs.output)
         )
+        crawler.close()
+
+    def _robots_http_error(self, code: int) -> urllib.error.HTTPError:
+        """Build an HTTPError whose close() does not fail."""
+        return urllib.error.HTTPError(
+            "https://example.com/robots.txt",
+            code,
+            "error",
+            hdrs={},
+            fp=io.BytesIO(b""),
+        )
+
+    @patch("crawler.website_crawler.urllib.request.urlopen")
+    def test_robots_txt_http_401_disallows_and_caches(self, mock_urlopen):
+        http_error = self._robots_http_error(401)
+        mock_urlopen.side_effect = http_error
+        crawler = WebsiteCrawler(self.site_id, self.site_config)
+        page_url = "https://example.com/allowed-page"
+
+        self.assertTrue(http_error.fp.closed)
+        self.assertIsNotNone(crawler.robots_parser)
+        self.assertTrue(crawler.robots_parser.disallow_all)
+        self.assertFalse(crawler.robots_parser.can_fetch(USER_AGENT, page_url))
+        self.assertFalse(crawler.is_valid_url(page_url))
+        self.assertIsNotNone(crawler.robots_cache_timestamp)
+
+        mock_urlopen.reset_mock()
+        crawler.is_valid_url(page_url)
+        mock_urlopen.assert_not_called()
+        crawler.close()
+
+    @patch("crawler.website_crawler.urllib.request.urlopen")
+    def test_robots_txt_http_403_disallows_and_caches(self, mock_urlopen):
+        http_error = self._robots_http_error(403)
+        mock_urlopen.side_effect = http_error
+        crawler = WebsiteCrawler(self.site_id, self.site_config)
+        page_url = "https://example.com/allowed-page"
+
+        self.assertTrue(http_error.fp.closed)
+        self.assertIsNotNone(crawler.robots_parser)
+        self.assertTrue(crawler.robots_parser.disallow_all)
+        self.assertFalse(crawler.robots_parser.can_fetch(USER_AGENT, page_url))
+        self.assertFalse(crawler.is_valid_url(page_url))
+        self.assertIsNotNone(crawler.robots_cache_timestamp)
+
+        mock_urlopen.reset_mock()
+        crawler.is_valid_url(page_url)
+        mock_urlopen.assert_not_called()
+        crawler.close()
+
+    @patch("crawler.website_crawler.urllib.request.urlopen")
+    def test_robots_txt_http_404_allows_and_caches(self, mock_urlopen):
+        http_error = self._robots_http_error(404)
+        mock_urlopen.side_effect = http_error
+        crawler = WebsiteCrawler(self.site_id, self.site_config)
+        page_url = "https://example.com/allowed-page"
+
+        self.assertTrue(http_error.fp.closed)
+        self.assertIsNotNone(crawler.robots_parser)
+        self.assertTrue(crawler.robots_parser.allow_all)
+        self.assertTrue(crawler.robots_parser.can_fetch(USER_AGENT, page_url))
+        self.assertIsNotNone(crawler.robots_cache_timestamp)
+
+        mock_urlopen.reset_mock()
+        crawler.is_valid_url(page_url)
+        mock_urlopen.assert_not_called()
+        crawler.close()
+
+    @patch("crawler.website_crawler.urllib.request.urlopen")
+    def test_robots_txt_http_503_disallows_without_flags_and_caches(self, mock_urlopen):
+        http_error = self._robots_http_error(503)
+        mock_urlopen.side_effect = http_error
+        crawler = WebsiteCrawler(self.site_id, self.site_config)
+        page_url = "https://example.com/allowed-page"
+
+        self.assertTrue(http_error.fp.closed)
+        self.assertIsNotNone(crawler.robots_parser)
+        self.assertFalse(crawler.robots_parser.allow_all)
+        self.assertFalse(crawler.robots_parser.disallow_all)
+        self.assertFalse(crawler.robots_parser.can_fetch(USER_AGENT, page_url))
+        self.assertFalse(crawler.is_valid_url(page_url))
+        self.assertIsNotNone(crawler.robots_cache_timestamp)
+
+        mock_urlopen.reset_mock()
+        crawler.is_valid_url(page_url)
+        mock_urlopen.assert_not_called()
+        crawler.close()
+
+    @patch("crawler.website_crawler.urllib.request.urlopen")
+    def test_robots_txt_urlerror_clears_parser(self, mock_urlopen):
+        mock_urlopen.side_effect = urllib.error.URLError("connection refused")
+        crawler = WebsiteCrawler(self.site_id, self.site_config)
+        self.assertIsNone(crawler.robots_parser)
+        self.assertIsNone(crawler.robots_cache_timestamp)
+        crawler.close()
+
+    @patch("crawler.website_crawler.urllib.request.urlopen")
+    def test_robots_txt_oserror_clears_parser(self, mock_urlopen):
+        mock_urlopen.side_effect = OSError("network down")
+        crawler = WebsiteCrawler(self.site_id, self.site_config)
+        self.assertIsNone(crawler.robots_parser)
+        self.assertIsNone(crawler.robots_cache_timestamp)
         crawler.close()
 
     @patch("crawler.website_crawler.RobotFileParser")

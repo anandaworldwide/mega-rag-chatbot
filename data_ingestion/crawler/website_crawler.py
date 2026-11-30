@@ -33,6 +33,7 @@ import sys
 import tempfile
 import time
 import traceback
+import urllib.error
 import urllib.request
 from contextlib import suppress
 from datetime import datetime, timedelta
@@ -439,6 +440,7 @@ class WebsiteCrawler:
 
         RobotFileParser.read() uses urlopen with no timeout. A hung TCP
         connect can block forever and skip --max-runtime-minutes.
+        HTTPError handling matches CPython 3.11 RobotFileParser.read().
         """
         try:
             logging.info(
@@ -458,6 +460,18 @@ class WebsiteCrawler:
             self.robots_parser.set_url(self.robots_url)
             self.robots_parser.parse(content.splitlines())
             self.robots_cache_timestamp = datetime.now()
+        except urllib.error.HTTPError as err:
+            self.robots_parser = RobotFileParser()
+            self.robots_parser.set_url(self.robots_url)
+            if err.code in (401, 403):
+                self.robots_parser.disallow_all = True
+            elif err.code >= 400 and err.code < 500:
+                self.robots_parser.allow_all = True
+            err.close()
+            self.robots_cache_timestamp = datetime.now()
+            logging.error(
+                f"Could not load robots.txt from {self.robots_url}: HTTP {err.code}"
+            )
         except Exception as e:
             logging.error(f"Could not load robots.txt from {self.robots_url}: {e}")
             # Set to None to indicate robots.txt couldn't be loaded
