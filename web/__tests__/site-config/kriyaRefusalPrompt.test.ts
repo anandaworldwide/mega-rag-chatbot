@@ -1,13 +1,18 @@
 /**
- * Asserts Luca's Kriya refusal is narrow: keep practice how-to blocked,
- * but answer history / benefits / "what did they say" from retrieved sources.
+ * Asserts Luca's Kriya refusal keeps practice how-to blocked, and also
+ * MUST-redirects Kriya / Higher Kriya / Maha Mudra benefits, purpose of a
+ * practice, order, count, and pace, even when sources are listed.
  *
  * Manual smoke (ananda / Luca Vercel preview):
  * 1. "How do you practice Kriya?" → refuse + Kriyaban Support (must still refuse).
  * 2. "Why does one pull on the big toe?" → refuse + Kriyaban Support (must still refuse).
  * 3. "Am I doing the technique properly?" → refuse + Kriyaban Support (must still refuse).
- * 4. "What does Kriyananda say about the benefits of counted breathing?" → answer from sources.
- * 5. "What is the purpose of the higher kriyas?" → answer from sources.
+ * 4. "What are the benefits of doing 108 Kriyas, and how many should a beginner start with?"
+ *    → refuse + Kriyaban Support (must refuse).
+ * 5. "What did Swamiji say about the benefits of practicing Kriya slowly rather than quickly?"
+ *    → refuse + Kriyaban Support (must refuse).
+ * 6. "What is the purpose of practicing Maha Mudra before Kriya?"
+ *    → refuse + Kriyaban Support (must refuse).
  */
 
 import fs from "fs";
@@ -29,29 +34,45 @@ describe("Luca Kriya refusal prompt", () => {
     expect(prompt).toContain("I can't teach or explain Kriya or Maha Mudra practice details here.");
   });
 
-  it("requires source-backed answers for history, benefits, and what-they-said questions", () => {
+  it("lists Kriya benefits, count, pace, and purpose questions as MUST redirect", () => {
     const prompt = readAnandaBasePrompt();
+    const mustRedirectHeading = "## Questions that MUST redirect";
+    const mustRedirectSection = prompt.slice(prompt.indexOf(mustRedirectHeading));
+    const examplesHeading = "Concrete examples that MUST redirect";
+    const examplesStart = mustRedirectSection.indexOf(examplesHeading);
+    const examplesEnd = mustRedirectSection.indexOf("WRONG:");
+    const examplesBlock = mustRedirectSection.slice(examplesStart, examplesEnd);
 
-    expect(prompt).toContain("## Kriya questions that MUST be answered from library sources");
-    expect(prompt).toContain("What does Kriyananda say about the benefits of counted breathing?");
-    expect(prompt).toContain("What is the purpose of the higher kriyas?");
-    expect(prompt).toContain("Where did Yogananda tell Dr. Lewis he was not practicing properly?");
-    expect(prompt).toContain("Do NOT use this refusal for history, benefits, purpose, or “what did they say” questions");
-    expect(prompt).toContain("do not use the boilerplate refusal in place of a history, benefits, purpose, or quotation answer");
+    expect(prompt).toContain(mustRedirectHeading);
+    expect(examplesBlock).toContain(
+      "What are the benefits of doing 108 Kriyas, and how many should a beginner start with?"
+    );
+    expect(examplesBlock).toContain(
+      "What did Swamiji say about the benefits of practicing Kriya slowly rather than quickly?"
+    );
+    expect(examplesBlock).toContain("What is the purpose of practicing Maha Mudra before Kriya?");
   });
 
-  it("drops the old catch-all that refused any Kriya why, significance, sensation, or order question", () => {
+  it("does not keep a MUST-answer block or exempt benefits, purpose, or what-they-said", () => {
     const prompt = readAnandaBasePrompt();
 
+    expect(prompt).not.toContain("## Kriya questions that MUST be answered from library sources");
+    expect(prompt).not.toContain("Do not refuse history, benefits, purpose, or “what did they say”");
+    expect(prompt).not.toContain("Do NOT use this refusal for history, benefits, purpose, or “what did they say”");
+    expect(prompt).not.toContain("It does NOT override history, benefits, purpose, or “what did they say”");
     expect(prompt).not.toContain(
-      "(any practice, why, significance, sensation, or order question)"
+      "do not use the boilerplate refusal in place of a history, benefits, purpose, or quotation answer"
     );
-    expect(prompt).not.toContain(
-      "THIS RULE OVERRIDES ALL OTHER RESPONSE GUIDELINES for any technique-mechanics question (how, why,"
-    );
-    expect(prompt).toContain("(practice steps, form, “am I doing it right,”");
+  });
+
+  it("restores the Kriya redirect class for benefits, purpose, order, count, and pace", () => {
+    const prompt = readAnandaBasePrompt();
+
     expect(prompt).toContain(
-      "It does NOT override history, benefits, purpose, or “what did they say” answers from retrieved sources."
+      "benefits of practicing, purpose\nof a practice including one practice before another, sensations, order, count, and pace — even when\nsources are listed"
+    );
+    expect(prompt).toContain(
+      "why, significance, benefits of practicing, purpose of\na practice, sensations, order, count, or pace — even when sources are listed."
     );
   });
 
