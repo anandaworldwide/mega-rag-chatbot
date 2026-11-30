@@ -112,7 +112,10 @@ import {
   type RetrievalFilterCapture,
 } from "./authorScopeRetrieval";
 import { getCondenseTemplateWithAuthorScope, invokeRephraseWithAuthorScope } from "./rephraseWithAuthorScope";
-import { resolveEnglishLocationAndFirstRetrievalQuery } from "./englishRetrievalQuery";
+import {
+  detectLocationIntentAfterEnglishRestatement,
+  resolveEnglishLocationAndFirstRetrievalQuery,
+} from "./englishRetrievalQuery";
 import {
   appendQuoteRoleGuidance,
   resolveQuoteRoleForSite,
@@ -663,7 +666,11 @@ export const makeChain = async (
         shouldUseGeoTools = shouldSkipGeoForAuthorContent(originalQuestion, siteConfig)
           ? false
           : hasExplicitPlaceCue(originalQuestion) ||
-            (await hasLocationIntentAsync(englishRetrievalQuery || originalQuestion));
+            (await detectLocationIntentAfterEnglishRestatement(
+              hasLocationIntentAsync,
+              originalQuestion,
+              englishRetrievalQuery
+            ));
         locationIntentLatency = Date.now() - intentDetectionStart;
         if (timingMetrics) {
           timingMetrics.geoIntentMs = locationIntentLatency;
