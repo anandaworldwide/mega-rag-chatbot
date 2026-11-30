@@ -60,6 +60,7 @@ import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 import { Readable } from "stream";
 import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { initializeLocationIntentDetector, hasLocationIntentAsync } from "@/utils/server/locationIntentDetector";
+import { isTechniqueRefusal } from "@/utils/server/techniqueRefusal";
 import { PineconeStore } from "@langchain/pinecone";
 import { TypedSuggestion } from "@/types/Suggestion";
 import { v4 as uuidv4 } from "uuid";
@@ -112,6 +113,10 @@ import {
   type RetrievalFilterCapture,
 } from "./authorScopeRetrieval";
 import { getCondenseTemplateWithAuthorScope, invokeRephraseWithAuthorScope } from "./rephraseWithAuthorScope";
+import {
+  detectLocationIntentAfterEnglishRestatement,
+  resolveEnglishLocationAndFirstRetrievalQuery,
+} from "./englishRetrievalQuery";
 import {
   appendQuoteRoleGuidance,
   resolveQuoteRoleForSite,
@@ -376,6 +381,8 @@ const getFullTemplate = async (siteId: string) => {
 // This helps maintain context while allowing effective vector store querying
 const CONDENSE_TEMPLATE = `Given the following conversation and a follow up question, rephrase the follow up question to be a standalone question.
 
+LANGUAGE: Always write the standalone question in English. If the follow up is in another language, translate the meaning to English. Keep names, places, and numbers.
+
 IMPORTANT: NEVER reformulate social messages or conversation closers. If the follow up input includes ANY
 of the following:
 1. Expressions of gratitude: "thanks", "thank you", "gracias", "merci", "danke", etc.
@@ -598,6 +605,10 @@ export const makeChain = async (
   // hard-filter on Master/Swami names the rewrite injected from prior turns.
   let capturedUserUtterance = "";
   let capturedQuoteRole: QuoteRoleDecision | null = null;
+  // English restatement used for location checks and first-message library search.
+  // The answer prompt keeps the original utterance so the model can reply in the user language.
+  let englishRetrievalQuery = originalQuestion || "";
+  let usedEnglishRestatement = false;
   // Set inside the retrieval step so the generation prompt can soften its answer when
   // restrictive filters yield no documents (see buildActiveFiltersSummaryForGeneration).
   let retrievalReturnedNoDocuments = false;
@@ -629,6 +640,22 @@ export const makeChain = async (
       }
     }
 
+    // Rephrase model first so non-English questions can be restated in English
+    // before location checks bind geo tools and skip library search.
+    rephraseModel = new ChatOpenAI({
+      temperature: rephraseModelConfig.temperature,
+      model: rephraseModelConfig.model,
+      streaming: false, // No need for streaming here
+    }) as BaseLanguageModel;
+
+    if (originalQuestion) {
+      englishRetrievalQuery = await resolveEnglishLocationAndFirstRetrievalQuery(
+        rephraseModel,
+        originalQuestion
+      );
+      usedEnglishRestatement = englishRetrievalQuery !== originalQuestion;
+    }
+
     // ✅ CONDITIONAL TOOL BINDING: Only bind geo tools if location intent is detected
     let shouldUseGeoTools = false;
     let locationIntentLatency = 0;
@@ -639,7 +666,12 @@ export const makeChain = async (
         // Author-content intent wins. Place cues enable geo only when that intent is absent.
         shouldUseGeoTools = shouldSkipGeoForAuthorContent(originalQuestion, siteConfig)
           ? false
-          : hasExplicitPlaceCue(originalQuestion) || (await hasLocationIntentAsync(originalQuestion));
+          : hasExplicitPlaceCue(originalQuestion) ||
+            (await detectLocationIntentAfterEnglishRestatement(
+              hasLocationIntentAsync,
+              originalQuestion,
+              englishRetrievalQuery
+            ));
         locationIntentLatency = Date.now() - intentDetectionStart;
         if (timingMetrics) {
           timingMetrics.geoIntentMs = locationIntentLatency;
@@ -649,7 +681,7 @@ export const makeChain = async (
           // 📊 COMPREHENSIVE GEO-AWARENESS LOGGING
           console.log(`🌍 GEO-AWARENESS METRICS:`, {
             siteId,
-            query: originalQuestion?.substring(0, 100),
+            query: (englishRetrievalQuery || originalQuestion)?.substring(0, 100),
             locationIntentDetected: shouldUseGeoTools,
             detectionLatency: `${locationIntentLatency}ms`,
             toolsAvailable: geoTools.length,
@@ -667,7 +699,7 @@ export const makeChain = async (
         // 🚨 ERROR LOGGING FOR GEO-AWARENESS
         console.error(`🌍 GEO-AWARENESS ERROR:`, {
           siteId,
-          query: originalQuestion?.substring(0, 100),
+          query: (englishRetrievalQuery || originalQuestion)?.substring(0, 100),
           error: error instanceof Error ? error.message : String(error),
           detectionLatency: `${locationIntentLatency}ms`,
           timestamp: new Date().toISOString(),
@@ -733,13 +765,6 @@ export const makeChain = async (
 
     // Capture shouldUseGeoTools for use in retrieval sequence
     isLocationQuery = shouldUseGeoTools;
-
-    // Initialize the rephrasing model (faster, lighter)
-    rephraseModel = new ChatOpenAI({
-      temperature: rephraseModelConfig.temperature,
-      model: rephraseModelConfig.model,
-      streaming: false, // No need for streaming here
-    }) as BaseLanguageModel;
   } catch (error) {
     const errorMsg = `Failed to initialize models: ${error}`;
     console.error(errorMsg, error);
@@ -1384,7 +1409,10 @@ Error details: ${errorString}`,
     }) => ({
       context: input.retrievalOutput.combinedContent,
       chat_history: input.originalInput.chat_history,
-      question: input.originalInput.question,
+      question:
+        usedEnglishRestatement && originalQuestion
+          ? originalQuestion
+          : input.originalInput.question,
       activeFiltersSummary: appendQuoteRoleGuidance(
         buildActiveFiltersSummaryForGeneration(activeFilterPromptData, retrievalReturnedNoDocuments),
         capturedQuoteRole
@@ -1431,9 +1459,10 @@ Error details: ${errorString}`,
         }
 
         if (input.chat_history.length === 0) {
-          // Skip reformulation for first question (no history to incorporate)
-          capturedRestatedQuestion = input.question; // Store for later
-          return input.question;
+          // First question: skip history rewrite (TTFB). Use the English restatement
+          // when the user asked in another language so library search hits English embeddings.
+          capturedRestatedQuestion = englishRetrievalQuery || input.question;
+          return capturedRestatedQuestion;
         }
 
         // Get the reformulated standalone question
@@ -2091,28 +2120,13 @@ export async function setupAndExecuteLanguageModelChain(
             new HumanMessage(reinvokeMessages.human),
           ];
           let recoveryResponse: any = null;
+          let recoveryBuffered = "";
           const recoveryStream = await answerOnlyModel.stream(recoveryMessages);
           for await (const chunk of recoveryStream) {
             recoveryResponse = recoveryResponse ? recoveryResponse.concat(chunk) : chunk;
             const text = extractStreamedTextDelta(chunk);
             if (!text) continue;
-            if (!firstTokenTime) {
-              firstTokenTime = Date.now();
-              firstByteTime = Date.now();
-              streamingDeadline.touchStreamingActivity();
-              sendData({
-                token: text,
-                timing: {
-                  firstTokenGenerated: firstTokenTime,
-                  ttfb: firstByteTime && startTime ? firstByteTime - startTime : undefined,
-                },
-              });
-            } else {
-              streamingDeadline.touchStreamingActivity();
-              sendData({ token: text });
-            }
-            fullResponse += text;
-            tokensStreamed += text.length;
+            recoveryBuffered += text;
           }
           if (!recoveryResponse) {
             recoveryResponse = await answerOnlyModel.invoke(recoveryMessages);
@@ -2120,11 +2134,24 @@ export async function setupAndExecuteLanguageModelChain(
               typeof recoveryResponse?.content === "string"
                 ? recoveryResponse.content
                 : extractStreamedTextDelta(recoveryResponse);
-            if (fallbackText && !fullResponse) {
-              sendData({ token: fallbackText });
-              fullResponse += fallbackText;
-              tokensStreamed += fallbackText.length;
+            if (fallbackText && !recoveryBuffered) {
+              recoveryBuffered = fallbackText;
             }
+          }
+          // Never stream a leaked tool call. emitGuardedRetrievalAnswer replaces leftovers.
+          fullResponse = recoveryBuffered;
+          tokensStreamed = recoveryBuffered.length;
+          if (recoveryBuffered && !isIncompleteRetrievalAnswer(recoveryBuffered)) {
+            firstTokenTime = Date.now();
+            firstByteTime = Date.now();
+            streamingDeadline.touchStreamingActivity();
+            sendData({
+              token: recoveryBuffered,
+              timing: {
+                firstTokenGenerated: firstTokenTime,
+                ttfb: firstByteTime && startTime ? firstByteTime - startTime : undefined,
+              },
+            });
           }
           currentResponse = recoveryResponse;
           result.answer = recoveryResponse;
@@ -2571,9 +2598,9 @@ export async function setupAndExecuteLanguageModelChain(
 
       sendData({ done: true, timing: finalTiming });
 
-      // Location queries skip Go deeper/broader/daily-life pills.
+      // Location queries and technique refusals skip Go deeper/broader/daily-life pills.
       let suggestionsPromise: Promise<TypedSuggestion[]> = Promise.resolve([]);
-      if (!isLocationQuery) {
+      if (!isLocationQuery && !isTechniqueRefusal(fullResponse)) {
         if (timingMetrics) {
           timingMetrics.suggestionsGenerationStart = Date.now();
         }

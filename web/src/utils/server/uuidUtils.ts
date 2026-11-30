@@ -309,25 +309,38 @@ export async function resolveAuthenticatedProfileUuid(token: JwtPayload): Promis
   };
 }
 
-/** Resolves the UUID that should be persisted on answer documents. */
+/**
+ * Resolves the UUID that should be persisted on answer documents.
+ * Login sites use the authenticated profile uuid.
+ * No-login sites use the signed visitor cookie and reject a different body uuid.
+ */
 export async function resolvePersistUuidForRequest(
   requireLogin: boolean,
   token: JwtPayload,
-  bodyUuid: string
+  bodyUuid: string,
+  signedCookieUuid?: string | null
 ): Promise<UuidResolutionResult> {
   if (requireLogin) {
     return resolveAuthenticatedProfileUuid(token);
   }
 
-  if (!bodyUuid || !isValidUUID(bodyUuid)) {
+  if (!signedCookieUuid || !isValidUUID(signedCookieUuid)) {
     return {
       success: false,
-      error: "UUID is required and must be a valid v4 UUID",
-      statusCode: 400,
+      error: "UUID not found in cookies",
+      statusCode: 401,
     };
   }
 
-  return { success: true, uuid: bodyUuid };
+  if (bodyUuid && bodyUuid !== signedCookieUuid) {
+    return {
+      success: false,
+      error: "UUID does not match the signed session",
+      statusCode: 403,
+    };
+  }
+
+  return { success: true, uuid: signedCookieUuid };
 }
 
 function resolveUuidFromAppRequestCookie(req: NextRequest): UuidResolutionResult {

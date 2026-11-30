@@ -69,6 +69,7 @@ jest.mock("@/utils/server/accessLevelUtils", () => ({
 }));
 
 jest.mock("@/utils/server/uuidUtils", () => ({
+  getVerifiedUuidFromSignedCookie: jest.fn().mockReturnValue("423e4567-e89b-42d3-a456-426614174000"),
   resolvePersistUuidForRequest: jest.fn().mockResolvedValue({
     success: true,
     uuid: "423e4567-e89b-42d3-a456-426614174000",

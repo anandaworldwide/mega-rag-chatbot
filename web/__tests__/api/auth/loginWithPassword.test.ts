@@ -31,6 +31,7 @@ jest.mock("cookies", () => {
 
 jest.mock("@/utils/server/genericRateLimiter", () => ({
   genericRateLimiter: jest.fn().mockResolvedValue(true),
+  decrementRateLimitCounter: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock("@/utils/env", () => ({
@@ -71,6 +72,8 @@ jest.mock("@/utils/server/auditLog", () => ({
 
 jest.mock("@/utils/server/blacklist", () => ({
   isEmailBlacklisted: jest.fn().mockResolvedValue(false),
+  isLoginBlockedByBlacklist: jest.fn().mockResolvedValue(false),
+  getLoginBlacklistGate: jest.fn().mockResolvedValue({ listed: false, unavailable: false }),
 }));
 
 jest.mock("@/utils/server/apiMiddleware", () => ({
@@ -98,12 +101,15 @@ jest.mock("@/services/firebase", () => ({
 import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
 import { firestoreGet } from "@/utils/server/firestoreRetryUtils";
 import { comparePassword } from "@/utils/server/passwordUtils";
-import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
+import { decrementRateLimitCounter, genericRateLimiter } from "@/utils/server/genericRateLimiter";
 
 const mockLoadSiteConfigSync = loadSiteConfigSync as jest.MockedFunction<typeof loadSiteConfigSync>;
 const mockFirestoreGet = firestoreGet as jest.MockedFunction<typeof firestoreGet>;
 const mockComparePassword = comparePassword as jest.MockedFunction<typeof comparePassword>;
 const mockGenericRateLimiter = genericRateLimiter as jest.MockedFunction<typeof genericRateLimiter>;
+const mockDecrementRateLimitCounter = decrementRateLimitCounter as jest.MockedFunction<
+  typeof decrementRateLimitCounter
+>;
 
 describe("Password Login API", () => {
   beforeEach(() => {
@@ -112,6 +118,7 @@ describe("Password Login API", () => {
     process.env.SECURE_TOKEN = "test-secret";
     mockLoadSiteConfigSync.mockReturnValue({ requireLogin: true } as any);
     mockGenericRateLimiter.mockResolvedValue(true);
+    mockDecrementRateLimitCounter.mockResolvedValue(undefined);
     mockRunTransaction.mockImplementation(async (fn) => {
       const tx = {
         get: jest.fn().mockResolvedValue({
@@ -128,6 +135,7 @@ describe("Password Login API", () => {
     const { req, res } = createMocks<NextApiRequest, NextApiResponse>({ method: "GET" });
     await handler(req, res);
     expect(res._getStatusCode()).toBe(405);
+    expect(mockDecrementRateLimitCounter).not.toHaveBeenCalled();
   });
 
   it("returns 403 when requireLogin is false", async () => {
@@ -138,12 +146,13 @@ describe("Password Login API", () => {
     });
     await handler(req, res);
     expect(res._getStatusCode()).toBe(403);
+    expect(mockDecrementRateLimitCounter).not.toHaveBeenCalled();
   });
 
   it("returns access denied when blacklisted", async () => {
     process.env.SITE_ID = "test-site";
     const blacklist = await import("@/utils/server/blacklist");
-    jest.mocked(blacklist.isEmailBlacklisted).mockResolvedValueOnce(true);
+    jest.mocked(blacklist.getLoginBlacklistGate).mockResolvedValueOnce({ listed: true, unavailable: false });
 
     const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
       method: "POST",
@@ -151,6 +160,39 @@ describe("Password Login API", () => {
     });
     await handler(req, res);
     expect(res._getStatusCode()).toBe(403);
+    expect(mockDecrementRateLimitCounter).not.toHaveBeenCalled();
+  });
+
+  it("continues login when the blacklist cannot be loaded", async () => {
+    process.env.SITE_ID = "test-site";
+    const blacklist = await import("@/utils/server/blacklist");
+    const { writeAuditLog } = await import("@/utils/server/auditLog");
+    jest.mocked(blacklist.getLoginBlacklistGate).mockResolvedValueOnce({ listed: false, unavailable: true });
+    mockFirestoreGet.mockResolvedValueOnce({
+      exists: true,
+      data: () => ({
+        inviteStatus: "accepted",
+        passwordHash: "hash",
+        role: "user",
+        uuid: "11111111-1111-1111-1111-111111111111",
+      }),
+    } as any);
+    mockComparePassword.mockResolvedValueOnce(true);
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "POST",
+      body: { email: "user@example.com", password: "Password1" },
+    });
+    await handler(req, res);
+
+    expect(res._getStatusCode()).toBe(200);
+    expect(res._getJSONData()).toEqual({ message: "ok" });
+    expect(writeAuditLog).toHaveBeenCalledWith(req, "blacklist_unavailable", "user@example.com", {
+      endpoint: "loginWithPassword",
+    });
+    expect(writeAuditLog).not.toHaveBeenCalledWith(req, "blacklist_block", expect.anything(), expect.anything());
+    expect(mockDecrementRateLimitCounter).toHaveBeenCalledTimes(1);
+    expect(mockDecrementRateLimitCounter).toHaveBeenCalledWith(req, "login-password");
   });
 
   it("returns 400 when email is missing", async () => {
@@ -161,6 +203,7 @@ describe("Password Login API", () => {
     await handler(req, res);
     expect(res._getStatusCode()).toBe(400);
     expect(res._getJSONData().error).toBe("Email is required");
+    expect(mockDecrementRateLimitCounter).not.toHaveBeenCalled();
   });
 
   it("returns 400 when password is missing", async () => {
@@ -171,6 +214,7 @@ describe("Password Login API", () => {
     await handler(req, res);
     expect(res._getStatusCode()).toBe(400);
     expect(res._getJSONData().error).toBe("Password is required");
+    expect(mockDecrementRateLimitCounter).not.toHaveBeenCalled();
   });
 
   it("returns 400 when user not found", async () => {
@@ -182,6 +226,7 @@ describe("Password Login API", () => {
     await handler(req, res);
     expect(res._getStatusCode()).toBe(400);
     expect(res._getJSONData().error).toBe("Invalid email or password");
+    expect(mockDecrementRateLimitCounter).not.toHaveBeenCalled();
   });
 
   it("returns 400 when account not activated", async () => {
@@ -196,6 +241,7 @@ describe("Password Login API", () => {
     await handler(req, res);
     expect(res._getStatusCode()).toBe(400);
     expect(res._getJSONData().error).toBe("Account not activated");
+    expect(mockDecrementRateLimitCounter).not.toHaveBeenCalled();
   });
 
   it("returns 400 when password is incorrect", async () => {
@@ -211,6 +257,22 @@ describe("Password Login API", () => {
     await handler(req, res);
     expect(res._getStatusCode()).toBe(400);
     expect(res._getJSONData().error).toBe("Invalid email or password");
+    expect(mockDecrementRateLimitCounter).not.toHaveBeenCalled();
+  });
+
+  it("returns 400 when no password is set", async () => {
+    mockFirestoreGet.mockResolvedValueOnce({
+      exists: true,
+      data: () => ({ inviteStatus: "accepted" }),
+    } as any);
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "POST",
+      body: { email: "user@example.com", password: "Password1" },
+    });
+    await handler(req, res);
+    expect(res._getStatusCode()).toBe(400);
+    expect(res._getJSONData().error).toBe("Invalid email or password");
+    expect(mockDecrementRateLimitCounter).not.toHaveBeenCalled();
   });
 
   it("returns 200 and sets cookies on successful login", async () => {
@@ -235,6 +297,44 @@ describe("Password Login API", () => {
     expect(res._getStatusCode()).toBe(200);
     expect(res._getJSONData()).toEqual({ message: "ok" });
     expect(setCookieMock).toHaveBeenCalledWith("authToken", "mock-jwt-token", expect.any(Object));
+    expect(setCookieMock).toHaveBeenCalledWith("uuid", expect.any(String), expect.any(Object));
+    expect(setCookieMock).toHaveBeenCalledWith("hasSession", "1", expect.any(Object));
+    expect(mockDecrementRateLimitCounter).toHaveBeenCalledTimes(1);
+    expect(mockDecrementRateLimitCounter).toHaveBeenCalledWith(req, "login-password");
+    expect(mockGenericRateLimiter).toHaveBeenCalledWith(req, res, {
+      windowMs: 15 * 60 * 1000,
+      max: 10,
+      name: "login-password",
+    });
+  });
+
+  it("still returns 200 when decrement fails after the session is issued", async () => {
+    mockFirestoreGet.mockResolvedValueOnce({
+      exists: true,
+      data: () => ({
+        inviteStatus: "accepted",
+        passwordHash: "hash",
+        role: "user",
+        uuid: "11111111-1111-1111-1111-111111111111",
+      }),
+    } as any);
+    mockComparePassword.mockResolvedValueOnce(true);
+    mockDecrementRateLimitCounter.mockRejectedValueOnce(new Error("decrement failed"));
+    const consoleErrorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "POST",
+      body: { email: "user@example.com", password: "Password1" },
+    });
+
+    await handler(req, res);
+
+    expect(res._getStatusCode()).toBe(200);
+    expect(res._getJSONData()).toEqual({ message: "ok" });
+    expect(setCookieMock).toHaveBeenCalledWith("authToken", "mock-jwt-token", expect.any(Object));
+    expect(mockDecrementRateLimitCounter).toHaveBeenCalledTimes(1);
+    expect(consoleErrorSpy).toHaveBeenCalled();
+    consoleErrorSpy.mockRestore();
   });
 
   it("stops when rate limiter denies request", async () => {
@@ -245,6 +345,7 @@ describe("Password Login API", () => {
     });
     await handler(req, res);
     expect(mockFirestoreGet).not.toHaveBeenCalled();
+    expect(mockDecrementRateLimitCounter).not.toHaveBeenCalled();
   });
 
   describe("visitor uuid adoption for new accounts", () => {
@@ -351,5 +452,56 @@ describe("Password Login API", () => {
 
     expect(res._getStatusCode()).toBe(200);
     expect(setCookieMock).toHaveBeenCalledWith("uuid", `signed:${ACCOUNT_UUID}`, expect.any(Object));
+    expect(mockDecrementRateLimitCounter).toHaveBeenCalledTimes(1);
+    expect(mockDecrementRateLimitCounter).toHaveBeenCalledWith(req, "login-password");
+  });
+
+  it("returns 503 when database is not available and does not decrement", async () => {
+    const firebase = jest.requireMock("@/services/firebase");
+    const originalDb = firebase.db;
+    firebase.db = null;
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "POST",
+      body: { email: "user@example.com", password: "Password1" },
+    });
+    await handler(req, res);
+    firebase.db = originalDb;
+    expect(res._getStatusCode()).toBe(503);
+    expect(mockDecrementRateLimitCounter).not.toHaveBeenCalled();
+  });
+
+  it("returns 500 when JWT secret is missing and does not decrement", async () => {
+    delete process.env.SECURE_TOKEN;
+    mockFirestoreGet.mockResolvedValueOnce({
+      exists: true,
+      data: () => ({
+        inviteStatus: "accepted",
+        passwordHash: "hash",
+        role: "user",
+        uuid: ACCOUNT_UUID,
+      }),
+    } as any);
+    mockComparePassword.mockResolvedValueOnce(true);
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "POST",
+      body: { email: "user@example.com", password: "Password1" },
+    });
+    await handler(req, res);
+
+    expect(res._getStatusCode()).toBe(500);
+    expect(res._getJSONData().error).toBe("JWT secret missing");
+    expect(mockDecrementRateLimitCounter).not.toHaveBeenCalled();
+  });
+
+  it("returns 500 on unexpected errors and does not decrement", async () => {
+    mockFirestoreGet.mockRejectedValueOnce(new Error("boom"));
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "POST",
+      body: { email: "user@example.com", password: "Password1" },
+    });
+    await handler(req, res);
+    expect(res._getStatusCode()).toBe(500);
+    expect(mockDecrementRateLimitCounter).not.toHaveBeenCalled();
   });
 });

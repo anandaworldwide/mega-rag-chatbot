@@ -9,6 +9,7 @@ import { verifyClickRedirectSignature } from "@/utils/server/emailTokenUtils";
 import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
 import {
   getClickRedirectSafeHomeUrl,
+  clickRedirectAllowsLoopback,
   isAllowedClickRedirectHost,
   resolveClickRedirectTarget,
   upgradeInsecureClickRedirect,
@@ -34,7 +35,9 @@ function isHostAllowlisted(hostname: string | null): boolean {
   if (!hostname) {
     return true;
   }
-  return isAllowedClickRedirectHost(hostname, loadSiteConfigSync());
+  return isAllowedClickRedirectHost(hostname, loadSiteConfigSync(), {
+    allowLoopback: clickRedirectAllowsLoopback(),
+  });
 }
 
 function destinationForAllowedHttp(resolved: Extract<ResolvedClickRedirect, { ok: true }>): string {
@@ -190,7 +193,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return redirectHome(res);
     }
 
-    if (resolved.protocol === "http:" && resolved.hostname !== "localhost" && !isHostAllowlisted(resolved.hostname)) {
+    if (resolved.protocol === "http:" && !isHostAllowlisted(resolved.hostname)) {
       return redirectHome(res);
     }
 

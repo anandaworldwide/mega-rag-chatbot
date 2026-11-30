@@ -58,7 +58,7 @@ import { Index, RecordMetadata } from "@pinecone-database/pinecone";
 import { BaseCallbackHandler } from "@langchain/core/callbacks/base";
 import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
 import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
-import { validateAndSanitizeQuestion, sanitizeForLogging } from "@/utils/server/inputSanitization";
+import { validateAndSanitizeQuestion, sanitizeChatHistory, sanitizeForLogging } from "@/utils/server/inputSanitization";
 import {
   CHATBOT_UNAVAILABLE_USER_MESSAGE,
   classifyLlmProviderChatFailure,
@@ -69,7 +69,7 @@ import { SiteConfig } from "@/types/siteConfig";
 import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { getClientIp } from "@/utils/server/ipUtils";
 import { resolveQueryRateLimitMax } from "@/utils/server/queryRateLimit";
-import { resolvePersistUuidForRequest } from "@/utils/server/uuidUtils";
+import { getVerifiedUuidFromSignedCookie, resolvePersistUuidForRequest } from "@/utils/server/uuidUtils";
 import { withAppRouterJwtAuth } from "@/utils/server/appRouterJwtUtils";
 import type { JwtPayload } from "@/utils/server/jwtUtils";
 import { ChatMessage } from "@/utils/shared/chatHistory";
@@ -316,6 +316,15 @@ async function validateAndPreprocessInput(
     };
   }
 
+  let sanitizedHistory: ChatMessage[] | undefined;
+  try {
+    sanitizedHistory = sanitizeChatHistory(requestBody.history);
+  } catch (error: unknown) {
+    const errorMessage = error instanceof Error ? error.message : "Invalid history format";
+    const response = NextResponse.json({ error: `Invalid history: ${errorMessage}` }, { status: 400 });
+    return corsMiddleware.addCorsHeaders(response, req, siteConfig);
+  }
+
   const rawFilterExplicitness = requestBody.filterExplicitness;
   let filterExplicitness: ChatRequestBody["filterExplicitness"];
   if (rawFilterExplicitness !== undefined) {
@@ -334,6 +343,7 @@ async function validateAndPreprocessInput(
     sanitizedInput: {
       ...requestBody,
       question: modelQuestion,
+      history: sanitizedHistory,
       uuid: sanitizedUuid,
       clientRequestId: sanitizedClientRequestId,
       filterExplicitness,
@@ -831,7 +841,8 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
   const persistUuidResult = await resolvePersistUuidForRequest(
     siteConfig.requireLogin === true,
     token,
-    sanitizedInput.uuid
+    sanitizedInput.uuid,
+    getVerifiedUuidFromSignedCookie(req.cookies.get("uuid")?.value)
   );
   if (!persistUuidResult.success) {
     return corsMiddleware.addCorsHeaders(

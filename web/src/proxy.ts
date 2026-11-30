@@ -340,9 +340,17 @@ const performSecurityChecks = (req: NextRequest, url: URL): { block: boolean } =
     logSuspiciousActivity(req, "Excessive number of cookies");
   }
 
-  // Check for potential XSS attempts in query parameters
+  // Check for potential XSS attempts in query parameters.
+  // A bad percent sequence must not throw out of the proxy.
   const xssPattern = new RegExp("<script\\b[^<]*(?:(?!</script>)<[^<]*)*</script>", "gi");
-  if (xssPattern.test(decodeURIComponent(url.search))) {
+  let decodedSearch = url.search;
+  try {
+    decodedSearch = decodeURIComponent(url.search);
+  } catch {
+    logSuspiciousActivity(req, "Malformed percent-encoding in query parameters");
+    decodedSearch = url.search;
+  }
+  if (xssPattern.test(decodedSearch)) {
     logSuspiciousActivity(req, "Potential XSS attempt in query parameters");
   }
 

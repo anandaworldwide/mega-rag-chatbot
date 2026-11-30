@@ -144,4 +144,132 @@ describe("GET /api/share/{docId}", () => {
     expect(body.turns[0]).not.toHaveProperty("ip");
     expect(body.turns[0]).not.toHaveProperty("userAgent");
   });
+
+  it("omits a turn that is later than the shared timestamp", async () => {
+    mockFirestoreGet.mockResolvedValue({
+      exists: true,
+      id: "share-doc",
+      data: () => ({
+        convId: "conv-1",
+        question: "Shared question",
+        answer: "Shared answer",
+        timestamp: { seconds: 100 },
+        title: "Meditation",
+      }),
+    } as any);
+
+    mockFirestoreQueryGet.mockResolvedValue({
+      docs: [
+        {
+          id: "later-doc",
+          data: () => ({
+            convId: "conv-1",
+            question: "Later question",
+            answer: "Later answer",
+            timestamp: { seconds: 300 },
+          }),
+        },
+        {
+          id: "share-doc",
+          data: () => ({
+            convId: "conv-1",
+            question: "Shared question",
+            answer: "Shared answer",
+            timestamp: { seconds: 100 },
+          }),
+        },
+        {
+          id: "early-doc",
+          data: () => ({
+            convId: "conv-1",
+            question: "Early question",
+            answer: "Early answer",
+            timestamp: { seconds: 50 },
+          }),
+        },
+      ],
+    } as any);
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "GET",
+      query: { docId: "share-doc" },
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    const body = res._getJSONData();
+    expect(body.turns.map((turn: { id: string }) => turn.id)).toEqual(["early-doc", "share-doc"]);
+  });
+
+  it("returns only the shared turn when the share timestamp does not parse", async () => {
+    mockFirestoreGet.mockResolvedValue({
+      exists: true,
+      id: "share-doc",
+      data: () => ({
+        convId: "conv-1",
+        question: "Shared question",
+        answer: "Shared answer",
+        timestamp: { notATime: true },
+        title: "Meditation",
+      }),
+    } as any);
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "GET",
+      query: { docId: "share-doc" },
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    const body = res._getJSONData();
+    expect(body.turns.map((turn: { id: string }) => turn.id)).toEqual(["share-doc"]);
+    expect(mockFirestoreQueryGet).not.toHaveBeenCalled();
+  });
+
+  it("omits a turn that has no timestamp", async () => {
+    mockFirestoreGet.mockResolvedValue({
+      exists: true,
+      id: "share-doc",
+      data: () => ({
+        convId: "conv-1",
+        question: "Shared question",
+        answer: "Shared answer",
+        timestamp: { seconds: 100 },
+      }),
+    } as any);
+
+    mockFirestoreQueryGet.mockResolvedValue({
+      docs: [
+        {
+          id: "blank-doc",
+          data: () => ({
+            convId: "conv-1",
+            question: "No time",
+            answer: "Missing timestamp",
+          }),
+        },
+        {
+          id: "share-doc",
+          data: () => ({
+            convId: "conv-1",
+            question: "Shared question",
+            answer: "Shared answer",
+            timestamp: { seconds: 100 },
+          }),
+        },
+      ],
+    } as any);
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "GET",
+      query: { docId: "share-doc" },
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res._getJSONData().turns.map((turn: { id: string }) => turn.id)).toEqual(["share-doc"]);
+  });
 });
