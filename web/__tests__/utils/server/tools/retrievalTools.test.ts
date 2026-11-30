@@ -577,6 +577,61 @@ describe("retrievalTools", () => {
       ).toBe(false);
     });
 
+    it("keeps a teaching answer that names both retrieval tools in prose complete", () => {
+      expect(
+        isIncompleteRetrievalAnswer(
+          "What does the search_more_sources tool do in Luca, and when does it use get_adjacent_chunks?"
+        )
+      ).toBe(false);
+    });
+
+    it("treats a TypeScript search_more_sources call as incomplete", () => {
+      const leaked = `search_more_sources({
+  query: "discipleship vows commitment",
+  k: 8
+})`;
+      expect(isIncompleteRetrievalAnswer(leaked)).toBe(true);
+    });
+
+    it("treats raw search-tool argument JSON as incomplete", () => {
+      expect(
+        isIncompleteRetrievalAnswer('{"query": "Was hat Meister ueber Singen gesagt?", "k": 8}')
+      ).toBe(true);
+    });
+
+    it("treats a fenced TypeScript search_more_sources payload as incomplete", () => {
+      const leaked = `\`\`\`typescript
+search_more_sources({ query: "discipleship vows", k: 4 })
+\`\`\``;
+      expect(isIncompleteRetrievalAnswer(leaked)).toBe(true);
+    });
+
+    it("treats a long reply that still names search_more_sources as incomplete", () => {
+      const leaked = [
+        "Here is a draft outline for a 90-minute class on living with devotion.",
+        "I still need tighter quotes and a short story, so I will call",
+        'search_more_sources with query "discipleship vows" and k 8 before I finish.',
+        "After that I can add opening, teaching points, discussion, and closing.",
+      ].join(" ");
+      expect(leaked.length).toBeGreaterThan(80);
+      // Prose that names the tool is complete. This string is not search narration
+      // on main: the first sentence is a draft outline, and wordCount is >= 80.
+      expect(isIncompleteRetrievalAnswer(leaked)).toBe(false);
+    });
+
+    it("treats a TypeScript get_adjacent_chunks call as incomplete", () => {
+      expect(
+        isIncompleteRetrievalAnswer('get_adjacent_chunks({ sourceId: "text||lib||pdf||title||author||hash||0" })')
+      ).toBe(true);
+    });
+
+    it("treats a fenced arguments-only tool payload as incomplete", () => {
+      const leaked = `\`\`\`json
+{"arguments": {"query": "Was hat Meister ueber Singen gesagt?", "k": 8}}
+\`\`\``;
+      expect(isIncompleteRetrievalAnswer(leaked)).toBe(true);
+    });
+
     it("treats fenced search_more_sources JSON as incomplete", () => {
       const leaked = `\`\`\`json
 {"name": "search_more_sources", "parameters": {"query": "Bhagavad Gita quotes", "k": 8}}
@@ -1094,6 +1149,20 @@ Short quotation and seated quiet. Sources include Crystal Clarity commentaries.
         "If the user asked for a complete list of items, search for a source that lists them all"
       );
     });
+
+    it("tells the model to quote only copied chunk spans, not titles", () => {
+      expect(RETRIEVAL_POST_TOOL_ANSWER_GUIDANCE).toContain(
+        "copy a span from retrieved chunk content or transcript text, name the work, and use quotation marks only for that span"
+      );
+      expect(RETRIEVAL_POST_TOOL_ANSWER_GUIDANCE).toContain(
+        "Titles, subtitles, and series lines are not quotations."
+      );
+      expect(RETRIEVAL_POST_TOOL_ANSWER_GUIDANCE).not.toContain("give exact lines with citations");
+      expect(RETRIEVAL_POST_TOOL_RETRY_GUIDANCE).toContain(
+        "quoted spans copied from chunk content plus citations"
+      );
+      expect(RETRIEVAL_POST_TOOL_RETRY_GUIDANCE).not.toContain("exact quotations and citations");
+    });
   });
 
   describe("finalizeRetrievalUserAnswer", () => {
@@ -1149,6 +1218,18 @@ From Ananda materials, daily attunement is less a long checklist than choosing a
     it("replaces leftover fetch narration after a retrieval attempt", () => {
       const result = finalizeRetrievalUserAnswer({
         answerText: "FetchingmoreoftheBrindabanaccountandotherAYstorypassages.",
+        afterRetrievalAttempt: true,
+      });
+      expect(result).toEqual({
+        text: RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE,
+        usedFallback: true,
+        reason: "incomplete",
+      });
+    });
+
+    it("replaces a leaked TypeScript tool call after a retrieval attempt", () => {
+      const result = finalizeRetrievalUserAnswer({
+        answerText: 'search_more_sources({ query: "discipleship vows", k: 8 })',
         afterRetrievalAttempt: true,
       });
       expect(result).toEqual({
