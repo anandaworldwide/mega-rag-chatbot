@@ -191,6 +191,8 @@ describe("Password Login API", () => {
       endpoint: "loginWithPassword",
     });
     expect(writeAuditLog).not.toHaveBeenCalledWith(req, "blacklist_block", expect.anything(), expect.anything());
+    expect(mockDecrementRateLimitCounter).toHaveBeenCalledTimes(1);
+    expect(mockDecrementRateLimitCounter).toHaveBeenCalledWith(req, "login-password");
   });
 
   it("returns 400 when email is missing", async () => {
