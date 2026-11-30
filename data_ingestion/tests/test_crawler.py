@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, Mock, call, mock_open, patch
 
 # Import the crawler class
 import pytest
-from crawler.website_crawler import WebsiteCrawler
+from crawler.website_crawler import ROBOTS_FETCH_TIMEOUT_SECONDS, WebsiteCrawler
 
 # Mock spaCy only for the WebsiteCrawler module by patching the import
 # This avoids affecting other test files that need real spaCy
@@ -1937,7 +1937,7 @@ class TestRobotsTxtCompliance(BaseWebsiteCrawlerTest):
         # Verify robots.txt parser was initialized
         mock_robot_parser_class.assert_called_once()
         mock_parser.set_url.assert_called_once_with("https://example.com/robots.txt")
-        mock_parser.read.assert_called_once()
+        mock_parser.parse.assert_called_once()
 
         self.assertEqual(crawler.robots_parser, mock_parser)
         crawler.close()
@@ -1946,13 +1946,30 @@ class TestRobotsTxtCompliance(BaseWebsiteCrawlerTest):
     def test_robots_txt_initialization_failure(self, mock_robot_parser_class):
         """Test robots.txt initialization failure handling."""
         mock_parser = Mock()
-        mock_parser.read.side_effect = Exception("Network error")
+        mock_parser.parse.side_effect = Exception("Network error")
         mock_robot_parser_class.return_value = mock_parser
 
         crawler = WebsiteCrawler(self.site_id, self.site_config)
 
         # Verify that parser is set to None on failure
         self.assertIsNone(crawler.robots_parser)
+        crawler.close()
+
+    @patch("crawler.website_crawler.urllib.request.urlopen")
+    def test_robots_txt_fetch_uses_timeout_and_handles_timeout_error(self, mock_urlopen):
+        """Robots fetch passes a 30s timeout. A timeout is logged and does not raise."""
+        mock_urlopen.side_effect = TimeoutError("timed out")
+
+        with self.assertLogs(level="ERROR") as logs:
+            crawler = WebsiteCrawler(self.site_id, self.site_config)
+
+        timeout = mock_urlopen.call_args.kwargs["timeout"]
+        self.assertEqual(timeout, ROBOTS_FETCH_TIMEOUT_SECONDS)
+        self.assertEqual(ROBOTS_FETCH_TIMEOUT_SECONDS, 30)
+        self.assertIsNone(crawler.robots_parser)
+        self.assertTrue(
+            any("Could not load robots.txt" in line for line in logs.output)
+        )
         crawler.close()
 
     @patch("crawler.website_crawler.RobotFileParser")
@@ -1993,7 +2010,7 @@ class TestRobotsTxtCompliance(BaseWebsiteCrawlerTest):
     def test_robots_txt_fallback_when_unavailable(self, mock_robot_parser_class):
         """Test URL validation when robots.txt is unavailable."""
         mock_parser = Mock()
-        mock_parser.read.side_effect = Exception("Network error")
+        mock_parser.parse.side_effect = Exception("Network error")
         mock_robot_parser_class.return_value = mock_parser
 
         crawler = WebsiteCrawler(self.site_id, self.site_config)
@@ -2032,7 +2049,7 @@ class TestRobotsTxtCompliance(BaseWebsiteCrawlerTest):
 
         # Reset call count after initialization
         mock_robot_parser_class.reset_mock()
-        mock_parser.read.reset_mock()
+        mock_parser.parse.reset_mock()
 
         # Make multiple URL validation calls
         crawler.is_valid_url("https://example.com/page1")
@@ -2041,7 +2058,7 @@ class TestRobotsTxtCompliance(BaseWebsiteCrawlerTest):
 
         # Verify robots.txt was not reloaded
         mock_robot_parser_class.assert_not_called()
-        mock_parser.read.assert_not_called()
+        mock_parser.parse.assert_not_called()
         crawler.close()
 
     @patch("crawler.website_crawler.RobotFileParser")
@@ -2068,14 +2085,14 @@ class TestRobotsTxtCompliance(BaseWebsiteCrawlerTest):
 
         # Reset call count after initialization
         mock_robot_parser_class.reset_mock()
-        mock_parser.read.reset_mock()
+        mock_parser.parse.reset_mock()
 
         # Make URL validation call after cache expiry
         crawler.is_valid_url("https://example.com/page1")
 
         # Verify robots.txt was reloaded
         mock_robot_parser_class.assert_called_once()
-        mock_parser.read.assert_called_once()
+        mock_parser.parse.assert_called_once()
         self.assertEqual(crawler.robots_cache_timestamp, expired_time)
         crawler.close()
 
@@ -2105,7 +2122,7 @@ class TestRobotsTxtCompliance(BaseWebsiteCrawlerTest):
 
         # Set up second parser to fail
         mock_parser_2 = Mock()
-        mock_parser_2.read.side_effect = Exception("Network error")
+        mock_parser_2.parse.side_effect = Exception("Network error")
         mock_robot_parser_class.return_value = mock_parser_2
 
         # Make URL validation call after cache expiry
