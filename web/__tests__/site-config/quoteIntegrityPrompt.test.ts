@@ -62,4 +62,29 @@ describe("quote integrity prompt fragments", () => {
       "[Chants & Music by Master: Copyright Guidelines](https://www.notion.so/Chants-Music-by-Master-Copyright-Guidelines-a2371ff9b177488ca1a5c1c8193fbe0d)"
     );
   });
+
+  it("does not present a one-word or yes/no reply as a standalone quotation", () => {
+    const promptPath = path.join(process.cwd(), "site-config/prompts/ananda-base.txt");
+    const prompt = fs.readFileSync(promptPath, "utf-8");
+
+    expect(prompt).toContain(
+      "Do not present a one-word or yes/no reply as a standalone quotation or blockquote, even if that word is in the source."
+    );
+    expect(prompt).toContain(
+      "A real copied sentence or longer span may still use quotation marks. Do not ban short quotes that are actual sentences."
+    );
+  });
+
+  it("uses one copied-span quote shape with an attribution line", () => {
+    const promptPath = path.join(process.cwd(), "site-config/prompts/ananda-base.txt");
+    const prompt = fs.readFileSync(promptPath, "utf-8");
+
+    expect(prompt).toContain("When the answer gives more than one quote, use the same shape every time.");
+    expect(prompt).toContain(
+      "One copied span, one pair of quotation marks, then a new line with an em dash and the work name (and author if the source gives it)."
+    );
+    expect(prompt).toContain("Do not put surrounding commentary inside the quotation marks.");
+    expect(prompt).toContain("Do not invent a second format. Do not rewrite source wording.");
+  });
 });
+
