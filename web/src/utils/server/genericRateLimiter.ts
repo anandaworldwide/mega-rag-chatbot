@@ -140,6 +140,55 @@ export async function genericRateLimiter(
   }
 }
 
+export async function decrementRateLimitCounter(
+  req: NextApiRequest | NextRequest,
+  name: string,
+  collectionPrefix?: string
+): Promise<void> {
+  if (!db) {
+    console.warn("Firestore database not initialized, skipping rate limit counter decrement");
+    return;
+  }
+
+  const clientIP = getClientIp(req) || "unknown";
+  // Sanitize IP for use in Firestore document ID
+  // Replace colons (IPv6), dots (IPv4), and slashes with underscores
+  const sanitizedIP = clientIP.replace(/[:./]/g, "_");
+  const docId = `${sanitizedIP}_${name}`;
+  const prefix = collectionPrefix ?? defaultRateLimitConfig.collectionPrefix;
+  const collectionName = `${prefix}_rateLimits`;
+
+  try {
+    await retryOnCode14(
+      async () => {
+        const docRef = db!.collection(collectionName).doc(docId);
+        const doc = await docRef.get();
+
+        if (!doc.exists) {
+          return;
+        }
+
+        const rateLimitData = doc.data();
+        const rawCount = Number(rateLimitData?.count);
+        const currentCount = Number.isFinite(rawCount) ? rawCount : 0;
+        const nextCount = Math.max(0, currentCount - 1);
+
+        await docRef.update({
+          count: nextCount,
+        });
+      },
+      "rate limit decrement",
+      `IP: ${clientIP}, category: ${name}`
+    );
+  } catch (error) {
+    if (isCode14Error(error)) {
+      console.error("Google Cloud policy checks failed after 3 attempts for rate limit decrement:", error);
+    } else {
+      console.error(`Error decrementing rate limit counter for IP ${clientIP}, category: ${name}:`, error);
+    }
+  }
+}
+
 export async function deleteRateLimitCounter(req: NextApiRequest, name: string): Promise<void> {
   // If db is not available, skip deletion
   if (!db) {

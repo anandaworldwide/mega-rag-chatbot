@@ -650,7 +650,12 @@ if (siteConfig?.requireLogin) {
   - Selects appropriate prompt based on namespace (`site-config/prompts/`).
   - Initializes Pinecone vector store connection for the relevant namespace.
   - Uses `ConversationalRetrievalQAChain` which:
-    1. Optionally rephrases the question based on history.
+    1. Optionally rephrases the question based on history. Non-English questions are restated in
+       English for library search and location checks (`englishRetrievalQuery.ts`). Geo intent runs
+       on that English restatement first. If the original has non-Latin letters (Devanagari Hindi
+       nearest-center questions), the original is also checked so Hindi embedding seeds still bind
+       geo tools. Latin-script restatements (Italian "il") stay English-only. The answer prompt
+       keeps the original utterance so the model can reply in the user language.
     2. Quote-role (`quotedSpanEmbedding.ts`) is shared by embedding, condense skip, retrieval tools,
        and exact-quote miss wording. A recognized catalog title plus a topic embeds the original
        question. A genuine quoted passage embeds that passage. Length alone is not a passage signal.
@@ -677,9 +682,13 @@ if (siteConfig?.requireLogin) {
     existing round cap. After usable docs arrive on a normal query, tools are unbound so the model must answer
     rather than narrate further searching. Plain-text search narration (including glued Grok lines such as
     "FetchingmoreoftheBrindabanaccount…" and adjacent-fetch lines like "Pulling nearby ceremony text…") is discarded
-    and recovered with an answer-only turn even when no tool_call was emitted. If the follow-up or recovery is still
-    incomplete, or if the fetch fails or the round limit is hit, the server sends a plain user-facing note instead of
-    leaving the interim "fetching more" line as the answer. Tool-call extraction also reads streamed
+    and recovered with an answer-only turn even when no tool_call was emitted. A TypeScript or JavaScript call of
+    `search_more_sources` or `get_adjacent_chunks`, a fenced or raw tool payload (including argument-only JSON), a
+    markdown fence that names either tool, or a `<function_call>` / `<parameter>` tag that names either tool is also
+    incomplete. Prose that names a tool, including inline backticks, is not incomplete for that reason. The
+    answer-only recovery buffers tokens so a leaked tool call never reaches the client. If the follow-up or recovery
+    is still incomplete, or if the fetch fails or the round limit is hit, the server sends a plain user-facing note
+    instead of leaving the tool call or "fetching more" line as the answer. Tool-call extraction also reads streamed
     `tool_call_chunks`, OpenAI-style `additional_kwargs.tool_calls`, and leaked `search_more_sources` JSON.
   - `get_adjacent_chunks` lists sibling vector IDs by shared prefix
     (`type||library||loc||title||author||`) then `fetch`es neighbors by exact ID; only accepts `sourceId`s already

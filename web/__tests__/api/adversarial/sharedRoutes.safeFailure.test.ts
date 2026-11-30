@@ -21,6 +21,7 @@ jest.mock("@/services/firebase", () => ({
 
 jest.mock("@/utils/server/genericRateLimiter", () => ({
   genericRateLimiter: jest.fn().mockResolvedValue(true),
+  decrementRateLimitCounter: jest.fn().mockResolvedValue(undefined),
   deleteRateLimitCounter: jest.fn().mockResolvedValue(undefined),
 }));
 

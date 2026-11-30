@@ -6,7 +6,7 @@ import jwt from "jsonwebtoken";
 import { v4 as uuidv4 } from "uuid";
 import { db } from "@/services/firebase";
 import { withApiMiddleware } from "@/utils/server/apiMiddleware";
-import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
+import { decrementRateLimitCounter, genericRateLimiter } from "@/utils/server/genericRateLimiter";
 import { getUsersCollectionName } from "@/utils/server/firestoreUtils";
 import { firestoreGet } from "@/utils/server/firestoreRetryUtils";
 import { comparePassword } from "@/utils/server/passwordUtils";
@@ -25,8 +25,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(403).json({ error: "Password authentication not available for this site" });
   }
 
-  // Rate limit: 5 attempts per 15 minutes per IP
-  const allowed = await genericRateLimiter(req, res, { windowMs: 15 * 60 * 1000, max: 5, name: "login-password" });
+  // Rate limit: 10 attempts per 15 minutes per IP
+  const allowed = await genericRateLimiter(req, res, { windowMs: 15 * 60 * 1000, max: 10, name: "login-password" });
   if (!allowed) return;
 
   if (!db) return res.status(503).json({ error: "Database not available" });
@@ -201,6 +201,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       outcome: "success",
       method: "password",
     });
+
+    try {
+      await decrementRateLimitCounter(req, "login-password");
+    } catch (decrementError) {
+      console.error("Failed to decrement login-password rate limit counter:", decrementError);
+    }
 
     return res.status(200).json({ message: "ok" });
   } catch (err) {
