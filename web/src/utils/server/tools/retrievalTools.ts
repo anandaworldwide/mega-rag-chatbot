@@ -61,21 +61,21 @@ export function getRetrievalToolGuidance(): string {
 
 export const RETRIEVAL_POST_TOOL_ANSWER_GUIDANCE = `## CRITICAL OVERRIDE — Retrieval finished
 Retrieval tools are no longer available. Do not call \`search_more_sources\` or \`get_adjacent_chunks\`.
-Do not emit JSON tool calls, fenced \`\`\`json tool payloads, or "Gathering…" / "I'll pull richer sources…" / "Pulling nearby…" narration.
+Do not emit JSON tool calls, TypeScript tool calls, fenced \`\`\`json / \`\`\`typescript tool payloads, or "Gathering…" / "I'll pull richer sources…" / "Pulling nearby…" narration.
 
 Earlier prompt sections that say to use retrieval tools before answering are overridden for this turn.
 The JSON sources above already include every document returned by your retrieval tools (and the original retrieval).
 
 Answer the user's request completely now from those sources:
 - If they asked for a class/talk outline or other multi-part deliverable, produce the full structured answer (all required sections), not a one-liner or partial draft.
-- When they ask for quotations, give exact lines with citations.
+- When they ask for quotations, copy a span from retrieved chunk content or transcript text, name the work, and use quotation marks only for that span. Titles, subtitles, and series lines are not quotations.
 - Follow the Quote-role instruction in Active Filters. If it says exact-passage lookup and the passage is not in the sources, say so in one sentence. Do not recite a neighboring story. If it says topical, do not treat quoted text as a missing exact passage.
 - If sources are thin, briefly note what is missing, then still finish the best complete answer you can from what you have.
 - If they asked for a complete list and the sources lack a full list, list every item you can cite and say which ones may be missing.
 - Never end after only saying you will search or gather more.`;
 
 export const RETRIEVAL_POST_TOOL_RETRY_GUIDANCE = `## After retrieval tools
-The JSON sources above include any documents returned so far. If they are clearly insufficient, you may call one retrieval tool once more. Otherwise answer the user now with exact quotations and citations. Do not narrate searching in plain text — either call a tool or answer.
+The JSON sources above include any documents returned so far. If they are clearly insufficient, you may call one retrieval tool once more. Otherwise answer the user now with quoted spans copied from chunk content plus citations. Do not narrate searching in plain text — either call a tool or answer.
 If the user asked for a complete list of items, search for a source that lists them all (for example a table of contents, an index, or an overview) before answering.`;
 
 export const RETRIEVAL_FETCH_FAILED_USER_MESSAGE =
@@ -267,6 +267,96 @@ function firstSentenceOrAll(text: string): string {
   return split ? split.lead.trim() : text;
 }
 
+const RETRIEVAL_TOOL_NAME_PATTERN = /\b(?:search_more_sources|get_adjacent_chunks)\b/;
+const BARE_SEARCH_MORE_ARG_KEYS = new Set(["query", "k", "complete_list", "filters"]);
+const BARE_ADJACENT_ARG_KEYS = new Set(["source_id", "sourceId", "vector_id", "before", "after", "k"]);
+
+function stripCodeFences(text: string): string {
+  return text
+    .replace(/```(?:json|typescript|ts|javascript|js)?\s*/gi, "")
+    .replace(/```/g, "")
+    .trim();
+}
+
+function looksLikeBareRetrievalToolArgs(value: Record<string, unknown>): boolean {
+  const keys = Object.keys(value);
+  if (keys.length === 0) {
+    return false;
+  }
+  if (typeof value.query === "string" && keys.every((key) => BARE_SEARCH_MORE_ARG_KEYS.has(key))) {
+    return true;
+  }
+  const hasSourceId =
+    typeof value.source_id === "string" ||
+    typeof value.sourceId === "string" ||
+    typeof value.vector_id === "string";
+  return hasSourceId && keys.every((key) => BARE_ADJACENT_ARG_KEYS.has(key));
+}
+
+function isRetrievalToolPayloadObject(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  const named =
+    (typeof record.name === "string" && record.name) ||
+    (typeof record.tool === "string" && record.tool) ||
+    "";
+  if (RETRIEVAL_TOOL_NAMES.has(named)) {
+    return true;
+  }
+  const args = record.parameters ?? record.arguments ?? record.args;
+  if (args && typeof args === "object" && !Array.isArray(args)) {
+    if (looksLikeBareRetrievalToolArgs(args as Record<string, unknown>)) {
+      return true;
+    }
+  }
+  return looksLikeBareRetrievalToolArgs(record);
+}
+
+function isRawOrFencedToolPayload(text: string): boolean {
+  const withoutFences = stripCodeFences(text);
+  if (withoutFences.startsWith("{") && withoutFences.endsWith("}")) {
+    try {
+      if (isRetrievalToolPayloadObject(JSON.parse(withoutFences))) {
+        return true;
+      }
+    } catch {
+      if (/\bname\s*:\s*['"]?(?:search_more_sources|get_adjacent_chunks)['"]?/.test(withoutFences)) {
+        return true;
+      }
+    }
+  }
+
+  const fencedBlocks = text.matchAll(/```(?:json|typescript|ts|javascript|js)?\s*([\s\S]*?)```/gi);
+  for (const match of fencedBlocks) {
+    const body = (match[1] ?? "").trim();
+    if (!body) {
+      continue;
+    }
+    if (RETRIEVAL_TOOL_NAME_PATTERN.test(body)) {
+      return true;
+    }
+    if (body.startsWith("{") && body.endsWith("}")) {
+      try {
+        if (isRetrievalToolPayloadObject(JSON.parse(body))) {
+          return true;
+        }
+      } catch {
+        if (/\bname\s*:\s*['"]?(?:search_more_sources|get_adjacent_chunks)['"]?/.test(body)) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+function isTypeScriptRetrievalToolCall(text: string): boolean {
+  return /\b(?:search_more_sources|get_adjacent_chunks)\s*\(/.test(text);
+}
+
 /** True when Grok (or similar) emitted a status line with almost no spaces. */
 export function isRunTogetherNarrationText(text: string): boolean {
   const compact = text.replace(/[\s.,…]+/g, "");
@@ -286,6 +376,10 @@ export function isRunTogetherNarrationText(text: string): boolean {
 export function isIncompleteRetrievalAnswer(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) {
+    return true;
+  }
+
+  if (isRawOrFencedToolPayload(trimmed) || isTypeScriptRetrievalToolCall(trimmed)) {
     return true;
   }
 
