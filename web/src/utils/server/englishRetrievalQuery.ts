@@ -71,6 +71,8 @@ const HIGH_PRECISION_FOREIGN_WORDS = new Set([
   "dónde",
   "cuál",
   "cuáles",
+  "cual",
+  "cuales",
   "está",
   "están",
   "también",
@@ -135,9 +137,33 @@ export function hasNonAsciiLetter(text: string): boolean {
 }
 
 /**
+ * True only for non-Latin letters such as Devanagari. Accented Italian and
+ * Spanish stay Latin, so geo does not re-check those originals.
+ * Babel-safe: no Unicode property escapes.
+ */
+function hasNonLatinLetter(text: string): boolean {
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 127) {
+      continue;
+    }
+    // Skip punctuation that appears in English text (smart quotes, dashes, nbsp).
+    if ((code >= 0x2000 && code <= 0x206f) || code === 0x00a0 || code === 0x00ad) {
+      continue;
+    }
+    // Skip Latin-1 and Latin-extended letters and punctuation, including accents and ¿ ¡.
+    if ((code >= 0x00a1 && code <= 0x024f) || (code >= 0x1e00 && code <= 0x1eff)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
  * Hindi and other non-Latin scripts have location-intent embedding seeds.
  * After an English restatement, also check the original when it has those letters.
- * Latin-script restatements (Italian "il") stay English-only.
+ * Latin-script restatements (Italian, Spanish, including accents) stay English-only.
  */
 export function shouldAlsoCheckOriginalForLocationIntent(
   originalQuestion: string,
@@ -148,12 +174,12 @@ export function shouldAlsoCheckOriginalForLocationIntent(
   if (!original || original === english) {
     return false;
   }
-  return hasNonAsciiLetter(original);
+  return hasNonLatinLetter(original);
 }
 
 /**
  * Geo on the English restatement first, then the original when Devanagari
- * (or other non-ASCII letters) would otherwise lose the location path.
+ * (or other non-Latin letters) would otherwise lose the location path.
  */
 export async function detectLocationIntentAfterEnglishRestatement(
   hasLocationIntent: (query: string) => Promise<boolean>,

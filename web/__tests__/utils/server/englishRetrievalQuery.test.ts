@@ -25,6 +25,10 @@ describe("looksLikeNonEnglish", () => {
     expect(looksLikeNonEnglish("¿Cómo meditar por la mañana?")).toBe(true);
   });
 
+  it("detects unaccented Spanish 'Cual es la mejor hora para meditar?'", () => {
+    expect(looksLikeNonEnglish("Cual es la mejor hora para meditar?")).toBe(true);
+  });
+
   it("treats ordinary English library questions as English", () => {
     expect(looksLikeNonEnglish("What is the meaning of meditation?")).toBe(false);
     expect(looksLikeNonEnglish("What did SK say about devotion?")).toBe(false);
@@ -83,6 +87,36 @@ describe("detectLocationIntentAfterEnglishRestatement", () => {
         "What does the Master say about angels?"
       )
     ).toBe(false);
+  });
+});
+
+describe("shouldAlsoCheckOriginalForLocationIntent", () => {
+  const english = "What does the Master say about angels?";
+
+  it('does not also-check "Perché il Maestro parla degli angeli?"', () => {
+    expect(shouldAlsoCheckOriginalForLocationIntent("Perché il Maestro parla degli angeli?", english)).toBe(false);
+  });
+
+  it('does not also-check "Perche il Maestro parla degli angeli?"', () => {
+    expect(shouldAlsoCheckOriginalForLocationIntent("Perche il Maestro parla degli angeli?", english)).toBe(false);
+  });
+
+  it('does not also-check "Cuál es la mejor hora para meditar?"', () => {
+    expect(shouldAlsoCheckOriginalForLocationIntent("Cuál es la mejor hora para meditar?", english)).toBe(false);
+  });
+
+  it('does not also-check "¿Cuál es la mejor hora para meditar?"', () => {
+    expect(shouldAlsoCheckOriginalForLocationIntent("¿Cuál es la mejor hora para meditar?", english)).toBe(false);
+  });
+
+  it('does not also-check "¿Cómo meditar por la mañana?"', () => {
+    expect(shouldAlsoCheckOriginalForLocationIntent("¿Cómo meditar por la mañana?", english)).toBe(false);
+  });
+
+  it('also-checks Hindi nearest-center "सबसे नजदीकी केंद्र कहाँ है?"', () => {
+    expect(
+      shouldAlsoCheckOriginalForLocationIntent("सबसे नजदीकी केंद्र कहाँ है?", "Where is the nearest center?")
+    ).toBe(true);
   });
 });
 

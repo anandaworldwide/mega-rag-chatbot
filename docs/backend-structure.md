@@ -652,7 +652,7 @@ if (siteConfig?.requireLogin) {
   - Uses `ConversationalRetrievalQAChain` which:
     1. Optionally rephrases the question based on history. Non-English questions are restated in
        English for library search and location checks (`englishRetrievalQuery.ts`). Geo intent runs
-       on that English restatement first. If the original has non-ASCII letters (Devanagari Hindi
+       on that English restatement first. If the original has non-Latin letters (Devanagari Hindi
        nearest-center questions), the original is also checked so Hindi embedding seeds still bind
        geo tools. Latin-script restatements (Italian "il") stay English-only. The answer prompt
        keeps the original utterance so the model can reply in the user language.
