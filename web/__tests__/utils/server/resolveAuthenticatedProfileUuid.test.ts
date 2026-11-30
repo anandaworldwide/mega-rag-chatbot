@@ -121,7 +121,23 @@ describe("resolvePersistUuidForRequest", () => {
     });
   });
 
-  it("uses body uuid on anonymous sites", async () => {
+  it("uses the signed visitor cookie on anonymous sites", async () => {
+    const token: JwtPayload = {
+      client: "web",
+      iat: 1,
+      exp: 9999999999,
+    };
+    const visitorUuid = "423e4567-e89b-42d3-a456-426614174000";
+
+    const result = await resolvePersistUuidForRequest(false, token, visitorUuid, visitorUuid);
+
+    expect(result).toEqual({
+      success: true,
+      uuid: visitorUuid,
+    });
+  });
+
+  it("rejects a body uuid that differs from the signed visitor cookie", async () => {
     const token: JwtPayload = {
       client: "web",
       iat: 1,
@@ -131,12 +147,14 @@ describe("resolvePersistUuidForRequest", () => {
     const result = await resolvePersistUuidForRequest(
       false,
       token,
-      "423e4567-e89b-42d3-a456-426614174000"
+      "423e4567-e89b-42d3-a456-426614174000",
+      "523e4567-e89b-42d3-a456-426614174000"
     );
 
     expect(result).toEqual({
-      success: true,
-      uuid: "423e4567-e89b-42d3-a456-426614174000",
+      success: false,
+      error: "UUID does not match the signed session",
+      statusCode: 403,
     });
   });
 });

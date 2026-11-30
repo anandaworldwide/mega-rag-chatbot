@@ -388,4 +388,112 @@ describe("/api/clone-conversation", () => {
       expect.objectContaining({ uuid: "created-visitor-uuid" })
     );
   });
+
+  it("copies display fields and drops source ip, email, and history", async () => {
+    const mockLoadSiteConfigSync = loadSiteConfigSync as jest.MockedFunction<typeof loadSiteConfigSync>;
+    mockLoadSiteConfigSync.mockReturnValue({ requireLogin: true } as ReturnType<typeof loadSiteConfigSync>);
+    mockGetTokenFromRequest.mockReturnValue({
+      client: "web",
+      email: "cloner@example.com",
+      uuid: "cloner-uuid",
+      iat: Date.now(),
+      exp: Date.now() + 3600000,
+    });
+    req.body = { docId: "test-doc-id" };
+
+    const mockSourceData = {
+      convId: "original-conv-id",
+      question: "Test question",
+      answer: "Test answer",
+      uuid: "original-uuid",
+      email: "owner@example.com",
+      ip: "203.0.113.10",
+      history: [{ role: "user", content: "private" }],
+      userAgent: "secret-agent",
+      timestamp: { toDate: () => new Date("2024-01-01") },
+    };
+    const mockBatch = {
+      set: jest.fn(),
+      commit: jest.fn().mockResolvedValue(undefined),
+    };
+    const mockQueryGet = jest.fn().mockResolvedValue({
+      empty: false,
+      docs: [{ id: "msg-1", data: () => mockSourceData }],
+    });
+    const mockOrderBy = jest.fn().mockReturnValue({ get: mockQueryGet });
+    const mockWhereTimestamp = jest.fn().mockReturnValue({ orderBy: mockOrderBy });
+    const mockWhereConvId = jest.fn().mockReturnValue({ where: mockWhereTimestamp });
+    const mockGet = jest.fn().mockResolvedValue({
+      exists: true,
+      data: () => mockSourceData,
+    });
+    const mockDoc = jest.fn((id?: string) => (id ? { get: mockGet } : { id: "new-doc-1" }));
+    mockFirebase.db = {
+      collection: jest.fn().mockReturnValue({
+        doc: mockDoc,
+        where: mockWhereConvId,
+      }),
+      batch: jest.fn(() => mockBatch),
+    };
+
+    await handler(req as NextApiRequest, res as NextApiResponse);
+
+    expect(statusMock).toHaveBeenCalledWith(200);
+    const saved = mockBatch.set.mock.calls[0][1];
+    expect(saved.question).toBe("Test question");
+    expect(saved.uuid).toBe("cloner-uuid");
+    expect(saved.email).toBe("cloner@example.com");
+    expect(saved.ip).toBeUndefined();
+    expect(saved.history).toBeUndefined();
+    expect(saved.userAgent).toBeUndefined();
+  });
+
+  it("commits a second batch when the conversation has more than 500 turns", async () => {
+    const mockLoadSiteConfigSync = loadSiteConfigSync as jest.MockedFunction<typeof loadSiteConfigSync>;
+    mockLoadSiteConfigSync.mockReturnValue({ requireLogin: true } as ReturnType<typeof loadSiteConfigSync>);
+    mockGetTokenFromRequest.mockReturnValue({
+      client: "web",
+      email: "cloner@example.com",
+      uuid: "cloner-uuid",
+      iat: Date.now(),
+      exp: Date.now() + 3600000,
+    });
+    req.body = { docId: "test-doc-id" };
+
+    const mockSourceData = {
+      convId: "original-conv-id",
+      question: "Test question",
+      answer: "Test answer",
+      timestamp: { toDate: () => new Date("2024-01-01") },
+    };
+    const docs = Array.from({ length: 501 }, (_, index) => ({
+      id: `msg-${index}`,
+      data: () => mockSourceData,
+    }));
+    const mockBatch = {
+      set: jest.fn(),
+      commit: jest.fn().mockResolvedValue(undefined),
+    };
+    const mockQueryGet = jest.fn().mockResolvedValue({ empty: false, docs });
+    const mockOrderBy = jest.fn().mockReturnValue({ get: mockQueryGet });
+    const mockWhereTimestamp = jest.fn().mockReturnValue({ orderBy: mockOrderBy });
+    const mockWhereConvId = jest.fn().mockReturnValue({ where: mockWhereTimestamp });
+    const mockGet = jest.fn().mockResolvedValue({ exists: true, data: () => mockSourceData });
+    const mockDoc = jest.fn((id?: string) => (id ? { get: mockGet } : { id: `new-${Math.random()}` }));
+    const batchFactory = jest.fn(() => mockBatch);
+    mockFirebase.db = {
+      collection: jest.fn().mockReturnValue({
+        doc: mockDoc,
+        where: mockWhereConvId,
+      }),
+      batch: batchFactory,
+    };
+
+    await handler(req as NextApiRequest, res as NextApiResponse);
+
+    expect(statusMock).toHaveBeenCalledWith(200);
+    expect(batchFactory).toHaveBeenCalledTimes(2);
+    expect(mockBatch.commit).toHaveBeenCalledTimes(2);
+    expect(mockBatch.set).toHaveBeenCalledTimes(501);
+  });
 });

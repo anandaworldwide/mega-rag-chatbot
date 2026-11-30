@@ -59,6 +59,18 @@ class TestIsListingPage:
             "https://www.ananda.org/blog/yoganandas-views-on-hatha-yoga/",
         )
 
+    def test_questions_and_answers_article_is_not_a_listing(self):
+        assert not is_listing_page(
+            "Questions and Answers: Spiritualizing Astrology",
+            "https://www.anandalibrary.org/content/questions-and-answers-spiritualizing-astrology/",
+        )
+
+    def test_questions_and_answers_archive_is_a_listing(self):
+        assert is_listing_page(
+            "Questions and Answers: Meditation-Related Questions",
+            "https://www.ananda.org/ask-category/meditation/",
+        )
+
 
 class TestUrlIsListing:
     def test_author_path(self):

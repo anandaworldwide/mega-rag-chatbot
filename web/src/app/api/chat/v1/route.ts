@@ -69,7 +69,7 @@ import { SiteConfig } from "@/types/siteConfig";
 import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { getClientIp } from "@/utils/server/ipUtils";
 import { resolveQueryRateLimitMax } from "@/utils/server/queryRateLimit";
-import { resolvePersistUuidForRequest } from "@/utils/server/uuidUtils";
+import { getVerifiedUuidFromSignedCookie, resolvePersistUuidForRequest } from "@/utils/server/uuidUtils";
 import { withAppRouterJwtAuth } from "@/utils/server/appRouterJwtUtils";
 import type { JwtPayload } from "@/utils/server/jwtUtils";
 import { ChatMessage } from "@/utils/shared/chatHistory";
@@ -831,7 +831,8 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
   const persistUuidResult = await resolvePersistUuidForRequest(
     siteConfig.requireLogin === true,
     token,
-    sanitizedInput.uuid
+    sanitizedInput.uuid,
+    getVerifiedUuidFromSignedCookie(req.cookies.get("uuid")?.value)
   );
   if (!persistUuidResult.success) {
     return corsMiddleware.addCorsHeaders(
