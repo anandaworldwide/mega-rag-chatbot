@@ -98,6 +98,14 @@ describe("quote integrity prompt fragments", () => {
       "Write that name in plain text, including when a person name or a date follows it."
     );
   });
+
+  it("requires one attribution line for each quote", () => {
+    const promptPath = path.join(process.cwd(), "site-config/prompts/ananda-base.txt");
+    const prompt = fs.readFileSync(promptPath, "utf-8");
+
+    expect(prompt).toContain("Give each quote its own attribution line.");
+    expect(prompt).toContain("Do not put one attribution line under two or three quotes.");
+  });
 });
 
 

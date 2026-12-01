@@ -70,6 +70,7 @@ import { SiteConfig as AppSiteConfig, LibraryConfigEntry } from "@/types/siteCon
 import { ChatMessage, convertChatHistory } from "@/utils/shared/chatHistory";
 import { NextRequest } from "next/server";
 import { extractGeoToolCalls, extractStreamedTextDelta } from "@/utils/server/geoToolCalls";
+import { stripQuotedTitlesFromAttributionLines } from "@/utils/server/quoteAttribution";
 import {
   buildRetrievalReinvokeMessages,
   executeRetrievalTool,
@@ -2594,6 +2595,13 @@ export async function setupAndExecuteLanguageModelChain(
           tokensStreamed = finalized.text.length;
           sendData({ token: finalized.text });
         }
+      }
+
+      const withoutQuotedTitles = stripQuotedTitlesFromAttributionLines(fullResponse);
+      if (withoutQuotedTitles !== fullResponse) {
+        sendData({ status: "retrieving_more_sources", token: withoutQuotedTitles });
+        fullResponse = withoutQuotedTitles;
+        tokensStreamed = withoutQuotedTitles.length;
       }
 
       sendData({ done: true, timing: finalTiming });
