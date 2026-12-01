@@ -86,5 +86,18 @@ describe("quote integrity prompt fragments", () => {
     expect(prompt).toContain("Do not put surrounding commentary inside the quotation marks.");
     expect(prompt).toContain("Do not invent a second format. Do not rewrite source wording.");
   });
+
+  it("does not put quotation marks on titles in attribution lines", () => {
+    const promptPath = path.join(process.cwd(), "site-config/prompts/ananda-base.txt");
+    const prompt = fs.readFileSync(promptPath, "utf-8");
+
+    expect(prompt).toContain(
+      "This rule applies on the attribution line too. Do not put quotation marks around a title, subtitle, series name, show name, or other work name after the em dash."
+    );
+    expect(prompt).toContain(
+      "Write that name in plain text, including when a person name or a date follows it."
+    );
+  });
 });
+
 
