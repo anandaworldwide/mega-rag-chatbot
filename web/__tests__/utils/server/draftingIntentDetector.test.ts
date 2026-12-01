@@ -45,4 +45,22 @@ describe("isDraftingOrTranslationQuery", () => {
       isDraftingOrTranslationQuery("Please answer this question: what did Master say about fear?")
     ).toBe(false);
   });
+
+  it("does not treat how-should-I-reply teaching questions as drafts", () => {
+    expect(isDraftingOrTranslationQuery("How should I reply to criticism, according to Master?")).toBe(
+      false
+    );
+  });
+
+  it("does not treat a library question about a reply as drafting", () => {
+    expect(isDraftingOrTranslationQuery("What is Yogananda's reply to doubters?")).toBe(false); // pragma: allowlist secret
+  });
+
+  it("does not treat a note about a teaching as drafting", () => {
+    expect(isDraftingOrTranslationQuery("Write a note about what Swami said on joy")).toBe(false);
+  });
+
+  it("detects reply to this email as drafting", () => {
+    expect(isDraftingOrTranslationQuery("Reply to this email from Asha: Can you come Tuesday?")).toBe(true);
+  });
 });
