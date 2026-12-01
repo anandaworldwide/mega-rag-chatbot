@@ -104,6 +104,7 @@ import { AuthorScopeHint, AuthorScopeMode } from "./authorConstants";
 import { getAuthorScopeIndex } from "./authorIndex";
 import { hasByAuthorContentIntent } from "./authorMentionIntent";
 import { collectExplicitAuthorMatches, getAuthorMatchQuestion, resolveAuthorScope } from "./authorScopeResolver";
+import { isDraftingOrTranslationQuery } from "./draftingIntentDetector";
 import {
   buildLibraryFilter,
   buildMasterSwamiFilter,
@@ -601,6 +602,7 @@ export const makeChain = async (
   let answerModel: BaseLanguageModel; // Renamed for clarity
   let rephraseModel: BaseLanguageModel; // New model for rephrasing
   let isLocationQuery = false; // Flag to track if this is a location query
+  const isDraftingQuery = isDraftingOrTranslationQuery(originalQuestion);
   let capturedAuthorScopeHint: AuthorScopeHint = "default";
   // Current user utterance captured before rephrase, so named-author detection cannot
   // hard-filter on Master/Swami names the rewrite injected from prior turns.
@@ -661,7 +663,7 @@ export const makeChain = async (
     let shouldUseGeoTools = false;
     let locationIntentLatency = 0;
 
-    if (originalQuestion && siteConfig?.enableGeoAwareness && geoTools.length > 0) {
+    if (!isDraftingQuery && originalQuestion && siteConfig?.enableGeoAwareness && geoTools.length > 0) {
       const intentDetectionStart = Date.now();
       try {
         // Author-content intent wins. Place cues enable geo only when that intent is absent.
@@ -936,7 +938,8 @@ Error details: ${errorString}`,
         }
         return cachedRag.documents;
       }
-      // Early return for location queries - skip Pinecone entirely for performance
+      // Early return for location queries - skip Pinecone entirely for performance.
+      // Drafting still retrieves; it only skips the empty-retrieval lecture and named-author / geo binds.
       if (isLocationQuery) {
         if (sendData) {
           sendData({ sourceDocs: [], isLocationQuery: true });
@@ -1002,6 +1005,7 @@ Error details: ${errorString}`,
           collectionMode,
           knownAuthors: authorScopeIndex.canonicalAuthors,
           generatedAliasIndex: authorScopeIndex.aliasIndex,
+          skipNamedAuthor: isDraftingQuery,
         });
 
         if (scopeDescriptor.kind === "named") {
@@ -1415,7 +1419,11 @@ Error details: ${errorString}`,
           ? originalQuestion
           : input.originalInput.question,
       activeFiltersSummary: appendQuoteRoleGuidance(
-        buildActiveFiltersSummaryForGeneration(activeFilterPromptData, retrievalReturnedNoDocuments),
+        buildActiveFiltersSummaryForGeneration(
+          activeFilterPromptData,
+          retrievalReturnedNoDocuments,
+          { isDraftingQuery }
+        ),
         capturedQuoteRole
       ),
       documents: input.retrievalOutput.documents, // Pass documents along
@@ -1765,6 +1773,7 @@ export async function setupAndExecuteLanguageModelChain(
   isLocationQuery: boolean;
 }> {
   const streamingDeadline = createStreamingDeadlineGuard(CHAIN_STREAMING_IDLE_TIMEOUT_MS);
+  const isDraftingQuery = isDraftingOrTranslationQuery(sanitizedQuestion);
   let tokensStreamed = 0;
   let cachedRag: CachedRagContext | undefined;
 
@@ -2088,7 +2097,8 @@ export async function setupAndExecuteLanguageModelChain(
           const activeFiltersSummary = appendQuoteRoleGuidance(
             buildActiveFiltersSummaryForGeneration(
               retrievalActiveFilterPromptData,
-              (result.sourceDocuments?.length ?? 0) === 0
+              (result.sourceDocuments?.length ?? 0) === 0,
+              { isDraftingQuery }
             ),
             quoteRole
           );
@@ -2332,7 +2342,8 @@ export async function setupAndExecuteLanguageModelChain(
               const activeFiltersSummary = appendQuoteRoleGuidance(
                 buildActiveFiltersSummaryForGeneration(
                   retrievalActiveFilterPromptData,
-                  (result.sourceDocuments?.length ?? 0) === 0
+                  (result.sourceDocuments?.length ?? 0) === 0,
+                  { isDraftingQuery }
                 ),
                 quoteRole
               );
