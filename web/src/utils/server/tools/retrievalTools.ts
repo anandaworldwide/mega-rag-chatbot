@@ -25,6 +25,7 @@ import {
   stripVariablePromptPlaceholders,
 } from "@/utils/server/ttfbMetrics";
 import { coerceSearchMoreSourcesQuery, type QuoteRoleDecision } from "@/utils/server/quotedSpanEmbedding";
+import { stripQuotedTitlesFromAttributionLines } from "@/utils/server/quoteAttribution";
 
 export const MAX_RETRIEVAL_TOOL_ITERATIONS = 2;
 export const MAX_ADDED_RETRIEVAL_SOURCES = 8;
@@ -68,7 +69,7 @@ The JSON sources above already include every document returned by your retrieval
 
 Answer the user's request completely now from those sources:
 - If they asked for a class/talk outline or other multi-part deliverable, produce the full structured answer (all required sections), not a one-liner or partial draft.
-- When they ask for quotations, copy a span from retrieved chunk content or transcript text, name the work, and use quotation marks only for that span. Titles, subtitles, and series lines are not quotations.
+- When they ask for quotations, copy a span from retrieved chunk content or transcript text, name the work, and use quotation marks only for that span. Titles, subtitles, and series lines are not quotations. Do not put quotation marks around a title, subtitle, series name, or show name on an attribution line. Give each quote its own attribution line.
 - Follow the Quote-role instruction in Active Filters. If it says exact-passage lookup and the passage is not in the sources, say so in one sentence. Do not recite a neighboring story. If it says topical, do not treat quoted text as a missing exact passage.
 - If sources are thin, briefly note what is missing, then still finish the best complete answer you can from what you have.
 - If they asked for a complete list and the sources lack a full list, list every item you can cite and say which ones may be missing.
@@ -214,10 +215,13 @@ export function finalizeRetrievalUserAnswer(
     isStrippedRemainderTooThin(params.answerText, stripped) ||
     (params.afterRetrievalAttempt === true && isForcedRetryAnswerTooThin(stripped));
   if (!incomplete && stripped.trim()) {
-    return { text: stripped, usedFallback: false };
+    return { text: stripQuotedTitlesFromAttributionLines(stripped), usedFallback: false };
   }
   if (!params.afterRetrievalAttempt) {
-    return { text: params.answerText, usedFallback: false };
+    return {
+      text: stripQuotedTitlesFromAttributionLines(params.answerText),
+      usedFallback: false,
+    };
   }
   if (params.fetchFailed) {
     return {

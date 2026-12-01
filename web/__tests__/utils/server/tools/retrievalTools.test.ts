@@ -1157,6 +1157,12 @@ Short quotation and seated quiet. Sources include Crystal Clarity commentaries.
       expect(RETRIEVAL_POST_TOOL_ANSWER_GUIDANCE).toContain(
         "Titles, subtitles, and series lines are not quotations."
       );
+      expect(RETRIEVAL_POST_TOOL_ANSWER_GUIDANCE).toContain(
+        "Do not put quotation marks around a title, subtitle, series name, or show name on an attribution line."
+      );
+      expect(RETRIEVAL_POST_TOOL_ANSWER_GUIDANCE).toContain(
+        "Give each quote its own attribution line."
+      );
       expect(RETRIEVAL_POST_TOOL_ANSWER_GUIDANCE).not.toContain("give exact lines with citations");
       expect(RETRIEVAL_POST_TOOL_RETRY_GUIDANCE).toContain(
         "quoted spans copied from chunk content plus citations"
