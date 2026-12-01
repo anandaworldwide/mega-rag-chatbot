@@ -62,7 +62,6 @@ PACKAGE_IMPORT_MAP = {
     "grpcio": "grpc",
     "grpcio-status": "grpc_status",
     "protobuf": "google.protobuf",
-    "pycryptodomex": "Cryptodome",
     "pyjwt": "jwt",
 }
 
