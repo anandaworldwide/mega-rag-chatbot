@@ -506,6 +506,33 @@ describe("makechain retrieval tool loop", () => {
     expect(events.some((event) => event.status === "retrieving_more_sources")).toBe(false);
   });
 
+  it("replaces a streamed answer when an attribution title has quotation marks", async () => {
+    const streamed = [
+      "# Quotes",
+      '"Happiness is a state of consciousness."',
+      '— "The Good Life" with Jesse Dylan, 1/12/2011',
+    ].join("\n");
+    const cleaned = [
+      "# Quotes",
+      '"Happiness is a state of consciousness."',
+      "— The Good Life with Jesse Dylan, 1/12/2011",
+    ].join("\n");
+    stubFirstPassTextOnly(streamed, "Quote the happiness lesson.");
+
+    const { result, events } = await runLoop("Quote the happiness lesson.");
+
+    expect(executeRetrievalTool).not.toHaveBeenCalled();
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ status: "retrieving_more_sources", token: cleaned }),
+      ])
+    );
+    expect(result.fullResponse).toBe(cleaned);
+    expect(collectedAnswer(events)).toBe(cleaned);
+    expect(collectedAnswer(events)).toContain('"Happiness is a state of consciousness."');
+    expect(collectedAnswer(events)).not.toContain('— "The Good Life"');
+  });
+
   it("does not replace a short first-pass answer when no retrieval round ran", async () => {
     const shortAnswer = "Checking the toolbar for the feedback icon.";
     stubFirstPassTextOnly(shortAnswer, "Where is the feedback control?");

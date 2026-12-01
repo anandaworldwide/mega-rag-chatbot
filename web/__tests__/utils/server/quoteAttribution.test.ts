@@ -106,4 +106,14 @@ describe("quote attribution lines", () => {
     expect(isQuoteAttributionLine('- "The Good Life"')).toBe(false);
     expect(stripQuotedTitlesFromAttributionLines('- "The Good Life"')).toBe('- "The Good Life"');
   });
+
+  it("keeps quotation marks on a quoted question after an em dash", () => {
+    const line = '— "Who are you?" he asked.';
+    expect(stripQuotedTitlesFromAttributionLines(line)).toBe(line);
+  });
+
+  it("keeps quotation marks when the quote is not the work name", () => {
+    const line = '— Swami, quoting Master: "Be happy."';
+    expect(stripQuotedTitlesFromAttributionLines(line)).toBe(line);
+  });
 });

@@ -1,11 +1,19 @@
 /**
  * Attribution lines name a work. Quotation marks belong only on body text
- * copied from a retrieved source. Strip quotation marks from work names on
- * those lines. Do not use language word lists.
+ * copied from a retrieved source. Strip quotation marks from the work name
+ * on those lines. Do not use language word lists.
  */
 
-const DOUBLE_QUOTE_MARKS = /[\u201c\u201d\u201e\u201f\u00ab\u00bb"]/g;
 const MARKDOWN_LINE_PREFIX = /^(?:\s*>\s*)*(?:(?:[-*+]|\d+[.)])\s+)*/;
+const WORK_NAME_TAIL = /^(?:$|,|\s*with\b)/;
+const SENTENCE_END_IN_QUOTE = /[.?!]$/;
+
+const QUOTE_CLOSERS: Record<string, string> = {
+  '"': '"',
+  "\u201c": "\u201d",
+  "\u201e": "\u201d",
+  "\u00ab": "\u00bb",
+};
 
 function lineBodyAfterMarkdownPrefix(line: string): string {
   return line.replace(MARKDOWN_LINE_PREFIX, "").trimStart();
@@ -16,22 +24,59 @@ export function isQuoteAttributionLine(line: string): boolean {
   return /^[—–]/.test(lineBodyAfterMarkdownPrefix(line));
 }
 
+type QuotedWorkName = {
+  inner: string;
+  rest: string;
+};
+
+function quotedWorkNameAfterDash(afterDash: string): QuotedWorkName | null {
+  if (!afterDash) {
+    return null;
+  }
+  const closer = QUOTE_CLOSERS[afterDash[0]];
+  if (!closer) {
+    return null;
+  }
+  const end = afterDash.indexOf(closer, 1);
+  if (end === -1) {
+    return null;
+  }
+  return {
+    inner: afterDash.slice(1, end),
+    rest: afterDash.slice(end + 1),
+  };
+}
+
+function stripWorkNameQuotesOnAttributionLine(line: string): string {
+  const prefixMatch = line.match(MARKDOWN_LINE_PREFIX);
+  const prefix = prefixMatch ? prefixMatch[0] : "";
+  const restOfLine = line.slice(prefix.length);
+  const dashMatch = restOfLine.match(/^(\s*)([—–]\s*)/);
+  if (!dashMatch) {
+    return line;
+  }
+  const quoted = quotedWorkNameAfterDash(restOfLine.slice(dashMatch[0].length));
+  if (!quoted) {
+    return line;
+  }
+  if (SENTENCE_END_IN_QUOTE.test(quoted.inner.trim())) {
+    return line;
+  }
+  if (!WORK_NAME_TAIL.test(quoted.rest.trimStart())) {
+    return line;
+  }
+  return `${prefix}${dashMatch[1]}${dashMatch[2]}${quoted.inner}${quoted.rest}`;
+}
+
 /**
- * Remove quotation marks from attribution lines only.
- * Copied body spans on other lines keep their quotation marks.
+ * Remove quotation marks from the work name on an attribution line.
+ * The work name is the quoted segment right after the dash, before "with",
+ * a comma, or the end of the line. Copied body spans keep their marks.
  */
 export function stripQuotedTitlesFromAttributionLines(text: string): string {
   if (!text) {
     return text;
   }
 
-  return text
-    .split("\n")
-    .map((line) => {
-      if (!isQuoteAttributionLine(line)) {
-        return line;
-      }
-      return line.replace(DOUBLE_QUOTE_MARKS, "");
-    })
-    .join("\n");
+  return text.split("\n").map(stripWorkNameQuotesOnAttributionLine).join("\n");
 }
