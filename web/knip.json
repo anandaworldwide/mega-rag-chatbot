@@ -24,6 +24,7 @@
     "babel-jest",
     "@testing-library/dom",
     "browserslist",
+    "commander",
     "dotenv-cli",
     "eslint",
     "eslint-config-next",
