@@ -12,6 +12,10 @@ const LIBRARY_WRITE_ABOUT =
 const LIBRARY_QA =
   /\b(?:what did|what does|what has|what do)\b[\s\S]{0,80}\b(?:say|said|teach|taught|write|wrote|mean)\b/i;
 
+/** "Write a note about what X said" asks about a teaching, not for a drafted message. */
+const LIBRARY_NOTE_ABOUT_TEACHING =
+  /\b(?:write|draft|compose|re-?write)\b[\s\S]{0,60}\b(?:notes?|e-?mails?|messages?|letters?|replies|reply)\b[\s\S]{0,60}\babout\s+what\b[\s\S]{0,80}\b(?:said|say|taught|teach|wrote|write|means?)\b/i;
+
 const LIBRARY_TRANSLATION_LOOKUP =
   /\b(?:is there|are there|do you have|where (?:can|is|are)|what is|what was|how did|how does|whose|history of)\b/i;
 
@@ -27,7 +31,7 @@ const DRAFT_VERB =
   /\b(?:please\s+)?(?:re-?write|reword|paraphrase|draft|compose|write|reply(?:\s+to)?)\b/i;
 
 const DRAFT_OBJECT =
-  /\b(?:e-?mails?|invitations?|invites?|notes?|replies|reply|messages?|letters?|birthday(?:\s+(?:line|card|message|wish(?:es)?)?)?)\b/i;
+  /\b(?:e-?mails?|invitations?|invites?|notes?|replies|messages?|letters?|birthday(?:\s+(?:line|card|message|wish(?:es)?)?)?)\b/i;
 
 const WRITE_THIS_CONTENT = /\b(?:write|re-?write|draft)\s+(?:this|the following)\s*:/i;
 
@@ -43,17 +47,44 @@ function hasTranslationRequest(question: string): boolean {
   return /:/.test(question) || INTO_LANGUAGE.test(question) || THIS_CONTENT.test(question);
 }
 
+type MatchSpan = { start: number; end: number };
+
+function matchSpans(pattern: RegExp, text: string): MatchSpan[] {
+  const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
+  const globalPattern = new RegExp(pattern.source, flags);
+  const spans: MatchSpan[] = [];
+  for (const match of text.matchAll(globalPattern)) {
+    if (match.index === undefined || match[0].length === 0) {
+      continue;
+    }
+    spans.push({ start: match.index, end: match.index + match[0].length });
+  }
+  return spans;
+}
+
+function spansOverlap(left: MatchSpan, right: MatchSpan): boolean {
+  return left.start < right.end && right.start < left.end;
+}
+
+/** True when a draft verb and a draft object match on distinct tokens. */
+function hasDistinctVerbAndObject(question: string): boolean {
+  const verbs = matchSpans(DRAFT_VERB, question);
+  const objects = matchSpans(DRAFT_OBJECT, question);
+  return verbs.some((verb) => objects.some((object) => !spansOverlap(verb, object)));
+}
+
 function hasCompositionRequest(question: string): boolean {
-  if (LIBRARY_WRITE_ABOUT.test(question) || LIBRARY_QA.test(question)) {
+  if (
+    LIBRARY_WRITE_ABOUT.test(question) ||
+    LIBRARY_QA.test(question) ||
+    LIBRARY_NOTE_ABOUT_TEACHING.test(question)
+  ) {
     return false;
   }
   if (ANSWER_EMAIL.test(question) || WRITE_THIS_CONTENT.test(question)) {
     return true;
   }
-  if (!DRAFT_VERB.test(question)) {
-    return false;
-  }
-  return DRAFT_OBJECT.test(question);
+  return hasDistinctVerbAndObject(question);
 }
 
 /** True when the user asked Luca to write, rewrite, or translate text they supplied. */
