@@ -260,10 +260,15 @@ async function validateAndPreprocessInput(
     return corsMiddleware.addCorsHeaders(response, req, siteConfig);
   }
 
-  // Strictly require a valid v4 UUID on all chat requests
+  // Require a valid v4 UUID when the client sends one.
+  // No-login sites may omit it. The signed cookie or visitor token supplies the id.
   const rawUuid = typeof requestBody.uuid === "string" ? requestBody.uuid.trim() : "";
   const uuidV4Regex = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-  if (!rawUuid || !uuidV4Regex.test(rawUuid)) {
+  if (rawUuid && !uuidV4Regex.test(rawUuid)) {
+    const response = NextResponse.json({ error: "UUID is required and must be a valid v4 UUID" }, { status: 400 });
+    return corsMiddleware.addCorsHeaders(response, req, siteConfig);
+  }
+  if (!rawUuid && siteConfig.requireLogin === true) {
     const response = NextResponse.json({ error: "UUID is required and must be a valid v4 UUID" }, { status: 400 });
     return corsMiddleware.addCorsHeaders(response, req, siteConfig);
   }
@@ -844,6 +849,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
   const effectiveAccess = await resolveEffectiveAccessLevelForEmail(token.email, siteConfig);
 
   let persistUuidResult;
+  let verifiedAnonymousUuid: string | null = null;
   if (siteConfig.requireLogin === true) {
     persistUuidResult = await resolvePersistUuidForRequest(true, token, sanitizedInput.uuid);
   } else {
@@ -859,6 +865,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
       );
     }
     if (identity.status === "verified") {
+      verifiedAnonymousUuid = identity.uuid;
       persistUuidResult = await resolvePersistUuidForRequest(
         false,
         token,
@@ -871,11 +878,14 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
     }
   }
   if (!persistUuidResult.success) {
-    return corsMiddleware.addCorsHeaders(
-      NextResponse.json({ error: persistUuidResult.error }, { status: persistUuidResult.statusCode }),
-      req,
-      siteConfig
+    const errorResponse = NextResponse.json(
+      { error: persistUuidResult.error },
+      { status: persistUuidResult.statusCode }
     );
+    if (verifiedAnonymousUuid) {
+      attachAnonymousVisitorIdentity(errorResponse.headers, verifiedAnonymousUuid);
+    }
+    return corsMiddleware.addCorsHeaders(errorResponse, req, siteConfig);
   }
   const persistUuid = persistUuidResult.uuid;
 

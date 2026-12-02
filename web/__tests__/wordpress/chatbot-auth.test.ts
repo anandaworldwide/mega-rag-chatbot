@@ -270,4 +270,25 @@ describe("chatbot-auth.js", () => {
     expect(chatCall).toBeDefined();
     expect(chatCall?.[1].headers["X-Visitor-Token"]).toBe(issuedToken);
   });
+
+  it("stores a signed visitor token from an error response", async () => {
+    const context = loadChatbotAuth();
+    mockValidTokenFetch(context.fetch);
+    const cookieToken = "523e4567-e89b-42d3-a456-426614174000--" + "c".repeat(64);
+    context.fetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      headers: {
+        get: (name: string) => (name.toLowerCase() === "x-visitor-token" ? cookieToken : null),
+      },
+    });
+
+    await context.window.aichatbotAuth.fetchWithAuth("https://vivek.example.com/api/chat/v1", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
+
+    expect(context.window.aichatbotAuth.getVisitorUuid?.()).toBe("523e4567-e89b-42d3-a456-426614174000");
+    expect(context.localStorage.setItem).toHaveBeenCalledWith("aichatbotVisitorToken", cookieToken);
+  });
 });

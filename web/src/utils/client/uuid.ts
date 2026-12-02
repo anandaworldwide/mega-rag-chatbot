@@ -22,6 +22,14 @@ function readSignedUuidFromCookie(): string | null {
 let authProfileUuid: string | null = null;
 /** Client-generated UUID used only until /api/web-token sets a signed cookie. */
 let provisionalUuid: string | null = null;
+/** Server-signed visitor token from X-Visitor-Token. Used when the cookie is HttpOnly. */
+let signedVisitorToken: string | null = null;
+
+export const VISITOR_TOKEN_HEADER = "X-Visitor-Token";
+
+function isUuidFormat(uuid: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(uuid);
+}
 
 /**
  * Align the client with the authenticated profile uuid (login-required sites).
@@ -56,19 +64,50 @@ export function syncUuidFromSignedCookie(): string | null {
 export function resetProfileUuidCacheForTests(): void {
   authProfileUuid = null;
   provisionalUuid = null;
+  signedVisitorToken = null;
 }
 
 /**
- * UUID for chat persistence. Today this still mints a provisional id.
- * First-party no-login chat cannot read the HttpOnly uuid cookie.
+ * Stores a server-signed visitor token from X-Visitor-Token.
+ * Chat uses this when JavaScript cannot read the HttpOnly uuid cookie.
  */
-export function getChatUuid(): string {
-  return getOrCreateUUID();
+export function rememberSignedVisitorToken(token?: string | null): void {
+  if (!token) {
+    signedVisitorToken = null;
+    return;
+  }
+  const uuid = extractUUIDFromCookie(token);
+  if (!uuid || !isUuidFormat(uuid)) {
+    return;
+  }
+  signedVisitorToken = token;
+  provisionalUuid = null;
 }
 
-/** Stores a server-signed visitor token. Not implemented yet. */
-export function rememberSignedVisitorToken(_token?: string | null): void {
-  return;
+export function getSignedVisitorToken(): string | null {
+  return signedVisitorToken;
+}
+
+/**
+ * UUID for chat persistence. Uses only a server-signed id.
+ * Returns an empty string when the client has no signed id yet.
+ */
+export function getChatUuid(): string {
+  if (authProfileUuid) {
+    return authProfileUuid;
+  }
+
+  const cookieUuid = readSignedUuidFromCookie();
+  if (cookieUuid) {
+    return cookieUuid;
+  }
+
+  const tokenUuid = extractUUIDFromCookie(signedVisitorToken ?? undefined);
+  if (tokenUuid && isUuidFormat(tokenUuid)) {
+    return tokenUuid;
+  }
+
+  return "";
 }
 
 /**

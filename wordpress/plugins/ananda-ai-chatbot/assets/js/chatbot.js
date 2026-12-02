@@ -1290,14 +1290,17 @@ function initChatbot() {
       currentAbortController = new AbortController();
       const clientRequestId = generateUUID();
 
-      // Make API call
-      const response = await window.aichatbotAuth.fetchWithAuth(`${getBaseUrl()}${API_PATHS.CHAT}`, {
-        method: "POST",
-        idempotencyKey: clientRequestId,
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
+      function visitorUuidForChat() {
+        return (
+          (window.aichatbotAuth &&
+            window.aichatbotAuth.getVisitorUuid &&
+            window.aichatbotAuth.getVisitorUuid()) ||
+          ""
+        );
+      }
+
+      function buildChatRequestBody(uuid) {
+        return JSON.stringify({
           question: message,
           clientRequestId,
           history: chatHistory
@@ -1316,14 +1319,31 @@ function initChatbot() {
           temporarySession: temporarySession,
           mediaTypes: mediaTypes,
           sourceCount: sourceCount,
-          uuid:
-            (window.aichatbotAuth &&
-              window.aichatbotAuth.getVisitorUuid &&
-              window.aichatbotAuth.getVisitorUuid()) ||
-            npsUserUuid,
-        }),
-        signal: currentAbortController.signal,
-      });
+          uuid: uuid,
+        });
+      }
+
+      function sendChatRequest(uuid) {
+        return window.aichatbotAuth.fetchWithAuth(`${getBaseUrl()}${API_PATHS.CHAT}`, {
+          method: "POST",
+          idempotencyKey: clientRequestId,
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: buildChatRequestBody(uuid),
+          signal: currentAbortController.signal,
+        });
+      }
+
+      let requestUuid = visitorUuidForChat();
+      let response = await sendChatRequest(requestUuid);
+      if (response.status === 403) {
+        const refreshedUuid = visitorUuidForChat();
+        if (refreshedUuid && refreshedUuid !== requestUuid) {
+          requestUuid = refreshedUuid;
+          response = await sendChatRequest(requestUuid);
+        }
+      }
 
       const serverUuid =
         window.aichatbotAuth &&

@@ -6,7 +6,7 @@ import { getGreeting } from "@/utils/client/siteConfig";
 import { SiteConfig } from "@/types/siteConfig";
 import { fetchWithAuth } from "@/utils/client/tokenManager";
 import { ChatMessage, createChatMessages } from "@/utils/shared/chatHistory";
-import { getOrCreateUUID } from "@/utils/client/uuid";
+import { getChatUuid } from "@/utils/client/uuid";
 
 export function useChat(
   collection: string,
@@ -82,7 +82,7 @@ export function useChat(
           mediaTypes,
           selectedLibraries,
           siteConfig,
-          uuid: getOrCreateUUID(),
+          uuid: getChatUuid(),
         }),
       });
       const data = await response.json();
