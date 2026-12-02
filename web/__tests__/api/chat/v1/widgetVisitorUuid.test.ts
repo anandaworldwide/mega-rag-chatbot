@@ -193,6 +193,7 @@ jest.mock("@/utils/server/appRouterJwtUtils", () => ({
 import { NextRequest } from "next/server";
 import { OPTIONS, POST } from "@/app/api/chat/v1/route";
 import { createSignedUUIDCookie, getVerifiedUuidFromSignedCookie } from "@/utils/server/uuidUtils";
+import { getChatUuid, rememberSignedVisitorToken, resetProfileUuidCacheForTests } from "@/utils/client/uuid";
 
 const BODY_UUID = "423e4567-e89b-42d3-a456-426614174000";
 const COOKIE_UUID = "523e4567-e89b-42d3-a456-426614174000";
@@ -238,6 +239,8 @@ function assertCrossSiteUuidCookie(setCookie: string | null): void {
 describe("WordPress widget visitor uuid", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    resetProfileUuidCacheForTests();
+    rememberSignedVisitorToken(null);
   });
 
   test("issues a signed id and succeeds when a no-login chat has JWT but no cookie", async () => {
@@ -292,6 +295,80 @@ describe("WordPress widget visitor uuid", () => {
     );
     expect(forged.status).toBe(401);
     await expect(forged.json()).resolves.toEqual({ error: "Invalid visitor token" });
+  });
+
+  test("first-party no-login chat with an HttpOnly cookie does not 403", async () => {
+    const signedCookie = createSignedUUIDCookie(COOKIE_UUID);
+    const bodyUuid = getChatUuid();
+    expect(bodyUuid).not.toBe(COOKIE_UUID);
+
+    const response = await POST(
+      chatRequest(
+        {
+          Cookie: `uuid=${signedCookie}`,
+        },
+        bodyUuid
+      )
+    );
+
+    expect(response.status).toBe(200);
+  });
+
+  test("first-party no-login chat keeps the same uuid on the first and second message", async () => {
+    const first = await POST(chatRequest({}, getChatUuid()));
+    expect(first.status).toBe(200);
+    const issuedToken = first.headers.get("x-visitor-token");
+    const issuedUuid = getVerifiedUuidFromSignedCookie(issuedToken ?? undefined);
+    expect(issuedUuid).toMatch(/^[0-9a-f-]{36}$/i);
+    rememberSignedVisitorToken(issuedToken);
+
+    const second = await POST(
+      chatRequest(
+        {
+          Cookie: `uuid=${issuedToken}`,
+        },
+        getChatUuid()
+      )
+    );
+    expect(second.status).toBe(200);
+    expect(getChatUuid()).toBe(issuedUuid);
+  });
+
+  test("widget chat with the token only keeps the same uuid on the first and second message", async () => {
+    const first = await POST(chatRequest({}));
+    expect(first.status).toBe(200);
+    const issuedToken = first.headers.get("x-visitor-token");
+    const issuedUuid = getVerifiedUuidFromSignedCookie(issuedToken ?? undefined);
+    expect(issuedUuid).toMatch(/^[0-9a-f-]{36}$/i);
+
+    const second = await POST(
+      chatRequest(
+        {
+          "X-Visitor-Token": issuedToken as string,
+        },
+        issuedUuid as string
+      )
+    );
+    expect(second.status).toBe(200);
+    expect(getVerifiedUuidFromSignedCookie(second.headers.get("x-visitor-token") ?? undefined)).toBe(issuedUuid);
+  });
+
+  test("cookie uuid wins when a valid header token differs", async () => {
+    const response = await POST(
+      chatRequest(
+        {
+          Cookie: `uuid=${createSignedUUIDCookie(COOKIE_UUID)}`,
+          "X-Visitor-Token": createSignedUUIDCookie(FALLBACK_UUID),
+        },
+        FALLBACK_UUID
+      )
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      error: "UUID does not match the signed session",
+    });
+    expect(getVerifiedUuidFromSignedCookie(response.headers.get("x-visitor-token") ?? undefined)).toBe(COOKIE_UUID);
   });
 
   test("rejects a signed cookie that differs from the body uuid", async () => {

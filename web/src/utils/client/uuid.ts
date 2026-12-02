@@ -59,6 +59,19 @@ export function resetProfileUuidCacheForTests(): void {
 }
 
 /**
+ * UUID for chat persistence. Today this still mints a provisional id.
+ * First-party no-login chat cannot read the HttpOnly uuid cookie.
+ */
+export function getChatUuid(): string {
+  return getOrCreateUUID();
+}
+
+/** Stores a server-signed visitor token. Not implemented yet. */
+export function rememberSignedVisitorToken(_token?: string | null): void {
+  return;
+}
+
+/**
  * Gets or creates UUID for the current session.
  *
  * Priority: authenticated profile uuid > signed cookie > provisional in-memory uuid.
