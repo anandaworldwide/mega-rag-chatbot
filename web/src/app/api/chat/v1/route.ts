@@ -69,7 +69,12 @@ import { SiteConfig } from "@/types/siteConfig";
 import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { getClientIp } from "@/utils/server/ipUtils";
 import { resolveQueryRateLimitMax } from "@/utils/server/queryRateLimit";
-import { getVerifiedUuidFromSignedCookie, resolvePersistUuidForRequest } from "@/utils/server/uuidUtils";
+import {
+  attachAnonymousVisitorIdentity,
+  collectUuidCookieValuesFromAppRequest,
+  resolveAnonymousVisitorIdentity,
+  resolvePersistUuidForRequest,
+} from "@/utils/server/uuidUtils";
 import { withAppRouterJwtAuth } from "@/utils/server/appRouterJwtUtils";
 import type { JwtPayload } from "@/utils/server/jwtUtils";
 import { ChatMessage } from "@/utils/shared/chatHistory";
@@ -838,12 +843,33 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
 
   const effectiveAccess = await resolveEffectiveAccessLevelForEmail(token.email, siteConfig);
 
-  const persistUuidResult = await resolvePersistUuidForRequest(
-    siteConfig.requireLogin === true,
-    token,
-    sanitizedInput.uuid,
-    getVerifiedUuidFromSignedCookie(req.cookies.get("uuid")?.value)
-  );
+  let persistUuidResult;
+  if (siteConfig.requireLogin === true) {
+    persistUuidResult = await resolvePersistUuidForRequest(true, token, sanitizedInput.uuid);
+  } else {
+    const identity = resolveAnonymousVisitorIdentity(
+      collectUuidCookieValuesFromAppRequest(req),
+      req.headers.get("x-visitor-token")
+    );
+    if (identity.status === "invalid") {
+      return corsMiddleware.addCorsHeaders(
+        NextResponse.json({ error: identity.error }, { status: identity.statusCode }),
+        req,
+        siteConfig
+      );
+    }
+    if (identity.status === "verified") {
+      persistUuidResult = await resolvePersistUuidForRequest(
+        false,
+        token,
+        sanitizedInput.uuid,
+        identity.uuid,
+        identity.uuid
+      );
+    } else {
+      persistUuidResult = { success: true as const, uuid: uuidv4() };
+    }
+  }
   if (!persistUuidResult.success) {
     return corsMiddleware.addCorsHeaders(
       NextResponse.json({ error: persistUuidResult.error }, { status: persistUuidResult.statusCode }),
@@ -1243,6 +1269,9 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
       Connection: "keep-alive",
     },
   });
+  if (siteConfig.requireLogin !== true) {
+    attachAnonymousVisitorIdentity(response.headers, persistUuid);
+  }
   return corsMiddleware.addCorsHeaders(response, req, siteConfig);
 }
 

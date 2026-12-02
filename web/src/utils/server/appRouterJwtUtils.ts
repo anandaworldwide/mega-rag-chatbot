@@ -58,7 +58,7 @@ function attachAuthErrorCors(errorResponse: NextResponse, req: NextRequest): Nex
     const origin = req.headers.get("origin");
     errorResponse.headers.set("Access-Control-Allow-Origin", origin || "*");
     errorResponse.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    errorResponse.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    errorResponse.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Visitor-Token");
     errorResponse.headers.set("Access-Control-Allow-Credentials", origin ? "true" : "false");
   }
   return errorResponse;

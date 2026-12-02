@@ -592,11 +592,12 @@ capabilities:
   4. JWT signature and expiration are verified using the secret key.
   5. If valid, the request proceeds; otherwise, a 401/403 error is returned.
 - **WordPress/Web Integration Token Flow:**
-  1. An initial secure request hits `GET /api/web-token`.
-  2. The endpoint validates the secret and generates a short-lived, single-use token.
-  3. This token is potentially passed to the frontend client running within WordPress.
-  4. The client might use this token to call `POST /api/get-token`.
-  5. `POST /api/get-token` validates the token and issues a standard JWT cookie.
+  1. The WordPress plugin calls `POST /api/get-token` with the plugin secret.
+  2. The backend returns a short-lived JWT. The widget sends it as `Authorization: Bearer`.
+  3. The first-party web app uses `GET /api/web-token` instead. That route also sets a signed
+     `uuid` cookie (`HttpOnly; Secure; SameSite=None`) for no-login sites.
+  4. The widget does not call `/api/web-token`. Chat issues that cookie on the chat response.
+  5. Browsers that block third-party cookies send the signed `X-Visitor-Token` header instead.
 - **Cron Job Authentication:**
   1. Scheduled jobs call specific endpoints (`/api/firestoreCron`, `/api/pruneRateLimits`,
      `/api/admin/digestSelfProvision`, `/api/admin/cleanupExpiredInvitations`).

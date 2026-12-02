@@ -1316,10 +1316,23 @@ function initChatbot() {
           temporarySession: temporarySession,
           mediaTypes: mediaTypes,
           sourceCount: sourceCount,
-          uuid: npsUserUuid, // Add UUID for backend validation
+          uuid:
+            (window.aichatbotAuth &&
+              window.aichatbotAuth.getVisitorUuid &&
+              window.aichatbotAuth.getVisitorUuid()) ||
+            npsUserUuid,
         }),
         signal: currentAbortController.signal,
       });
+
+      const serverUuid =
+        window.aichatbotAuth &&
+        window.aichatbotAuth.getVisitorUuid &&
+        window.aichatbotAuth.getVisitorUuid();
+      if (serverUuid) {
+        npsUserUuid = serverUuid;
+        setLocalStorageItem("npsUserUuid", npsUserUuid);
+      }
 
       if (!response.ok) {
         try {
@@ -2065,7 +2078,11 @@ function initChatbot() {
   async function handleNpsSubmit(score, feedback) {
     const timestamp = new Date().toISOString();
     const payload = {
-      uuid: npsUserUuid,
+      uuid:
+        (window.aichatbotAuth &&
+          window.aichatbotAuth.getVisitorUuid &&
+          window.aichatbotAuth.getVisitorUuid()) ||
+        npsUserUuid,
       score: score,
       feedback: feedback || "", // Ensure feedback is at least an empty string
       additionalComments: "", // Add if needed later

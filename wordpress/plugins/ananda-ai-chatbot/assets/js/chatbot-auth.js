@@ -24,6 +24,43 @@ const EXPIRATION_BUFFER = 30 * 1000;
 const CHATBOT_UNAVAILABLE_MESSAGE =
   'The chatbot is temporarily unavailable. An alert email has been sent to operations about the issue. Please try again later.';
 
+const VISITOR_TOKEN_STORAGE_KEY = 'aichatbotVisitorToken';
+const VISITOR_TOKEN_HEADER = 'X-Visitor-Token';
+
+function getStoredVisitorToken() {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return null;
+    }
+    return localStorage.getItem(VISITOR_TOKEN_STORAGE_KEY);
+  } catch (_error) {
+    return null;
+  }
+}
+
+function storeVisitorToken(token) {
+  if (!token || typeof token !== 'string' || token.indexOf('--') === -1) {
+    return;
+  }
+  try {
+    if (typeof localStorage === 'undefined') {
+      return;
+    }
+    localStorage.setItem(VISITOR_TOKEN_STORAGE_KEY, token);
+  } catch (_error) {
+    // Ignore storage failures. Chat can still use a first-party cookie.
+  }
+}
+
+function getVisitorUuid() {
+  const token = getStoredVisitorToken();
+  if (!token) {
+    return null;
+  }
+  const uuid = token.split('--')[0];
+  return uuid || null;
+}
+
 function createChatbotConfigurationError(code, opsMessage) {
   const error = new Error(CHATBOT_UNAVAILABLE_MESSAGE);
   error.name = 'ChatbotConfigurationError';
@@ -365,13 +402,28 @@ async function fetchWithAuth(url, options = {}) {
     Authorization: `Bearer ${token}`,
   };
 
+  const visitorToken = getStoredVisitorToken();
+  if (visitorToken) {
+    headers[VISITOR_TOKEN_HEADER] = visitorToken;
+  }
+
   const requestOptions = {
     ...fetchOptions,
     headers,
     credentials: 'include', // Include cookies for CORS
   };
 
-  const executeFetch = () => fetch(url, requestOptions);
+  const executeFetch = async () => {
+    const response = await fetch(url, requestOptions);
+    const issuedToken =
+      response && response.headers && typeof response.headers.get === 'function'
+        ? response.headers.get(VISITOR_TOKEN_HEADER)
+        : null;
+    if (issuedToken) {
+      storeVisitorToken(issuedToken);
+    }
+    return response;
+  };
   const method = fetchOptions.method || 'GET';
 
   // POST side effects are only retried when the caller supplies an idempotency key
@@ -388,6 +440,7 @@ async function fetchWithAuth(url, options = {}) {
 window.aichatbotAuth = {
   getToken,
   fetchWithAuth,
+  getVisitorUuid,
   __testing__: {
     isRetryableNetworkError,
     isPostRetryAllowed,

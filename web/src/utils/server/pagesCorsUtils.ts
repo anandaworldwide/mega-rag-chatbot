@@ -91,15 +91,16 @@ function addPagesCorsHeaders(req: NextApiRequest, res: NextApiResponse): void {
   if (origin && isOriginAllowed(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
+    res.setHeader("Access-Control-Expose-Headers", "X-Visitor-Token");
 
     // Add more standard headers for all responses
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Visitor-Token");
   } else if (!origin && isDevelopment()) {
     // For local testing without origin header (like Postman)
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Visitor-Token");
   } else if (origin && isDevelopment()) {
     // In development, log denied origins but still set a permissive policy
     console.warn(`[CORS] Origin not in allowed list: ${origin}`);
@@ -107,7 +108,7 @@ function addPagesCorsHeaders(req: NextApiRequest, res: NextApiResponse): void {
     // More permissive in development - set headers anyway with * (may limit cookies)
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Visitor-Token");
   }
 }
 
@@ -125,11 +126,12 @@ function handlePagesCorsOptions(req: NextApiRequest, res: NextApiResponse): bool
       const effectiveOrigin = origin || "*";
       res.setHeader("Access-Control-Allow-Origin", effectiveOrigin);
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Visitor-Token");
       res.setHeader("Access-Control-Max-Age", "86400"); // 24 hours
 
       if (origin) {
         res.setHeader("Access-Control-Allow-Credentials", "true");
+        res.setHeader("Access-Control-Expose-Headers", "X-Visitor-Token");
       }
 
       res.status(204).end();
@@ -140,8 +142,9 @@ function handlePagesCorsOptions(req: NextApiRequest, res: NextApiResponse): bool
     if (origin && isOriginAllowed(origin)) {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Access-Control-Expose-Headers", "X-Visitor-Token");
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Visitor-Token");
       res.setHeader("Access-Control-Max-Age", "86400"); // 24 hours
 
       res.status(204).end();

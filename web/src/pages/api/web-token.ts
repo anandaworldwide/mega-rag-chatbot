@@ -147,7 +147,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }
     }
 
-    ensureAnonymousVisitorUuidCookie(req, res);
+    const visitorUuid = ensureAnonymousVisitorUuidCookie(req, res);
+    if (visitorUuid && !payload.uuid) {
+      payload.uuid = visitorUuid;
+    }
 
     try {
       const webToken = jwt.sign(payload, process.env.SECURE_TOKEN, {
