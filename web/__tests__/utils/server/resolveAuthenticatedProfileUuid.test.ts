@@ -157,4 +157,27 @@ describe("resolvePersistUuidForRequest", () => {
       statusCode: 403,
     });
   });
+
+  it("uses a signed fallback token when the cookie is missing", async () => {
+    const token: JwtPayload = {
+      client: "wordpress",
+      iat: 1,
+      exp: 9999999999,
+    };
+    const visitorUuid = "623e4567-e89b-42d3-a456-426614174000";
+
+    const persist = resolvePersistUuidForRequest as (
+      requireLogin: boolean,
+      token: JwtPayload,
+      bodyUuid: string,
+      signedCookieUuid?: string | null,
+      signedFallbackUuid?: string | null
+    ) => ReturnType<typeof resolvePersistUuidForRequest>;
+    const result = await persist(false, token, visitorUuid, null, visitorUuid);
+
+    expect(result).toEqual({
+      success: true,
+      uuid: visitorUuid,
+    });
+  });
 });

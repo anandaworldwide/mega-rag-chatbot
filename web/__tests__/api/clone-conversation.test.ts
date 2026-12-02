@@ -37,10 +37,14 @@ jest.mock("@/utils/server/loadSiteConfig", () => ({
 }));
 
 // Mock UUID utils
-jest.mock("@/utils/server/uuidUtils", () => ({
-  getSecureUUID: jest.fn().mockReturnValue({ success: true, uuid: "test-uuid" }),
-  ensureAnonymousVisitorUuidCookie: jest.fn().mockReturnValue("created-uuid"),
-}));
+jest.mock("@/utils/server/uuidUtils", () => {
+  const actual = jest.requireActual("@/utils/server/uuidUtils");
+  return {
+    ...actual,
+    getSecureUUID: jest.fn().mockReturnValue({ success: true, uuid: "test-uuid" }),
+    ensureAnonymousVisitorUuidCookie: jest.fn().mockReturnValue("created-uuid"),
+  };
+});
 
 // Mock index error handler
 jest.mock("@/utils/server/firestoreIndexErrorHandler", () => ({
@@ -72,6 +76,7 @@ describe("/api/clone-conversation", () => {
     res = {
       status: statusMock,
       json: jsonMock,
+      setHeader: jest.fn(),
     };
 
     // Reset db mock to default

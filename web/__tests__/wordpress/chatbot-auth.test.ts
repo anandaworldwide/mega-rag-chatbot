@@ -21,17 +21,23 @@ type ChatbotAuthContext = {
     aichatbotAuth: {
       getToken: () => Promise<string>;
       fetchWithAuth: (url: string, options?: Record<string, unknown>) => Promise<Response>;
+      getVisitorUuid?: () => string | null;
       __testing__: ChatbotAuthTesting;
     };
   };
   fetch: jest.Mock;
   aichatbotData: { ajaxUrl: string; nonce?: string };
   document?: { body: { appendChild: jest.Mock } };
+  localStorage: {
+    getItem: jest.Mock;
+    setItem: jest.Mock;
+  };
 };
 
 function loadChatbotAuth(): ChatbotAuthContext {
   const code = fs.readFileSync(SCRIPT_PATH, "utf8");
   const fetch = jest.fn();
+  const storage = new Map<string, string>();
   const context: ChatbotAuthContext & {
     setTimeout: typeof setTimeout;
     clearTimeout: typeof clearTimeout;
@@ -44,6 +50,12 @@ function loadChatbotAuth(): ChatbotAuthContext {
     fetch,
     aichatbotData: { ajaxUrl: "https://example.com/wp-admin/admin-ajax.php", nonce: "test-nonce-abc" },
     document: { body: { appendChild: jest.fn() } },
+    localStorage: {
+      getItem: jest.fn((key: string) => storage.get(key) ?? null),
+      setItem: jest.fn((key: string, value: string) => {
+        storage.set(key, value);
+      }),
+    },
     setTimeout,
     clearTimeout,
     Promise,
@@ -208,5 +220,54 @@ describe("chatbot-auth.js", () => {
     const tokenRequest = context.fetch.mock.calls[0];
     expect(String(tokenRequest[0])).toContain("nonce=test-nonce-abc");
     expect(tokenRequest[1]).toEqual(expect.objectContaining({ credentials: "same-origin" }));
+  });
+
+  it("sends credentials include on backend chat fetches", async () => {
+    const context = loadChatbotAuth();
+    mockValidTokenFetch(context.fetch);
+    context.fetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+    });
+
+    await context.window.aichatbotAuth.fetchWithAuth("https://vivek.example.com/api/chat/v1");
+
+    expect(context.fetch.mock.calls[1][1]).toEqual(expect.objectContaining({ credentials: "include" }));
+  });
+
+  it("stores a signed visitor token from the response and sends it back", async () => {
+    const context = loadChatbotAuth();
+    mockValidTokenFetch(context.fetch);
+    const issuedToken = "623e4567-e89b-42d3-a456-426614174000--" + "b".repeat(64);
+    context.fetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: {
+        get: (name: string) => (name.toLowerCase() === "x-visitor-token" ? issuedToken : null),
+      },
+    });
+
+    await context.window.aichatbotAuth.fetchWithAuth("https://vivek.example.com/api/chat/v1");
+
+    expect(context.window.aichatbotAuth.getVisitorUuid?.()).toBe("623e4567-e89b-42d3-a456-426614174000");
+    expect(context.localStorage.setItem).toHaveBeenCalledWith("aichatbotVisitorToken", issuedToken);
+
+    context.fetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+    });
+
+    await context.window.aichatbotAuth.fetchWithAuth("https://vivek.example.com/api/chat/v1", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
+
+    const chatCall = context.fetch.mock.calls.find(
+      (call) => String(call[0]).includes("/api/chat/v1") && call[1]?.headers?.["X-Visitor-Token"]
+    );
+    expect(chatCall).toBeDefined();
+    expect(chatCall?.[1].headers["X-Visitor-Token"]).toBe(issuedToken);
   });
 });

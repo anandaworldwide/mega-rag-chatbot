@@ -121,7 +121,7 @@ function jsonRes() {
   const status = jest.fn(() => ({ json }));
   return {
     req: { method: "POST", body: { docId: "share-doc" }, headers: {}, cookies: {} } as Partial<NextApiRequest>,
-    res: { status, json } as Partial<NextApiResponse>,
+    res: { status, json, setHeader: jest.fn() } as Partial<NextApiResponse>,
     json,
     status,
   };

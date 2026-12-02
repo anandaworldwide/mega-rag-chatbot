@@ -138,6 +138,7 @@ describe("/api/web-token", () => {
       {
         client: "web",
         iat: expect.any(Number),
+        uuid: expect.stringMatching(/^[0-9a-f-]{36}$/i),
       },
       "test-secure-token",
       {
@@ -341,7 +342,9 @@ describe("/api/web-token", () => {
       "uuid",
       expect.stringMatching(/^[0-9a-f-]{36}--[0-9a-f]{64}$/i),
       expect.objectContaining({
-        httpOnly: false,
+        httpOnly: true,
+        sameSite: "none",
+        secure: true,
         path: "/",
       })
     );

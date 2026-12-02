@@ -151,7 +151,7 @@ describe("CORS Middleware", () => {
 
       expect(mockRes.setHeader).toHaveBeenCalledWith("Access-Control-Allow-Origin", "https://localhost:3000");
       expect(mockRes.setHeader).toHaveBeenCalledWith("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-      expect(mockRes.setHeader).toHaveBeenCalledWith("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      expect(mockRes.setHeader).toHaveBeenCalledWith("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Visitor-Token");
       expect(mockRes.setHeader).toHaveBeenCalledWith("Access-Control-Allow-Credentials", "true");
     });
 
@@ -352,7 +352,7 @@ describe("CORS Middleware", () => {
 
       expect(result.headers.set).toHaveBeenCalledWith("Access-Control-Allow-Origin", "https://example.com");
       expect(result.headers.set).toHaveBeenCalledWith("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-      expect(result.headers.set).toHaveBeenCalledWith("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      expect(result.headers.set).toHaveBeenCalledWith("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Visitor-Token");
       expect(result.headers.set).toHaveBeenCalledWith("Access-Control-Max-Age", "86400");
       expect(result.headers.set).toHaveBeenCalledWith("Access-Control-Allow-Credentials", "true");
     });
@@ -525,8 +525,9 @@ describe("CORS Middleware", () => {
           "content-type": "application/json",
           "Access-Control-Allow-Origin": "https://example.com",
           "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type, Authorization",
+          "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Visitor-Token",
           "Access-Control-Allow-Credentials": "true",
+          "Access-Control-Expose-Headers": "X-Visitor-Token",
         });
       } else {
         // Origin verification failed - check that it falls back gracefully
@@ -564,8 +565,9 @@ describe("CORS Middleware", () => {
           "content-type": "application/json",
           "Access-Control-Allow-Origin": "https://example.com",
           "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type, Authorization",
+          "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Visitor-Token",
           "Access-Control-Allow-Credentials": "true",
+          "Access-Control-Expose-Headers": "X-Visitor-Token",
         });
       } else {
         // Origin verification failed - check that it falls back gracefully
