@@ -33,12 +33,6 @@ function shouldSkipVercelBuild(env = process.env) {
   if (vercelEnv === "production") {
     return false;
   }
-  if (
-    readTrimmedEnv(env, "VERCEL_PROJECT_NAME") === "ananda-public-chatbot" && // pragma: allowlist secret
-    readTrimmedEnv(env, "VERCEL_GIT_COMMIT_REF") === "cursor/fix-wp-widget-uuid-cookie-f673"
-  ) {
-    return false;
-  }
   return !isAnandaChatbot(env);
 }
 
