@@ -1290,14 +1290,17 @@ function initChatbot() {
       currentAbortController = new AbortController();
       const clientRequestId = generateUUID();
 
-      // Make API call
-      const response = await window.aichatbotAuth.fetchWithAuth(`${getBaseUrl()}${API_PATHS.CHAT}`, {
-        method: "POST",
-        idempotencyKey: clientRequestId,
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
+      function visitorUuidForChat() {
+        return (
+          (window.aichatbotAuth &&
+            window.aichatbotAuth.getVisitorUuid &&
+            window.aichatbotAuth.getVisitorUuid()) ||
+          ""
+        );
+      }
+
+      function buildChatRequestBody(uuid) {
+        return JSON.stringify({
           question: message,
           clientRequestId,
           history: chatHistory
@@ -1316,10 +1319,40 @@ function initChatbot() {
           temporarySession: temporarySession,
           mediaTypes: mediaTypes,
           sourceCount: sourceCount,
-          uuid: npsUserUuid, // Add UUID for backend validation
-        }),
-        signal: currentAbortController.signal,
-      });
+          uuid: uuid,
+        });
+      }
+
+      function sendChatRequest(uuid) {
+        return window.aichatbotAuth.fetchWithAuth(`${getBaseUrl()}${API_PATHS.CHAT}`, {
+          method: "POST",
+          idempotencyKey: clientRequestId,
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: buildChatRequestBody(uuid),
+          signal: currentAbortController.signal,
+        });
+      }
+
+      let requestUuid = visitorUuidForChat();
+      let response = await sendChatRequest(requestUuid);
+      if (response.status === 403) {
+        const refreshedUuid = visitorUuidForChat();
+        if (refreshedUuid && refreshedUuid !== requestUuid) {
+          requestUuid = refreshedUuid;
+          response = await sendChatRequest(requestUuid);
+        }
+      }
+
+      const serverUuid =
+        window.aichatbotAuth &&
+        window.aichatbotAuth.getVisitorUuid &&
+        window.aichatbotAuth.getVisitorUuid();
+      if (serverUuid) {
+        npsUserUuid = serverUuid;
+        setLocalStorageItem("npsUserUuid", npsUserUuid);
+      }
 
       if (!response.ok) {
         try {
@@ -2065,7 +2098,11 @@ function initChatbot() {
   async function handleNpsSubmit(score, feedback) {
     const timestamp = new Date().toISOString();
     const payload = {
-      uuid: npsUserUuid,
+      uuid:
+        (window.aichatbotAuth &&
+          window.aichatbotAuth.getVisitorUuid &&
+          window.aichatbotAuth.getVisitorUuid()) ||
+        npsUserUuid,
       score: score,
       feedback: feedback || "", // Ensure feedback is at least an empty string
       additionalComments: "", // Add if needed later

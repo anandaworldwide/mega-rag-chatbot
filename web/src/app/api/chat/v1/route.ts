@@ -69,7 +69,12 @@ import { SiteConfig } from "@/types/siteConfig";
 import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { getClientIp } from "@/utils/server/ipUtils";
 import { resolveQueryRateLimitMax } from "@/utils/server/queryRateLimit";
-import { getVerifiedUuidFromSignedCookie, resolvePersistUuidForRequest } from "@/utils/server/uuidUtils";
+import {
+  attachAnonymousVisitorIdentity,
+  collectUuidCookieValuesFromAppRequest,
+  resolveAnonymousVisitorIdentity,
+  resolvePersistUuidForRequest,
+} from "@/utils/server/uuidUtils";
 import { withAppRouterJwtAuth } from "@/utils/server/appRouterJwtUtils";
 import type { JwtPayload } from "@/utils/server/jwtUtils";
 import { ChatMessage } from "@/utils/shared/chatHistory";
@@ -255,10 +260,15 @@ async function validateAndPreprocessInput(
     return corsMiddleware.addCorsHeaders(response, req, siteConfig);
   }
 
-  // Strictly require a valid v4 UUID on all chat requests
+  // Require a valid v4 UUID when the client sends one.
+  // No-login sites may omit it. The signed cookie or visitor token supplies the id.
   const rawUuid = typeof requestBody.uuid === "string" ? requestBody.uuid.trim() : "";
   const uuidV4Regex = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-  if (!rawUuid || !uuidV4Regex.test(rawUuid)) {
+  if (rawUuid && !uuidV4Regex.test(rawUuid)) {
+    const response = NextResponse.json({ error: "UUID is required and must be a valid v4 UUID" }, { status: 400 });
+    return corsMiddleware.addCorsHeaders(response, req, siteConfig);
+  }
+  if (!rawUuid && siteConfig.requireLogin === true) {
     const response = NextResponse.json({ error: "UUID is required and must be a valid v4 UUID" }, { status: 400 });
     return corsMiddleware.addCorsHeaders(response, req, siteConfig);
   }
@@ -838,18 +848,44 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
 
   const effectiveAccess = await resolveEffectiveAccessLevelForEmail(token.email, siteConfig);
 
-  const persistUuidResult = await resolvePersistUuidForRequest(
-    siteConfig.requireLogin === true,
-    token,
-    sanitizedInput.uuid,
-    getVerifiedUuidFromSignedCookie(req.cookies.get("uuid")?.value)
-  );
-  if (!persistUuidResult.success) {
-    return corsMiddleware.addCorsHeaders(
-      NextResponse.json({ error: persistUuidResult.error }, { status: persistUuidResult.statusCode }),
-      req,
-      siteConfig
+  let persistUuidResult;
+  let verifiedAnonymousUuid: string | null = null;
+  if (siteConfig.requireLogin === true) {
+    persistUuidResult = await resolvePersistUuidForRequest(true, token, sanitizedInput.uuid);
+  } else {
+    const identity = resolveAnonymousVisitorIdentity(
+      collectUuidCookieValuesFromAppRequest(req),
+      req.headers.get("x-visitor-token")
     );
+    if (identity.status === "invalid") {
+      return corsMiddleware.addCorsHeaders(
+        NextResponse.json({ error: identity.error }, { status: identity.statusCode }),
+        req,
+        siteConfig
+      );
+    }
+    if (identity.status === "verified") {
+      verifiedAnonymousUuid = identity.uuid;
+      persistUuidResult = await resolvePersistUuidForRequest(
+        false,
+        token,
+        sanitizedInput.uuid,
+        identity.uuid,
+        identity.uuid
+      );
+    } else {
+      persistUuidResult = { success: true as const, uuid: uuidv4() };
+    }
+  }
+  if (!persistUuidResult.success) {
+    const errorResponse = NextResponse.json(
+      { error: persistUuidResult.error },
+      { status: persistUuidResult.statusCode }
+    );
+    if (verifiedAnonymousUuid) {
+      attachAnonymousVisitorIdentity(errorResponse.headers, verifiedAnonymousUuid);
+    }
+    return corsMiddleware.addCorsHeaders(errorResponse, req, siteConfig);
   }
   const persistUuid = persistUuidResult.uuid;
 
@@ -1243,6 +1279,9 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
       Connection: "keep-alive",
     },
   });
+  if (siteConfig.requireLogin !== true) {
+    attachAnonymousVisitorIdentity(response.headers, persistUuid);
+  }
   return corsMiddleware.addCorsHeaders(response, req, siteConfig);
 }
 

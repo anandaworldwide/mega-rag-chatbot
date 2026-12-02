@@ -56,7 +56,7 @@ import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { TypedSuggestion } from "@/types/Suggestion";
 import { SudoProvider, useSudo } from "@/contexts/SudoContext";
 import { fetchWithAuth, isAuthenticated, initializeTokenManager } from "@/utils/client/tokenManager";
-import { getOrCreateUUID } from "@/utils/client/uuid";
+import { getChatUuid } from "@/utils/client/uuid";
 import { ensureVisitorUuidReady } from "@/utils/client/profileUuidSync";
 import { ConversationNotFoundError, loadConversationByConvId } from "@/utils/client/conversationLoader";
 import { getGreeting } from "@/utils/client/siteConfig";
@@ -1643,7 +1643,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
           titleScope: requestTitleScope,
           filterExplicitness: buildFilterExplicitnessPayloadFn(),
           sourceCount: sourceCountRef.current,
-          uuid: getOrCreateUUID(),
+          uuid: getChatUuid(),
           convId: currentConvIdRef.current, // Pass current conversation ID for follow-ups
         }),
         signal: newAbortController.signal,
@@ -2006,7 +2006,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
             filterExplicitness: buildFilterExplicitnessPayloadFn(),
             sourceCount: apiMessage.sourceDocs?.length || sourceCountRef.current,
             temporarySession: temporarySession,
-            uuid: getOrCreateUUID(),
+            uuid: getChatUuid(),
             convId: currentConvIdRef.current,
           }),
           signal: newAbortController.signal,
@@ -2396,7 +2396,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
               isTitleScopeSelectionEnabled && selectedTitleScopeRef.current ? selectedTitleScopeRef.current : undefined,
             filterExplicitness: buildFilterExplicitnessPayloadFn(),
             sourceCount: sourceCountRef.current,
-            uuid: getOrCreateUUID(),
+            uuid: getChatUuid(),
             convId: currentConvIdRef.current,
           }),
           signal: newAbortController.signal,

@@ -31,7 +31,7 @@ import { TitleScopePicker } from "@/components/TitleScopePicker";
 import { SiteConfig } from "@/types/siteConfig";
 import { getEnableSuggestedQueries } from "@/utils/client/siteConfig";
 import { logEvent } from "@/utils/client/analytics";
-import { getOrCreateUUID } from "@/utils/client/uuid";
+import { getChatUuid } from "@/utils/client/uuid";
 import { FirestoreIndexError, useFirestoreIndexError } from "@/components/FirestoreIndexError";
 import {
   FilterConflictAction,
@@ -157,7 +157,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   // Effect to ensure a persistent UUID exists for this user (cookie-based)
   useEffect(() => {
     try {
-      getOrCreateUUID();
+      getChatUuid();
     } catch {
       // Silently ignore UUID creation errors - not critical for functionality
     }

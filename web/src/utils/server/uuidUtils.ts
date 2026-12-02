@@ -7,10 +7,13 @@ import { getUsersCollectionName } from "@/utils/server/firestoreUtils";
 import { firestoreGet } from "@/utils/server/firestoreRetryUtils";
 import crypto from "crypto";
 import Cookies from "cookies";
-import { isDevelopment } from "@/utils/env";
 import { cookieHeaderFromPagesRequest, cookieValuesNamed } from "@/utils/server/cookieHeader";
 
 const UUID_COOKIE_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000;
+const UUID_COOKIE_MAX_AGE_SEC = 180 * 24 * 60 * 60;
+
+/** Signed visitor id for browsers that block third-party cookies. */
+export const VISITOR_TOKEN_HEADER = "X-Visitor-Token";
 
 // UUID cookie signing using HMAC-SHA256 with SECRET_KEY
 if (!process.env.SECRET_KEY) {
@@ -68,6 +71,77 @@ export function createSignedUUIDCookie(uuid: string): string {
   return `${uuid}--${signature}`;
 }
 
+export function getAnonymousVisitorUuidCookieOptions(): {
+  httpOnly: true;
+  sameSite: "none";
+  secure: true;
+  maxAge: number;
+  path: "/";
+} {
+  return {
+    httpOnly: true,
+    sameSite: "none",
+    secure: true,
+    maxAge: UUID_COOKIE_MAX_AGE_MS,
+    path: "/",
+  };
+}
+
+export function serializeAnonymousVisitorUuidCookie(signedValue: string): string {
+  return `uuid=${encodeURIComponent(signedValue)}; Max-Age=${UUID_COOKIE_MAX_AGE_SEC}; Path=/; HttpOnly; Secure; SameSite=None`;
+}
+
+export function mintAnonymousVisitorUuid(): { uuid: string; signedValue: string } {
+  const uuid = crypto.randomUUID();
+  return { uuid, signedValue: createSignedUUIDCookie(uuid) };
+}
+
+export function attachAnonymousVisitorIdentity(
+  headers: { append: (name: string, value: string) => void; set: (name: string, value: string) => void },
+  uuid: string
+): void {
+  const signedValue = createSignedUUIDCookie(uuid);
+  headers.append("Set-Cookie", serializeAnonymousVisitorUuidCookie(signedValue));
+  headers.set(VISITOR_TOKEN_HEADER, signedValue);
+}
+
+export type AnonymousVisitorIdentity =
+  | { status: "verified"; uuid: string }
+  | { status: "missing" }
+  | { status: "invalid"; error: string; statusCode: number };
+
+export function resolveAnonymousVisitorIdentity(
+  cookieValues: string[],
+  headerValue: string | null | undefined
+): AnonymousVisitorIdentity {
+  for (const value of cookieValues) {
+    const verified = getVerifiedUuidFromSignedCookie(value);
+    if (verified) {
+      return { status: "verified", uuid: verified };
+    }
+  }
+
+  const trimmedHeader = typeof headerValue === "string" ? headerValue.trim() : "";
+  if (trimmedHeader) {
+    const verified = getVerifiedUuidFromSignedCookie(trimmedHeader);
+    if (verified) {
+      return { status: "verified", uuid: verified };
+    }
+    return { status: "invalid", error: "Invalid visitor token", statusCode: 401 };
+  }
+
+  return { status: "missing" };
+}
+
+export function collectUuidCookieValuesFromAppRequest(req: NextRequest): string[] {
+  const values = cookieValuesNamed(req.headers?.get?.("cookie"), "uuid");
+  const direct = req.cookies.get("uuid")?.value;
+  if (direct) {
+    values.push(direct);
+  }
+  return values;
+}
+
 function pickVerifiedUuidFromPagesRequest(req: NextApiRequest): string | null {
   const values = cookieValuesNamed(cookieHeaderFromPagesRequest(req), "uuid");
   if (req.cookies?.["uuid"]) {
@@ -84,8 +158,9 @@ function pickVerifiedUuidFromPagesRequest(req: NextApiRequest): string | null {
 
 /**
  * Ensures anonymous visitors on public sites have a signed uuid cookie.
- * Called from /api/web-token during app bootstrap so cookie-based endpoints work
+ * Called from /api/web-token and no-login chat so cookie-based endpoints work
  * without client-side unsigned cookie writes.
+ * Cookie flags: HttpOnly, Secure, SameSite=None for cross-site widgets.
  *
  * Returns the visitor uuid when this site can issue or reuse one.
  * Returns null on login-required sites.
@@ -98,27 +173,28 @@ export function ensureAnonymousVisitorUuidCookie(req: NextApiRequest, res: NextA
 
   const existing = pickVerifiedUuidFromPagesRequest(req);
   if (existing) {
+    writeVisitorTokenHeader(res, createSignedUUIDCookie(existing));
     return existing;
   }
 
   // Sign only ids that this server makes. Do not sign a client-supplied value.
-  const uuid = crypto.randomUUID();
+  const minted = mintAnonymousVisitorUuid();
 
   try {
-    const isSecure = req.headers["x-forwarded-proto"] === "https" || !isDevelopment();
-    const cookies = new Cookies(req, res, { secure: isSecure });
-    cookies.set("uuid", createSignedUUIDCookie(uuid), {
-      httpOnly: false,
-      sameSite: "lax",
-      secure: isSecure,
-      maxAge: UUID_COOKIE_MAX_AGE_MS,
-      path: "/",
-    });
+    const cookies = new Cookies(req, res, { secure: true });
+    cookies.set("uuid", minted.signedValue, getAnonymousVisitorUuidCookieOptions());
   } catch (error) {
     console.warn("Failed to set signed uuid cookie for anonymous visitor:", error);
   }
 
-  return uuid;
+  writeVisitorTokenHeader(res, minted.signedValue);
+  return minted.uuid;
+}
+
+function writeVisitorTokenHeader(res: NextApiResponse, signedValue: string): void {
+  if (typeof res.setHeader === "function") {
+    res.setHeader(VISITOR_TOKEN_HEADER, signedValue);
+  }
 }
 
 /**
@@ -195,6 +271,20 @@ export function getSecureUUID(
     const picked = pickVerifiedUuidFromPagesRequest(req);
     if (picked) {
       return { success: true, uuid: picked };
+    }
+
+    const headerTokenRaw = req.headers["x-visitor-token"];
+    const headerToken = Array.isArray(headerTokenRaw) ? headerTokenRaw[0] : headerTokenRaw;
+    if (typeof headerToken === "string" && headerToken.trim()) {
+      const headerUuid = getVerifiedUuidFromSignedCookie(headerToken.trim());
+      if (headerUuid) {
+        return { success: true, uuid: headerUuid };
+      }
+      return {
+        success: false,
+        error: "Invalid visitor token",
+        statusCode: 401,
+      };
     }
 
     const rawCookie = req.cookies?.["uuid"];
@@ -318,13 +408,21 @@ export async function resolvePersistUuidForRequest(
   requireLogin: boolean,
   token: JwtPayload,
   bodyUuid: string,
-  signedCookieUuid?: string | null
+  signedCookieUuid?: string | null,
+  signedFallbackUuid?: string | null
 ): Promise<UuidResolutionResult> {
   if (requireLogin) {
     return resolveAuthenticatedProfileUuid(token);
   }
 
-  if (!signedCookieUuid || !isValidUUID(signedCookieUuid)) {
+  const verified =
+    signedCookieUuid && isValidUUID(signedCookieUuid)
+      ? signedCookieUuid
+      : signedFallbackUuid && isValidUUID(signedFallbackUuid)
+        ? signedFallbackUuid
+        : null;
+
+  if (!verified) {
     return {
       success: false,
       error: "UUID not found in cookies",
@@ -332,7 +430,7 @@ export async function resolvePersistUuidForRequest(
     };
   }
 
-  if (bodyUuid && bodyUuid !== signedCookieUuid) {
+  if (bodyUuid && bodyUuid !== verified) {
     return {
       success: false,
       error: "UUID does not match the signed session",
@@ -340,7 +438,7 @@ export async function resolvePersistUuidForRequest(
     };
   }
 
-  return { success: true, uuid: signedCookieUuid };
+  return { success: true, uuid: verified };
 }
 
 function resolveUuidFromAppRequestCookie(req: NextRequest): UuidResolutionResult {

@@ -1,4 +1,10 @@
-import { syncProfileUuid, syncUuidFromSignedCookie } from "@/utils/client/uuid";
+import {
+  getSignedVisitorToken,
+  rememberSignedVisitorToken,
+  syncProfileUuid,
+  syncUuidFromSignedCookie,
+  VISITOR_TOKEN_HEADER,
+} from "@/utils/client/uuid";
 
 /**
  * Token Manager
@@ -198,6 +204,7 @@ async function fetchNewToken(): Promise<string | null> {
       throw new Error(`Failed to fetch token: ${response.status}`);
     }
 
+    rememberSignedVisitorToken(response.headers.get(VISITOR_TOKEN_HEADER));
     const data = await response.json();
     const token = data.token;
 
@@ -413,12 +420,20 @@ async function handleSessionRevoked(): Promise<Response> {
 async function fetchWithRetry(url: string, options?: RequestInit, retryCount = 0): Promise<Response> {
   try {
     const authOptions = await withAuth(options);
-    // Ensure credentials are included to send/receive cookies
+    const headers: Record<string, string> = {
+      ...((authOptions.headers || {}) as Record<string, string>),
+    };
+    const visitorToken = getSignedVisitorToken();
+    if (visitorToken) {
+      headers[VISITOR_TOKEN_HEADER] = visitorToken;
+    }
     const fetchOptions: RequestInit = {
       ...authOptions,
+      headers,
       credentials: "include",
     };
     const response = await fetch(url, fetchOptions);
+    rememberSignedVisitorToken(response.headers.get(VISITOR_TOKEN_HEADER));
 
     // Session revoked (e.g. email blacklisted server-side): skip retry, force logout + redirect.
     if (await isSessionRevokedResponse(response)) {

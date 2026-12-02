@@ -123,16 +123,24 @@ jest.mock("@/utils/server/accessLevelUtils", () => ({
   buildPineconeAccessFilterClauses: jest.fn().mockReturnValue([]),
 }));
 
-jest.mock("@/utils/server/uuidUtils", () => ({
-  resolvePersistUuidForRequest: jest.fn().mockResolvedValue({
-    success: true,
-    uuid: "423e4567-e89b-42d3-a456-426614174000",
-  }),
-  resolveSecureUuidFromAppRequest: jest.fn().mockResolvedValue({
-    success: true,
-    uuid: "423e4567-e89b-42d3-a456-426614174000",
-  }),
-}));
+jest.mock("@/utils/server/uuidUtils", () => {
+  const actual = jest.requireActual("@/utils/server/uuidUtils");
+  return {
+    ...actual,
+    resolvePersistUuidForRequest: jest.fn().mockResolvedValue({
+      success: true,
+      uuid: "423e4567-e89b-42d3-a456-426614174000",
+    }),
+    resolveSecureUuidFromAppRequest: jest.fn().mockResolvedValue({
+      success: true,
+      uuid: "423e4567-e89b-42d3-a456-426614174000",
+    }),
+    resolveAnonymousVisitorIdentity: jest.fn().mockReturnValue({
+      status: "verified",
+      uuid: "423e4567-e89b-42d3-a456-426614174000",
+    }),
+  };
+});
 
 jest.mock("@/utils/server/conversationOwnershipUtils", () => ({
   conversationBelongsToUuid: jest.fn().mockResolvedValue(true),

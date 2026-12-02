@@ -14,9 +14,11 @@ import { db } from "@/services/firebase";
 import { getTokenFromRequest, verifyToken } from "@/utils/server/jwtUtils";
 import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
 import {
+  createSignedUUIDCookie,
   ensureAnonymousVisitorUuidCookie,
   getSecureUUID,
   resolveAuthenticatedProfileUuid,
+  VISITOR_TOKEN_HEADER,
 } from "@/utils/server/uuidUtils";
 import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
 import { createIndexErrorResponse } from "@/utils/server/firestoreIndexErrorHandler";
@@ -117,13 +119,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const uuidResult = getSecureUUID(req, res);
       if (uuidResult.success) {
         userUuid = uuidResult.uuid;
-      } else {
+      } else if (uuidResult.error === "UUID not found in cookies") {
         const createdUuid = ensureAnonymousVisitorUuidCookie(req, res);
         if (!createdUuid) {
           return res.status(uuidResult.statusCode).json({ error: uuidResult.error });
         }
         userUuid = createdUuid;
+      } else {
+        return res.status(uuidResult.statusCode).json({ error: uuidResult.error });
       }
+      res.setHeader(VISITOR_TOKEN_HEADER, createSignedUUIDCookie(userUuid));
     }
 
     // TypeScript guard: db is not null at this point

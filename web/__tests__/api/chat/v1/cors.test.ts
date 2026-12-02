@@ -308,7 +308,7 @@ describe('CORS Handling', () => {
         'GET, POST, OPTIONS',
       );
       expect(response.headers.get('access-control-allow-headers')).toBe(
-        'Content-Type, Authorization',
+        'Content-Type, Authorization, X-Visitor-Token',
       );
       expect(response.headers.get('access-control-allow-credentials')).toBe(
         'true',
@@ -334,7 +334,7 @@ describe('CORS Handling', () => {
         'GET, POST, OPTIONS',
       );
       expect(response.headers.get('access-control-allow-headers')).toBe(
-        'Content-Type, Authorization',
+        'Content-Type, Authorization, X-Visitor-Token',
       );
       expect(response.headers.get('access-control-allow-credentials')).toBe(
         'true',

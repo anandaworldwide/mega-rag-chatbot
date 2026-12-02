@@ -6,6 +6,9 @@ import { isDevelopment } from "@/utils/env";
 import { SiteConfig } from "@/types/siteConfig";
 import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
 
+export const CORS_ALLOW_HEADERS = "Content-Type, Authorization, X-Visitor-Token";
+export const CORS_EXPOSE_HEADERS = "X-Visitor-Token";
+
 // Configure CORS options
 const cors = Cors({
   methods: ["POST", "GET", "DELETE", "OPTIONS"],
@@ -182,10 +185,11 @@ export function setCorsHeaders(req: NextApiRequest, res: NextApiResponse, siteCo
     const effectiveOrigin = origin || "*";
     res.setHeader("Access-Control-Allow-Origin", effectiveOrigin);
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    res.setHeader("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS);
     // Only set credentials if origin is present (not wildcard)
     if (origin) {
       res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Access-Control-Expose-Headers", CORS_EXPOSE_HEADERS);
     }
     return;
   }
@@ -194,10 +198,11 @@ export function setCorsHeaders(req: NextApiRequest, res: NextApiResponse, siteCo
     const effectiveOrigin = origin || "*";
     res.setHeader("Access-Control-Allow-Origin", effectiveOrigin);
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    res.setHeader("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS);
     // Only set credentials if origin is present and verified (not wildcard)
     if (origin) {
       res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Access-Control-Expose-Headers", CORS_EXPOSE_HEADERS);
     }
     return;
   }
@@ -208,8 +213,9 @@ export function setCorsHeaders(req: NextApiRequest, res: NextApiResponse, siteCo
       // Origin is verified - safe to set credentials
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      res.setHeader("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS);
       res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Access-Control-Expose-Headers", CORS_EXPOSE_HEADERS);
     }
     // If origin is not allowed, don't set any CORS headers (browser will block)
   }
@@ -279,7 +285,7 @@ export function addCorsHeaders(response: NextResponse, req: NextRequest, siteCon
     if (isDevelopment() && !origin && isWordPressRequest(referer)) {
       response.headers.set("Access-Control-Allow-Origin", "*");
       response.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-      response.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      response.headers.set("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS);
       response.headers.set("Access-Control-Allow-Credentials", "false");
       return response;
     }
@@ -294,9 +300,10 @@ export function addCorsHeaders(response: NextResponse, req: NextRequest, siteCon
       if (originAllowed) {
         response.headers.set("Access-Control-Allow-Origin", origin);
         response.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-        response.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+        response.headers.set("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS);
         response.headers.set("Access-Control-Max-Age", "86400");
         response.headers.set("Access-Control-Allow-Credentials", "true");
+        response.headers.set("Access-Control-Expose-Headers", CORS_EXPOSE_HEADERS);
 
         // Add debugging header for tracing in production (safe to expose)
         response.headers.set("X-CORS-Debug", `allowed:${new URL(origin).hostname}`);
@@ -322,7 +329,7 @@ export function addCorsHeaders(response: NextResponse, req: NextRequest, siteCon
       // In development, if no origin, be permissive
       response.headers.set("Access-Control-Allow-Origin", "*");
       response.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-      response.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      response.headers.set("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS);
       response.headers.set("Access-Control-Max-Age", "86400");
     }
 
@@ -333,8 +340,11 @@ export function addCorsHeaders(response: NextResponse, req: NextRequest, siteCon
   if (isAllowedDevOrigin(origin, referer)) {
     response.headers.set("Access-Control-Allow-Origin", origin || "*");
     response.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    response.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    response.headers.set("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS);
     response.headers.set("Access-Control-Allow-Credentials", origin ? "true" : "false");
+    if (origin) {
+      response.headers.set("Access-Control-Expose-Headers", CORS_EXPOSE_HEADERS);
+    }
     return response;
   }
 
@@ -344,8 +354,9 @@ export function addCorsHeaders(response: NextResponse, req: NextRequest, siteCon
   if (isAllowedOrigin(origin, allowedDomains)) {
     response.headers.set("Access-Control-Allow-Origin", origin);
     response.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    response.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    response.headers.set("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS);
     response.headers.set("Access-Control-Allow-Credentials", "true");
+    response.headers.set("Access-Control-Expose-Headers", CORS_EXPOSE_HEADERS);
   } else {
     // Log when origins are rejected for debugging
     console.warn(`Rejected CORS for origin: ${origin} - not in allowed list`);
@@ -387,7 +398,7 @@ export function createErrorCorsHeaders(
   const headers: Record<string, string> = {
     "content-type": "application/json",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Access-Control-Allow-Headers": CORS_ALLOW_HEADERS,
   };
 
   // Set origin and credentials based on verification
@@ -395,6 +406,7 @@ export function createErrorCorsHeaders(
     headers["Access-Control-Allow-Origin"] = origin || "*";
     if (origin) {
       headers["Access-Control-Allow-Credentials"] = "true";
+      headers["Access-Control-Expose-Headers"] = CORS_EXPOSE_HEADERS;
     }
   } else if (origin && siteConfig) {
     // In production, verify origin before setting credentials
@@ -402,6 +414,7 @@ export function createErrorCorsHeaders(
     if (isAllowedOrigin(origin, allowedDomains) || isAllowedDevOrigin(origin, null)) {
       headers["Access-Control-Allow-Origin"] = origin;
       headers["Access-Control-Allow-Credentials"] = "true";
+      headers["Access-Control-Expose-Headers"] = CORS_EXPOSE_HEADERS;
     } else {
       // Origin not verified - use base URL without credentials
       headers["Access-Control-Allow-Origin"] = process.env.NEXT_PUBLIC_BASE_URL || "";

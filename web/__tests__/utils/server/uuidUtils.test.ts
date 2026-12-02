@@ -322,6 +322,14 @@ describe("uuidUtils", () => {
       expect(mockSetCookie.mock.calls[0][0]).toBe("uuid");
       expect(mockSetCookie.mock.calls[0][1]).toMatch(/^[0-9a-f-]{36}--[0-9a-f]{64}$/i);
       expect(created).toMatch(/^[0-9a-f-]{36}$/i);
+      expect(mockSetCookie.mock.calls[0][2]).toEqual(
+        expect.objectContaining({
+          httpOnly: true,
+          sameSite: "none",
+          secure: true,
+          path: "/",
+        })
+      );
     });
 
     it("does not sign a client-supplied unsigned uuid", () => {
@@ -510,6 +518,44 @@ describe("uuidUtils", () => {
 
     it("returns null when the cookie is an empty string", () => {
       expect(getVerifiedUuidFromSignedCookie("")).toBeNull();
+    });
+  });
+
+  describe("signed visitor token header", () => {
+    const visitorUuid = "123e4567-e89b-12d3-a456-426614174000";
+
+    beforeEach(() => {
+      mockLoadSiteConfigSync.mockReturnValue({
+        requireLogin: false,
+        siteId: "[REDACTED]-public",
+      } as any);
+    });
+
+    it("accepts a signed visitor token when the cookie is missing", () => {
+      const { req } = createMocks({
+        method: "POST",
+        cookies: {},
+        headers: { "x-visitor-token": createSignedUUIDCookie(visitorUuid) },
+      });
+
+      expect(getSecureUUID(req as any)).toEqual({
+        success: true,
+        uuid: visitorUuid,
+      });
+    });
+
+    it("rejects an unsigned visitor token instead of minting a new id", () => {
+      const { req } = createMocks({
+        method: "POST",
+        cookies: {},
+        headers: { "x-visitor-token": visitorUuid },
+      });
+
+      expect(getSecureUUID(req as any)).toEqual({
+        success: false,
+        error: "Invalid visitor token",
+        statusCode: 401,
+      });
     });
   });
 });

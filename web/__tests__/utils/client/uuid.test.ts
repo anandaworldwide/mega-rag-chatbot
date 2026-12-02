@@ -3,7 +3,9 @@
  */
 
 import {
+  getChatUuid,
   getOrCreateUUID,
+  rememberSignedVisitorToken,
   resetProfileUuidCacheForTests,
   syncProfileUuid,
   syncUuidFromSignedCookie,
@@ -132,6 +134,21 @@ describe('uuid', () => {
     mockGet.mockReturnValue(`${serverSignedUuid}--deadbeef`);
 
     expect(getOrCreateUUID()).toBe('profile-uuid-from-auth');
+  });
+
+  it('does not invent a chat uuid when the uuid cookie is HttpOnly', () => {
+    mockGet.mockReturnValue(undefined);
+
+    expect(getChatUuid()).toBe('');
+    expect(uuidv4).not.toHaveBeenCalled();
+  });
+
+  it('uses a remembered signed visitor token for chat when the cookie is HttpOnly', () => {
+    mockGet.mockReturnValue(undefined);
+    rememberSignedVisitorToken(`${serverSignedUuid}--deadbeef`);
+
+    expect(getChatUuid()).toBe(serverSignedUuid);
+    expect(uuidv4).not.toHaveBeenCalled();
   });
 
   it('does not write a cookie when syncing the profile uuid', () => {
