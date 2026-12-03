@@ -38,6 +38,29 @@ class AjaxGetTokenNonceTest extends PluginTestCase {
         );
     }
 
+    public function test_safari_ajax_without_session_cookie_accepts_page_nonce() {
+        // Page load: WordPress sees a logged-in session cookie.
+        $GLOBALS['aichatbot_test_uid'] = 7;
+        $GLOBALS['aichatbot_test_session'] = 'safari-session';
+        aichatbot_enqueue_assets();
+        $this->assertNotEmpty($this->localizedScripts);
+        $page_nonce = $this->localizedScripts[0]['data']['nonce'];
+
+        // AJAX: Safari ITP omitted the login cookie.
+        $GLOBALS['aichatbot_test_uid'] = 0;
+        $GLOBALS['aichatbot_test_session'] = '';
+        $_REQUEST['nonce'] = $page_nonce;
+
+        $response = $this->captureJson('aichatbot_ajax_get_token');
+
+        $this->assertSame('success', $response->kind);
+        $this->assertSame(200, $response->status);
+        $this->assertSame(
+            'header.payload.signature',
+            is_array($response->payload) ? $response->payload['token'] : null
+        );
+    }
+
     public function test_wp_localize_script_aichatbot_data_includes_nonce() {
         $this->assertSame('aichatbot_get_token', aichatbot_chat_nonce_action());
 
