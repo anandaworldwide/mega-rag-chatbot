@@ -168,6 +168,7 @@ CI runs the same commands in the WordPress Plugin PHPUnit job of `.github/workfl
 Covered handlers:
 
 - `aichatbot_ajax_get_token` — missing/wrong nonce returns 403 and does not call `ananda_get_api_token`; a nonce from `wp_create_nonce('aichatbot_get_token')` succeeds; `wp_localize_script` `aichatbotData` includes `nonce`
+- `aichatbot_ajax_get_chat_nonce` — nopriv uncached endpoint returns a fresh logged-out nonce; calls `nocache_headers()`
 - `aichatbot_ajax_send_error_email` — missing nonce returns 403; over the per-IP transient limit returns 429; neither case calls `wp_mail`; field length caps are enforced
 
 ### IDE Configuration (VS Code with Intelephense)

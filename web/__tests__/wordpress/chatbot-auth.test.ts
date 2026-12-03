@@ -13,6 +13,7 @@ type ChatbotAuthTesting = {
   isPostRetryAllowed: (method: string | undefined, idempotencyKey: unknown) => boolean;
   retryOnNetworkError: <T>(fn: () => Promise<T>, maxRetries?: number, baseDelay?: number) => Promise<T>;
   buildChatTokenUrl: (ajaxUrl: string, nonce: string) => string;
+  buildChatNonceUrl: (ajaxUrl: string) => string;
 };
 
 type ChatbotAuthContext = {

@@ -16,7 +16,7 @@ define('AICHATBOT_DEFAULT_PRODUCTION_URL', 'https://vivek.ananda.org');
 define('AICHATBOT_DEFAULT_DEVELOPMENT_URL', 'http://localhost:3000');
 
 // Define plugin version
-define('AICHATBOT_VERSION', '1.0.49');
+define('AICHATBOT_VERSION', '1.0.50');
 
 // Function to get the API URL - prioritizing user settings
 function aichatbot_get_api_url() {
@@ -849,6 +849,19 @@ function aichatbot_ajax_get_token() {
 // Register the AJAX handler
 add_action('wp_ajax_aichatbot_get_token', 'aichatbot_ajax_get_token');         // For logged-in users
 add_action('wp_ajax_nopriv_aichatbot_get_token', 'aichatbot_ajax_get_token');  // For non-logged-in users
+
+/**
+ * Return a fresh logged-out chat nonce.
+ * Cached HTML can keep a page nonce past the WordPress nonce lifetime.
+ */
+function aichatbot_ajax_get_chat_nonce() {
+    nocache_headers();
+    wp_send_json_success(array(
+        'nonce' => aichatbot_create_chat_nonce(),
+    ));
+}
+add_action('wp_ajax_aichatbot_get_chat_nonce', 'aichatbot_ajax_get_chat_nonce');
+add_action('wp_ajax_nopriv_aichatbot_get_chat_nonce', 'aichatbot_ajax_get_chat_nonce');
 
 // Add AJAX handler for API testing
 add_action('wp_ajax_aichatbot_test_api', 'aichatbot_ajax_test_api');

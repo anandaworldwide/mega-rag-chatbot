@@ -110,6 +110,18 @@ function buildChatTokenUrl(ajaxUrl, nonce) {
   );
 }
 
+/**
+ * Build the WordPress admin-ajax URL for a fresh chat nonce.
+ * This endpoint is uncached so a stale page nonce can be replaced once.
+ *
+ * @param {string} ajaxUrl - WordPress admin-ajax.php URL
+ * @returns {string}
+ */
+function buildChatNonceUrl(ajaxUrl) {
+  const separator = ajaxUrl.includes('?') ? '&' : '?';
+  return ajaxUrl + separator + 'action=aichatbot_get_chat_nonce';
+}
+
 const INVALID_NONCE_USER_MESSAGE =
   'Invalid security token. Please reload the page to continue.';
 const TOKEN_ENDPOINT_BLOCKED_MESSAGE =
@@ -170,6 +182,58 @@ function createBlockedTokenEndpointError() {
   error.name = 'ChatbotTokenEndpointBlockedError';
   error.code = 'token_endpoint_blocked';
   return error;
+}
+
+/**
+ * Fetch a fresh logged-out chat nonce from an uncached admin-ajax endpoint.
+ * Do not log the nonce value.
+ *
+ * @param {string} ajaxUrl
+ * @returns {Promise<string|null>}
+ */
+async function fetchFreshChatNonce(ajaxUrl) {
+  try {
+    const response = await fetch(buildChatNonceUrl(ajaxUrl), {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: {
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
+      },
+    });
+    const rawText = await response.text();
+    if (!response.ok) {
+      logTokenEndpointFailure(response, rawText);
+      return null;
+    }
+    const payload = parseWordPressJson(rawText);
+    const nonce = payload && payload.success && payload.data && payload.data.nonce;
+    if (typeof nonce !== 'string' || nonce === '') {
+      return null;
+    }
+    return nonce;
+  } catch (_error) {
+    return null;
+  }
+}
+
+/**
+ * On invalid_nonce, mint one fresh nonce and retry the token call once.
+ *
+ * @param {boolean} allowNonceRefresh
+ * @returns {Promise<string>}
+ */
+async function retryTokenFetchWithFreshNonce(allowNonceRefresh) {
+  if (!allowNonceRefresh) {
+    throw createInvalidNonceError();
+  }
+  const freshNonce = await fetchFreshChatNonce(aichatbotData.ajaxUrl);
+  if (!freshNonce) {
+    throw createInvalidNonceError();
+  }
+  aichatbotData.nonce = freshNonce;
+  return fetchChatToken(freshNonce, false);
 }
 
 /**
@@ -253,8 +317,19 @@ async function fetchNewToken() {
     throw new Error('Configuration error: Missing WordPress nonce');
   }
 
-  // We'll use wp_ajax to get a token from the WordPress backend
-  const tokenUrl = buildChatTokenUrl(aichatbotData.ajaxUrl, aichatbotData.nonce);
+  return fetchChatToken(aichatbotData.nonce, true);
+}
+
+/**
+ * Fetch a backend JWT using a chat nonce.
+ * When allowNonceRefresh is true, one stale-nonce failure may mint a fresh nonce.
+ *
+ * @param {string} nonce
+ * @param {boolean} allowNonceRefresh
+ * @returns {Promise<string>}
+ */
+async function fetchChatToken(nonce, allowNonceRefresh) {
+  const tokenUrl = buildChatTokenUrl(aichatbotData.ajaxUrl, nonce);
 
   try {
     const response = await retryOnNetworkError(async () => {
@@ -272,7 +347,7 @@ async function fetchNewToken() {
       logTokenEndpointFailure(response, rawText);
       const errorPayload = parseWordPressJson(rawText);
       if (isWordPressInvalidNonce(errorPayload)) {
-        throw createInvalidNonceError();
+        return retryTokenFetchWithFreshNonce(allowNonceRefresh);
       }
       throw createBlockedTokenEndpointError();
     }
@@ -338,7 +413,7 @@ async function fetchNewToken() {
           `The WordPress chatbot plugin is missing or has invalid backend authentication configuration. WordPress response: ${errorMessage}. Details: ${errorDetails || 'No extra details provided.'}`,
         );
       } else if (errorCode === 'invalid_nonce') {
-        throw createInvalidNonceError();
+        return retryTokenFetchWithFreshNonce(allowNonceRefresh);
       } else if (errorCode === 'internal_error') {
         throw createChatbotConfigurationError(
           'wordpress_token_internal_error',
@@ -494,6 +569,7 @@ window.aichatbotAuth = {
     isPostRetryAllowed,
     retryOnNetworkError,
     buildChatTokenUrl,
+    buildChatNonceUrl,
   },
   // For testing: Force session to expire
   forceSessionExpired: function () {
