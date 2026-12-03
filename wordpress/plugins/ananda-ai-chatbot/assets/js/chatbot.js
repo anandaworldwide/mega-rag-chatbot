@@ -246,7 +246,9 @@ function initChatbot() {
   // Create controls container (to hold both buttons)
   const controlsContainer = document.createElement("div");
   controlsContainer.id = "aichatbot-controls";
-  chatWindow.appendChild(controlsContainer);
+  if (chatWindow) {
+    chatWindow.appendChild(controlsContainer);
+  }
 
   // Add full page chat button
   const fullPageButton = document.createElement("div");
@@ -589,12 +591,18 @@ function initChatbot() {
 
   // Add event listeners after all elements are created
   // Close button functionality
-  document.getElementById("aichatbot-close").addEventListener("click", () => {
-    chatWindow.style.display = "none";
-    document.body.classList.remove("aichatbot-window-open");
-    trackPopupClose("close_button");
-    saveChatState();
-  });
+  const closeButton = document.getElementById("aichatbot-close");
+  if (closeButton) {
+    closeButton.addEventListener("click", () => {
+      if (!chatWindow) {
+        return;
+      }
+      chatWindow.style.display = "none";
+      document.body.classList.remove("aichatbot-window-open");
+      trackPopupClose("close_button");
+      saveChatState();
+    });
+  }
 
   // Full page chat button functionality
   fullPageButton.addEventListener("click", () => {
@@ -607,32 +615,44 @@ function initChatbot() {
   });
 
   // Bubble click functionality
-  bubble.addEventListener("click", (e) => {
-    const wasOpen = chatWindow.style.display === "flex";
-    chatWindow.style.display = chatWindow.style.display === "none" ? "flex" : "none";
+  if (bubble) {
+    bubble.addEventListener("click", (e) => {
+      if (!chatWindow) {
+        e.stopPropagation();
+        return;
+      }
+      const wasOpen = chatWindow.style.display === "flex";
+      chatWindow.style.display = chatWindow.style.display === "none" ? "flex" : "none";
 
-    if (chatWindow.style.display === "flex") {
-      document.body.classList.add("aichatbot-window-open");
-      setTimeout(() => input.focus(), 0);
-      setTimeout(() => {
-        messages.scrollTop = messages.scrollHeight;
-      }, 0);
-      addWelcomeMessage();
-      if (chatHistory.length > 0) {
-        input.placeholder = "";
+      if (chatWindow.style.display === "flex") {
+        document.body.classList.add("aichatbot-window-open");
+        if (input) {
+          setTimeout(() => input.focus(), 0);
+        }
+        if (messages) {
+          setTimeout(() => {
+            messages.scrollTop = messages.scrollHeight;
+          }, 0);
+        }
+        addWelcomeMessage();
+        if (input) {
+          if (chatHistory.length > 0) {
+            input.placeholder = "";
+          } else {
+            input.placeholder = getRandomPlaceholder();
+          }
+        }
+        if (!wasOpen) {
+          trackPopupOpen();
+        }
       } else {
-        input.placeholder = getRandomPlaceholder();
+        document.body.classList.remove("aichatbot-window-open");
+        trackPopupClose("bubble_click");
       }
-      if (!wasOpen) {
-        trackPopupOpen();
-      }
-    } else {
-      document.body.classList.remove("aichatbot-window-open");
-      trackPopupClose("bubble_click");
-    }
-    saveChatState();
-    e.stopPropagation();
-  });
+      saveChatState();
+      e.stopPropagation();
+    });
+  }
 
   // Send button functionality
   sendButton.addEventListener("click", sendMessage);
