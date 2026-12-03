@@ -110,6 +110,68 @@ function buildChatTokenUrl(ajaxUrl, nonce) {
   );
 }
 
+const INVALID_NONCE_USER_MESSAGE =
+  'Invalid security token. Please reload the page to continue.';
+const TOKEN_ENDPOINT_BLOCKED_MESSAGE =
+  'The chatbot could not reach WordPress. Please try again later.';
+
+function getResponseContentType(response) {
+  if (!response || !response.headers || typeof response.headers.get !== 'function') {
+    return '';
+  }
+  return String(response.headers.get('content-type') || '');
+}
+
+function previewResponseBody(rawText) {
+  if (typeof rawText !== 'string') {
+    return '';
+  }
+  return rawText.slice(0, 200);
+}
+
+function parseWordPressJson(rawText) {
+  try {
+    return JSON.parse(rawText);
+  } catch (_error) {
+    return null;
+  }
+}
+
+function isWordPressInvalidNonce(payload) {
+  return Boolean(
+    payload &&
+      payload.success === false &&
+      payload.data &&
+      payload.data.code === 'invalid_nonce'
+  );
+}
+
+/**
+ * Log token-endpoint failures without nonce or JWT values.
+ * Include status, content type, and the first 200 characters of the body.
+ */
+function logTokenEndpointFailure(response, rawText) {
+  console.error('WordPress token request failed.', {
+    status: response ? response.status : undefined,
+    contentType: getResponseContentType(response),
+    bodyPreview: previewResponseBody(rawText),
+  });
+}
+
+function createInvalidNonceError() {
+  const error = new Error(INVALID_NONCE_USER_MESSAGE);
+  error.name = 'ChatbotNonceError';
+  error.code = 'invalid_nonce';
+  return error;
+}
+
+function createBlockedTokenEndpointError() {
+  const error = new Error(TOKEN_ENDPOINT_BLOCKED_MESSAGE);
+  error.name = 'ChatbotTokenEndpointBlockedError';
+  error.code = 'token_endpoint_blocked';
+  return error;
+}
+
 /**
  * Retry a function with exponential backoff for network errors
  * @param {Function} fn - Async function to retry
@@ -207,22 +269,12 @@ async function fetchNewToken() {
     const rawText = await response.text();
 
     if (!response.ok) {
-      let errorPayload = null;
-      try {
-        errorPayload = JSON.parse(rawText);
-      } catch (parseError) {
-        errorPayload = null;
+      logTokenEndpointFailure(response, rawText);
+      const errorPayload = parseWordPressJson(rawText);
+      if (isWordPressInvalidNonce(errorPayload)) {
+        throw createInvalidNonceError();
       }
-      const errorCode = errorPayload && errorPayload.data && errorPayload.data.code;
-      if (response.status === 403 || errorCode === 'invalid_nonce') {
-        const refreshError = new Error(
-          'Invalid security token. Please reload the page to continue.',
-        );
-        refreshError.name = 'ChatbotNonceError';
-        refreshError.code = 'invalid_nonce';
-        throw refreshError;
-      }
-      throw new Error(`Failed to fetch token: HTTP ${response.status}`);
+      throw createBlockedTokenEndpointError();
     }
 
     // Get the raw text first to check for issues
@@ -286,9 +338,7 @@ async function fetchNewToken() {
           `The WordPress chatbot plugin is missing or has invalid backend authentication configuration. WordPress response: ${errorMessage}. Details: ${errorDetails || 'No extra details provided.'}`,
         );
       } else if (errorCode === 'invalid_nonce') {
-        throw new Error(
-          'Invalid security token. Please reload the page to continue.',
-        );
+        throw createInvalidNonceError();
       } else if (errorCode === 'internal_error') {
         throw createChatbotConfigurationError(
           'wordpress_token_internal_error',
@@ -341,14 +391,10 @@ async function fetchNewToken() {
     // Provide user-friendly error messages based on common error patterns
     let userFriendlyError = error;
 
-    if (error.name === 'ChatbotNonceError' || error.message.includes('reload the page')) {
-      userFriendlyError = new Error(
-        'Invalid security token. Please reload the page to continue.',
-      );
-    } else if (error.message.includes('HTTP 403')) {
-      userFriendlyError = new Error(
-        'Invalid security token. Please reload the page to continue.',
-      );
+    if (error.name === 'ChatbotNonceError') {
+      userFriendlyError = createInvalidNonceError();
+    } else if (error.name === 'ChatbotTokenEndpointBlockedError') {
+      throw error;
     } else if (error.message.includes('Failed to fetch')) {
       userFriendlyError = createChatbotConfigurationError(
         'wordpress_token_endpoint_unreachable',
