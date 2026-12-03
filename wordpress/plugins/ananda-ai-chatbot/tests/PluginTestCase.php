@@ -20,6 +20,9 @@ abstract class PluginTestCase extends TestCase {
     /** @var int */
     protected $wpMailCalls = 0;
 
+    /** @var int */
+    protected $nocacheHeadersCalls = 0;
+
     protected function setUp(): void {
         parent::setUp();
         Monkey\setUp();
@@ -27,6 +30,7 @@ abstract class PluginTestCase extends TestCase {
         $this->localizedScripts = array();
         $this->transients = array();
         $this->wpMailCalls = 0;
+        $this->nocacheHeadersCalls = 0;
         $GLOBALS['ananda_get_api_token_calls'] = 0;
         $GLOBALS['ananda_get_api_token_result'] = 'header.payload.signature';
         $GLOBALS['aichatbot_test_uid'] = 0;
@@ -142,6 +146,9 @@ abstract class PluginTestCase extends TestCase {
         Functions\when('wp_mail')->alias(static function () use ($case) {
             $case->wpMailCalls++;
             return true;
+        });
+        Functions\when('nocache_headers')->alias(static function () use ($case) {
+            $case->nocacheHeadersCalls++;
         });
     }
 

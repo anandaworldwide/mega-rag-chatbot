@@ -36,6 +36,9 @@ describe("security fix regression list", () => {
       expect(php).toContain("invalid_nonce");
       expect(js).toContain("buildChatTokenUrl");
       expect(js).toContain("encodeURIComponent(nonce)");
+      expect(php).toContain("function aichatbot_ajax_get_chat_nonce()");
+      expect(php).toContain("nocache_headers()");
+      expect(js).toContain("aichatbot_get_chat_nonce");
     });
   });
 

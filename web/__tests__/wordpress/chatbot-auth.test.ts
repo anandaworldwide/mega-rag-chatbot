@@ -112,6 +112,27 @@ function mockValidTokenFetch(fetch: jest.Mock) {
   });
 }
 
+function invalidNonceBody(): string {
+  return JSON.stringify({
+    success: false,
+    data: {
+      code: "invalid_nonce",
+      message: "Invalid security token. Please reload the page.",
+    },
+  });
+}
+
+function mockFreshNonceFetch(fetch: jest.Mock, nonce = "fresh-nonce-xyz") {
+  fetch.mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) => (name.toLowerCase() === "content-type" ? "application/json" : null),
+    },
+    text: async () => JSON.stringify({ success: true, data: { nonce } }),
+  });
+}
+
 describe("chatbot-auth.js", () => {
   beforeEach(() => {
     jest.useFakeTimers();
@@ -229,22 +250,11 @@ describe("chatbot-auth.js", () => {
     expect(context.fetch).not.toHaveBeenCalled();
   });
 
-  it("sends aichatbotData.nonce and surfaces a refresh-page error on 403 without retrying", async () => {
+  it("sends aichatbotData.nonce on the first token request", async () => {
     const context = loadChatbotAuth();
-    context.fetch.mockResolvedValueOnce({
-      ok: false,
-      status: 403,
-      text: async () =>
-        JSON.stringify({
-          success: false,
-          data: {
-            code: "invalid_nonce",
-            message: "Invalid security token. Please reload the page.",
-          },
-        }),
-    });
+    mockValidTokenFetch(context.fetch);
 
-    await expect(context.window.aichatbotAuth.getToken()).rejects.toThrow(/reload the page|refresh/i);
+    await context.window.aichatbotAuth.getToken();
 
     expect(context.fetch).toHaveBeenCalledTimes(1);
     const tokenRequest = context.fetch.mock.calls[0];
@@ -252,18 +262,66 @@ describe("chatbot-auth.js", () => {
     expect(tokenRequest[1]).toEqual(expect.objectContaining({ credentials: "same-origin" }));
   });
 
+  it("refreshes a stale page nonce once and retries the token call", async () => {
+    const context = loadChatbotAuth();
+    const staleBody = invalidNonceBody();
+    mockTokenFailure(context.fetch, {
+      contentType: "application/json; charset=UTF-8",
+      body: staleBody,
+    });
+    mockFreshNonceFetch(context.fetch, "fresh-nonce-xyz");
+    mockValidTokenFetch(context.fetch);
+
+    const token = await context.window.aichatbotAuth.getToken();
+
+    expect(token.split(".").length).toBe(3);
+    expect(context.fetch).toHaveBeenCalledTimes(3);
+    expect(String(context.fetch.mock.calls[0][0])).toContain("action=aichatbot_get_token");
+    expect(String(context.fetch.mock.calls[0][0])).toContain("nonce=test-nonce-abc");
+    expect(String(context.fetch.mock.calls[1][0])).toContain("action=aichatbot_get_chat_nonce");
+    expect(String(context.fetch.mock.calls[1][0])).not.toContain("nonce=");
+    expect(context.fetch.mock.calls[1][1]).toEqual(
+      expect.objectContaining({
+        cache: "no-store",
+        credentials: "same-origin",
+      })
+    );
+    expect(String(context.fetch.mock.calls[2][0])).toContain("nonce=fresh-nonce-xyz");
+    expect(context.aichatbotData.nonce).toBe("fresh-nonce-xyz");
+  });
+
+  it("does not loop when the fresh nonce is also invalid", async () => {
+    const context = loadChatbotAuth();
+    mockTokenFailure(context.fetch, {
+      contentType: "application/json; charset=UTF-8",
+      body: invalidNonceBody(),
+    });
+    mockFreshNonceFetch(context.fetch, "fresh-nonce-xyz");
+    mockTokenFailure(context.fetch, {
+      contentType: "application/json; charset=UTF-8",
+      body: invalidNonceBody(),
+    });
+
+    await expect(context.window.aichatbotAuth.getToken()).rejects.toThrow(
+      "Invalid security token. Please reload the page to continue."
+    );
+
+    expect(context.fetch).toHaveBeenCalledTimes(3);
+    expect(
+      context.fetch.mock.calls.filter((call) => String(call[0]).includes("aichatbot_get_chat_nonce"))
+    ).toHaveLength(1);
+  });
+
   it("shows Invalid security token for WordPress JSON invalid_nonce and logs the body start", async () => {
     const context = loadChatbotAuth();
-    const body = JSON.stringify({
-      success: false,
-      data: {
-        code: "invalid_nonce",
-        message: "Invalid security token. Please reload the page.",
-      },
-    });
+    const body = invalidNonceBody();
     mockTokenFailure(context.fetch, {
       contentType: "application/json; charset=UTF-8",
       body,
+    });
+    mockTokenFailure(context.fetch, {
+      contentType: "application/json; charset=UTF-8",
+      body: JSON.stringify({ success: false, data: { code: "missing" } }),
     });
 
     await expect(context.window.aichatbotAuth.getToken()).rejects.toThrow(
@@ -280,7 +338,8 @@ describe("chatbot-auth.js", () => {
       })
     );
     expect(JSON.stringify(log)).not.toContain("test-nonce-abc");
-    expect(context.fetch).toHaveBeenCalledTimes(1);
+    expect(context.fetch).toHaveBeenCalledTimes(2);
+    expect(String(context.fetch.mock.calls[1][0])).toContain("action=aichatbot_get_chat_nonce");
   });
 
   it("does not show security token for an HTML 403 and logs status and content type", async () => {

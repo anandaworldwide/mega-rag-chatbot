@@ -61,6 +61,21 @@ class AjaxGetTokenNonceTest extends PluginTestCase {
         );
     }
 
+    public function test_get_chat_nonce_returns_logged_out_nonce_without_request_nonce() {
+        unset($_REQUEST['nonce'], $_POST['nonce'], $_GET['nonce']);
+
+        $response = $this->captureJson('aichatbot_ajax_get_chat_nonce');
+
+        $this->assertSame('success', $response->kind);
+        $this->assertSame(200, $response->status);
+        $this->assertSame(1, $this->nocacheHeadersCalls);
+        $this->assertSame(
+            aichatbot_create_chat_nonce(),
+            is_array($response->payload) ? $response->payload['nonce'] : null
+        );
+        $this->assertSame(0, $GLOBALS['ananda_get_api_token_calls']);
+    }
+
     public function test_wp_localize_script_aichatbot_data_includes_nonce() {
         $this->assertSame('aichatbot_get_token', aichatbot_chat_nonce_action());
 

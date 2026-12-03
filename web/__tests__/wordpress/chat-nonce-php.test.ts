@@ -32,4 +32,11 @@ describe("WordPress chatbot nonce (PHP)", () => {
   it("does not leave the old nonce TODO comment on the chat request path", () => {
     expect(source).not.toContain("Security check with nonce would typically go here");
   });
+
+  it("exposes an uncached nopriv endpoint that mints a fresh chat nonce", () => {
+    expect(source).toContain("function aichatbot_ajax_get_chat_nonce()");
+    expect(source).toContain("nocache_headers()");
+    expect(source).toContain("wp_ajax_nopriv_aichatbot_get_chat_nonce");
+    expect(source).toContain("wp_ajax_aichatbot_get_chat_nonce");
+  });
 });
