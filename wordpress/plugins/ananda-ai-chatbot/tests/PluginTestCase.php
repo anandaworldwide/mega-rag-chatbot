@@ -74,6 +74,10 @@ abstract class PluginTestCase extends TestCase {
             return is_object($value) && method_exists($value, 'get_error_message');
         });
 
+        Functions\when('wp_nonce_tick')->justReturn(1);
+        Functions\when('wp_hash')->alias(static function ($data, $scheme = 'auth') {
+            return hash_hmac('md5', (string) $data, 'test-salt-' . $scheme);
+        });
         Functions\when('wp_create_nonce')->alias(static function ($action) {
             $uid = isset($GLOBALS['aichatbot_test_uid']) ? (int) $GLOBALS['aichatbot_test_uid'] : 0;
             $session = isset($GLOBALS['aichatbot_test_session']) ? (string) $GLOBALS['aichatbot_test_session'] : '';

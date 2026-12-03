@@ -97,7 +97,7 @@ function isPostRetryAllowed(method, idempotencyKey) {
  * The nonce is required so WordPress can reject cross-site token fetches.
  *
  * @param {string} ajaxUrl - WordPress admin-ajax.php URL
- * @param {string} nonce - WordPress nonce from wp_create_nonce
+ * @param {string} nonce - WordPress nonce from aichatbot_create_chat_nonce
  * @returns {string}
  */
 function buildChatTokenUrl(ajaxUrl, nonce) {
@@ -198,7 +198,9 @@ async function fetchNewToken() {
     const response = await retryOnNetworkError(async () => {
       return fetch(tokenUrl, {
         method: 'GET',
-        credentials: 'same-origin', // Include cookies for WordPress nonce validation
+        // Send first-party WordPress cookies.
+        // Chat nonce verify does not need them.
+        credentials: 'same-origin',
       });
     });
 

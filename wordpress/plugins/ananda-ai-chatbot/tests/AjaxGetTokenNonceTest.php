@@ -25,7 +25,7 @@ class AjaxGetTokenNonceTest extends PluginTestCase {
     }
 
     public function test_valid_nonce_from_wp_create_nonce_succeeds() {
-        $_REQUEST['nonce'] = wp_create_nonce('aichatbot_get_token');
+        $_REQUEST['nonce'] = aichatbot_create_chat_nonce();
 
         $response = $this->captureJson('aichatbot_ajax_get_token');
 
@@ -77,7 +77,7 @@ class AjaxGetTokenNonceTest extends PluginTestCase {
             $this->assertSame('aichatbotData', $localized['object_name']);
             $this->assertArrayHasKey('nonce', $localized['data']);
             $this->assertSame(
-                wp_create_nonce('aichatbot_get_token'),
+                aichatbot_create_chat_nonce(),
                 $localized['data']['nonce']
             );
             $found = true;
