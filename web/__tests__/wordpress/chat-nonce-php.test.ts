@@ -10,8 +10,10 @@ describe("WordPress chatbot nonce (PHP)", () => {
   it("creates and verifies the same nonce action on the chat token path", () => {
     expect(source).toContain("function aichatbot_chat_nonce_action()");
     expect(source).toContain("return 'aichatbot_get_token'");
-    expect(source).toMatch(/wp_create_nonce\s*\(\s*aichatbot_chat_nonce_action\s*\(\s*\)\s*\)/);
-    expect(source).toMatch(/wp_verify_nonce\s*\(\s*\$value\s*,\s*aichatbot_chat_nonce_action\s*\(\s*\)\s*\)/);
+    expect(source).toContain("function aichatbot_create_chat_nonce()");
+    expect(source).toContain("aichatbot_logged_out_chat_nonce");
+    expect(source).toMatch(/\$tick\s*\.\s*'\|'\s*\.\s*\$action\s*\.\s*'\|0\|'/);
+    expect(source).toContain("hash_equals(aichatbot_logged_out_chat_nonce(0)");
   });
 
   it("rejects the token handler when the nonce is missing or invalid", () => {

@@ -30,7 +30,8 @@ describe("security fix regression list", () => {
     it("creates, sends, and verifies the same nonce on the token path", () => {
       const php = fs.readFileSync(PLUGIN_PHP, "utf8");
       const js = fs.readFileSync(CHATBOT_AUTH_JS, "utf8");
-      expect(php).toMatch(/wp_create_nonce\s*\(\s*aichatbot_chat_nonce_action\s*\(\s*\)\s*\)/);
+      expect(php).toContain("aichatbot_create_chat_nonce()");
+      expect(php).toContain("aichatbot_logged_out_chat_nonce");
       expect(php).toContain("aichatbot_verify_chat_request_nonce");
       expect(php).toContain("invalid_nonce");
       expect(js).toContain("buildChatTokenUrl");
@@ -96,7 +97,9 @@ describe("security fix regression list", () => {
         php.indexOf("function aichatbot_ajax_send_error_email()"),
         php.indexOf("wp_mail(", php.indexOf("function aichatbot_ajax_send_error_email()"))
       );
-      expect(handler).toMatch(/check_ajax_referer\s*\(\s*aichatbot_chat_nonce_action\s*\(\s*\)\s*,\s*'nonce'\s*\)/);
+      expect(handler).toContain("aichatbot_verify_chat_request_nonce");
+      expect(handler).toContain("invalid_nonce");
+      expect(handler).toContain("403");
       expect(handler).toContain("aichatbot_allow_error_email_send");
       expect(handler).toContain("aichatbot_sanitize_error_email_fields");
       expect(js).toContain("nonce: aichatbotData.nonce");
