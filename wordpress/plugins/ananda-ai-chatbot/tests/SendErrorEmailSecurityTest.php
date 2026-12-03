@@ -16,7 +16,7 @@ class SendErrorEmailSecurityTest extends PluginTestCase {
     }
 
     public function test_over_rate_limit_returns_429_and_does_not_send_mail() {
-        $nonce = wp_create_nonce('aichatbot_get_token');
+        $nonce = aichatbot_create_chat_nonce();
         $_REQUEST['nonce'] = $nonce;
         $_POST['nonce'] = $nonce;
         $_POST['error_type'] = 'API Error';
@@ -140,7 +140,7 @@ class SendErrorEmailSecurityTest extends PluginTestCase {
 
         $this->transients[aichatbot_error_email_rate_limit_key($real)] = aichatbot_error_email_rate_limit_max();
 
-        $nonce = wp_create_nonce('aichatbot_get_token');
+        $nonce = aichatbot_create_chat_nonce();
         $_REQUEST['nonce'] = $nonce;
         $_POST['nonce'] = $nonce;
         $_POST['error_type'] = 'API Error';

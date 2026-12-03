@@ -33,14 +33,16 @@ describe("WordPress error-email flood controls", () => {
   const php = fs.readFileSync(PLUGIN_PHP, "utf8");
   const js = fs.readFileSync(CHATBOT_JS, "utf8");
 
-  it("verifies the AJAX nonce with check_ajax_referer before mail", () => {
+  it("verifies the AJAX nonce before mail", () => {
     const handlerIndex = php.indexOf("function aichatbot_ajax_send_error_email()");
     const mailIndex = php.indexOf("wp_mail(", handlerIndex);
     const prefix = php.slice(handlerIndex, mailIndex);
 
     expect(handlerIndex).toBeGreaterThan(-1);
     expect(mailIndex).toBeGreaterThan(handlerIndex);
-    expect(prefix).toMatch(/check_ajax_referer\s*\(\s*aichatbot_chat_nonce_action\s*\(\s*\)\s*,\s*'nonce'\s*\)/);
+    expect(prefix).toContain("aichatbot_verify_chat_request_nonce");
+    expect(prefix).toContain("invalid_nonce");
+    expect(prefix).toContain("403");
   });
 
   it("rate-limits error emails with a per-IP transient", () => {

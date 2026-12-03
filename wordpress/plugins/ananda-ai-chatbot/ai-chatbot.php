@@ -16,7 +16,7 @@ define('AICHATBOT_DEFAULT_PRODUCTION_URL', 'https://vivek.ananda.org');
 define('AICHATBOT_DEFAULT_DEVELOPMENT_URL', 'http://localhost:3000');
 
 // Define plugin version
-define('AICHATBOT_VERSION', '1.0.48');
+define('AICHATBOT_VERSION', '1.0.50');
 
 // Function to get the API URL - prioritizing user settings
 function aichatbot_get_api_url() {
@@ -510,7 +510,7 @@ function aichatbot_frontend_script_data($vercel_url, $font_size, $window_width, 
         'enableIntercom' => $enable_intercom ? '1' : '0',
         'googleAnalyticsId' => $google_analytics_id,
         'ajaxUrl' => admin_url('admin-ajax.php'),
-        'nonce' => wp_create_nonce(aichatbot_chat_nonce_action()),
+        'nonce' => aichatbot_create_chat_nonce(),
         'isSearchPage' => aichatbot_is_search_page() ? '1' : '0',
         'version' => AICHATBOT_VERSION
     );
@@ -649,6 +649,30 @@ function aichatbot_chat_nonce_action() {
 }
 
 /**
+ * Build a chat nonce for logged-out visitors.
+ * Do not bind this nonce to a WordPress login session.
+ * Safari may omit login cookies on the AJAX request.
+ *
+ * @return string
+ */
+function aichatbot_create_chat_nonce() {
+    return aichatbot_logged_out_chat_nonce(0);
+}
+
+/**
+ * Hash a logged-out chat nonce for one nonce tick.
+ *
+ * @param int $tick_offset 0 for current tick, 1 for previous tick.
+ * @return string
+ */
+function aichatbot_logged_out_chat_nonce($tick_offset = 0) {
+    $action = aichatbot_chat_nonce_action();
+    $tick = (int) wp_nonce_tick() - (int) $tick_offset;
+    $data = $tick . '|' . $action . '|0|';
+    return substr(wp_hash($data, 'nonce'), -12, 10);
+}
+
+/**
  * Read the chatbot AJAX nonce from the request.
  */
 function aichatbot_request_nonce_value() {
@@ -659,7 +683,8 @@ function aichatbot_request_nonce_value() {
 }
 
 /**
- * Verify the chatbot chat-request nonce.
+ * Verify the chat nonce as a logged-out visitor.
+ * Ignore WordPress login cookies on the request.
  *
  * @param string|null $nonce Nonce to verify. Null reads from the request.
  * @return bool True when the nonce is valid.
@@ -669,7 +694,10 @@ function aichatbot_verify_chat_request_nonce($nonce = null) {
     if (!is_string($value) || $value === '') {
         return false;
     }
-    return wp_verify_nonce($value, aichatbot_chat_nonce_action()) !== false;
+    if (hash_equals(aichatbot_logged_out_chat_nonce(0), $value)) {
+        return true;
+    }
+    return hash_equals(aichatbot_logged_out_chat_nonce(1), $value);
 }
 
 /**
@@ -822,6 +850,19 @@ function aichatbot_ajax_get_token() {
 add_action('wp_ajax_aichatbot_get_token', 'aichatbot_ajax_get_token');         // For logged-in users
 add_action('wp_ajax_nopriv_aichatbot_get_token', 'aichatbot_ajax_get_token');  // For non-logged-in users
 
+/**
+ * Return a fresh logged-out chat nonce.
+ * Cached HTML can keep a page nonce past the WordPress nonce lifetime.
+ */
+function aichatbot_ajax_get_chat_nonce() {
+    nocache_headers();
+    wp_send_json_success(array(
+        'nonce' => aichatbot_create_chat_nonce(),
+    ));
+}
+add_action('wp_ajax_aichatbot_get_chat_nonce', 'aichatbot_ajax_get_chat_nonce');
+add_action('wp_ajax_nopriv_aichatbot_get_chat_nonce', 'aichatbot_ajax_get_chat_nonce');
+
 // Add AJAX handler for API testing
 add_action('wp_ajax_aichatbot_test_api', 'aichatbot_ajax_test_api');
 
@@ -894,7 +935,13 @@ add_action('wp_ajax_nopriv_aichatbot_send_error_email', 'aichatbot_ajax_send_err
  * AJAX handler for sending error emails to administrators
  */
 function aichatbot_ajax_send_error_email() {
-    check_ajax_referer(aichatbot_chat_nonce_action(), 'nonce');
+    if (!aichatbot_verify_chat_request_nonce()) {
+        wp_send_json_error(array(
+            'message' => 'Invalid security token. Please reload the page.',
+            'code' => 'invalid_nonce'
+        ), 403);
+        return;
+    }
 
     if (!aichatbot_allow_error_email_send()) {
         wp_send_json_error(array(

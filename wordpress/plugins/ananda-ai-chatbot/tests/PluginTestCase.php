@@ -20,6 +20,9 @@ abstract class PluginTestCase extends TestCase {
     /** @var int */
     protected $wpMailCalls = 0;
 
+    /** @var int */
+    protected $nocacheHeadersCalls = 0;
+
     protected function setUp(): void {
         parent::setUp();
         Monkey\setUp();
@@ -27,8 +30,11 @@ abstract class PluginTestCase extends TestCase {
         $this->localizedScripts = array();
         $this->transients = array();
         $this->wpMailCalls = 0;
+        $this->nocacheHeadersCalls = 0;
         $GLOBALS['ananda_get_api_token_calls'] = 0;
         $GLOBALS['ananda_get_api_token_result'] = 'header.payload.signature';
+        $GLOBALS['aichatbot_test_uid'] = 0;
+        $GLOBALS['aichatbot_test_session'] = '';
         $_REQUEST = array();
         $_POST = array();
         $_GET = array();
@@ -72,14 +78,23 @@ abstract class PluginTestCase extends TestCase {
             return is_object($value) && method_exists($value, 'get_error_message');
         });
 
+        Functions\when('wp_nonce_tick')->justReturn(1);
+        Functions\when('wp_hash')->alias(static function ($data, $scheme = 'auth') {
+            return hash_hmac('md5', (string) $data, 'test-salt-' . $scheme);
+        });
         Functions\when('wp_create_nonce')->alias(static function ($action) {
-            return 'nonce-for-' . $action;
+            $uid = isset($GLOBALS['aichatbot_test_uid']) ? (int) $GLOBALS['aichatbot_test_uid'] : 0;
+            $session = isset($GLOBALS['aichatbot_test_session']) ? (string) $GLOBALS['aichatbot_test_session'] : '';
+            return 'nonce-for-' . $action . '-u' . $uid . '-s' . $session;
         });
         Functions\when('wp_verify_nonce')->alias(static function ($nonce, $action) {
             if (!is_string($nonce) || $nonce === '') {
                 return false;
             }
-            return $nonce === 'nonce-for-' . $action ? 1 : false;
+            $uid = isset($GLOBALS['aichatbot_test_uid']) ? (int) $GLOBALS['aichatbot_test_uid'] : 0;
+            $session = isset($GLOBALS['aichatbot_test_session']) ? (string) $GLOBALS['aichatbot_test_session'] : '';
+            $expected = 'nonce-for-' . $action . '-u' . $uid . '-s' . $session;
+            return $nonce === $expected ? 1 : false;
         });
 
         Functions\when('check_ajax_referer')->alias(static function ($action, $query_arg = false, $die = true) {
@@ -131,6 +146,9 @@ abstract class PluginTestCase extends TestCase {
         Functions\when('wp_mail')->alias(static function () use ($case) {
             $case->wpMailCalls++;
             return true;
+        });
+        Functions\when('nocache_headers')->alias(static function () use ($case) {
+            $case->nocacheHeadersCalls++;
         });
     }
 

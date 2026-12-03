@@ -97,7 +97,7 @@ function isPostRetryAllowed(method, idempotencyKey) {
  * The nonce is required so WordPress can reject cross-site token fetches.
  *
  * @param {string} ajaxUrl - WordPress admin-ajax.php URL
- * @param {string} nonce - WordPress nonce from wp_create_nonce
+ * @param {string} nonce - WordPress nonce from aichatbot_create_chat_nonce
  * @returns {string}
  */
 function buildChatTokenUrl(ajaxUrl, nonce) {
@@ -108,6 +108,132 @@ function buildChatTokenUrl(ajaxUrl, nonce) {
     'action=aichatbot_get_token&nonce=' +
     encodeURIComponent(nonce)
   );
+}
+
+/**
+ * Build the WordPress admin-ajax URL for a fresh chat nonce.
+ * This endpoint is uncached so a stale page nonce can be replaced once.
+ *
+ * @param {string} ajaxUrl - WordPress admin-ajax.php URL
+ * @returns {string}
+ */
+function buildChatNonceUrl(ajaxUrl) {
+  const separator = ajaxUrl.includes('?') ? '&' : '?';
+  return ajaxUrl + separator + 'action=aichatbot_get_chat_nonce';
+}
+
+const INVALID_NONCE_USER_MESSAGE =
+  'Invalid security token. Please reload the page to continue.';
+const TOKEN_ENDPOINT_BLOCKED_MESSAGE =
+  'The chatbot could not reach WordPress. Please try again later.';
+
+function getResponseContentType(response) {
+  if (!response || !response.headers || typeof response.headers.get !== 'function') {
+    return '';
+  }
+  return String(response.headers.get('content-type') || '');
+}
+
+function previewResponseBody(rawText) {
+  if (typeof rawText !== 'string') {
+    return '';
+  }
+  return rawText.slice(0, 200);
+}
+
+function parseWordPressJson(rawText) {
+  try {
+    return JSON.parse(rawText);
+  } catch (_error) {
+    return null;
+  }
+}
+
+function isWordPressInvalidNonce(payload) {
+  return Boolean(
+    payload &&
+      payload.success === false &&
+      payload.data &&
+      payload.data.code === 'invalid_nonce'
+  );
+}
+
+/**
+ * Log token-endpoint failures without nonce or JWT values.
+ * Include status, content type, and the first 200 characters of the body.
+ */
+function logTokenEndpointFailure(response, rawText) {
+  console.error('WordPress token request failed.', {
+    status: response ? response.status : undefined,
+    contentType: getResponseContentType(response),
+    bodyPreview: previewResponseBody(rawText),
+  });
+}
+
+function createInvalidNonceError() {
+  const error = new Error(INVALID_NONCE_USER_MESSAGE);
+  error.name = 'ChatbotNonceError';
+  error.code = 'invalid_nonce';
+  return error;
+}
+
+function createBlockedTokenEndpointError() {
+  const error = new Error(TOKEN_ENDPOINT_BLOCKED_MESSAGE);
+  error.name = 'ChatbotTokenEndpointBlockedError';
+  error.code = 'token_endpoint_blocked';
+  return error;
+}
+
+/**
+ * Fetch a fresh logged-out chat nonce from an uncached admin-ajax endpoint.
+ * Do not log the nonce value.
+ *
+ * @param {string} ajaxUrl
+ * @returns {Promise<string|null>}
+ */
+async function fetchFreshChatNonce(ajaxUrl) {
+  try {
+    const response = await fetch(buildChatNonceUrl(ajaxUrl), {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: {
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
+      },
+    });
+    const rawText = await response.text();
+    if (!response.ok) {
+      logTokenEndpointFailure(response, rawText);
+      return null;
+    }
+    const payload = parseWordPressJson(rawText);
+    const nonce = payload && payload.success && payload.data && payload.data.nonce;
+    if (typeof nonce !== 'string' || nonce === '') {
+      return null;
+    }
+    return nonce;
+  } catch (_error) {
+    return null;
+  }
+}
+
+/**
+ * On invalid_nonce, mint one fresh nonce and retry the token call once.
+ *
+ * @param {boolean} allowNonceRefresh
+ * @returns {Promise<string>}
+ */
+async function retryTokenFetchWithFreshNonce(allowNonceRefresh) {
+  if (!allowNonceRefresh) {
+    throw createInvalidNonceError();
+  }
+  const freshNonce = await fetchFreshChatNonce(aichatbotData.ajaxUrl);
+  if (!freshNonce) {
+    throw createInvalidNonceError();
+  }
+  aichatbotData.nonce = freshNonce;
+  return fetchChatToken(freshNonce, false);
 }
 
 /**
@@ -191,36 +317,39 @@ async function fetchNewToken() {
     throw new Error('Configuration error: Missing WordPress nonce');
   }
 
-  // We'll use wp_ajax to get a token from the WordPress backend
-  const tokenUrl = buildChatTokenUrl(aichatbotData.ajaxUrl, aichatbotData.nonce);
+  return fetchChatToken(aichatbotData.nonce, true);
+}
+
+/**
+ * Fetch a backend JWT using a chat nonce.
+ * When allowNonceRefresh is true, one stale-nonce failure may mint a fresh nonce.
+ *
+ * @param {string} nonce
+ * @param {boolean} allowNonceRefresh
+ * @returns {Promise<string>}
+ */
+async function fetchChatToken(nonce, allowNonceRefresh) {
+  const tokenUrl = buildChatTokenUrl(aichatbotData.ajaxUrl, nonce);
 
   try {
     const response = await retryOnNetworkError(async () => {
       return fetch(tokenUrl, {
         method: 'GET',
-        credentials: 'same-origin', // Include cookies for WordPress nonce validation
+        // Send first-party WordPress cookies.
+        // Chat nonce verify does not need them.
+        credentials: 'same-origin',
       });
     });
 
     const rawText = await response.text();
 
     if (!response.ok) {
-      let errorPayload = null;
-      try {
-        errorPayload = JSON.parse(rawText);
-      } catch (parseError) {
-        errorPayload = null;
+      logTokenEndpointFailure(response, rawText);
+      const errorPayload = parseWordPressJson(rawText);
+      if (isWordPressInvalidNonce(errorPayload)) {
+        return retryTokenFetchWithFreshNonce(allowNonceRefresh);
       }
-      const errorCode = errorPayload && errorPayload.data && errorPayload.data.code;
-      if (response.status === 403 || errorCode === 'invalid_nonce') {
-        const refreshError = new Error(
-          'Invalid security token. Please reload the page to continue.',
-        );
-        refreshError.name = 'ChatbotNonceError';
-        refreshError.code = 'invalid_nonce';
-        throw refreshError;
-      }
-      throw new Error(`Failed to fetch token: HTTP ${response.status}`);
+      throw createBlockedTokenEndpointError();
     }
 
     // Get the raw text first to check for issues
@@ -284,9 +413,7 @@ async function fetchNewToken() {
           `The WordPress chatbot plugin is missing or has invalid backend authentication configuration. WordPress response: ${errorMessage}. Details: ${errorDetails || 'No extra details provided.'}`,
         );
       } else if (errorCode === 'invalid_nonce') {
-        throw new Error(
-          'Invalid security token. Please reload the page to continue.',
-        );
+        return retryTokenFetchWithFreshNonce(allowNonceRefresh);
       } else if (errorCode === 'internal_error') {
         throw createChatbotConfigurationError(
           'wordpress_token_internal_error',
@@ -339,14 +466,10 @@ async function fetchNewToken() {
     // Provide user-friendly error messages based on common error patterns
     let userFriendlyError = error;
 
-    if (error.name === 'ChatbotNonceError' || error.message.includes('reload the page')) {
-      userFriendlyError = new Error(
-        'Invalid security token. Please reload the page to continue.',
-      );
-    } else if (error.message.includes('HTTP 403')) {
-      userFriendlyError = new Error(
-        'Invalid security token. Please reload the page to continue.',
-      );
+    if (error.name === 'ChatbotNonceError') {
+      userFriendlyError = createInvalidNonceError();
+    } else if (error.name === 'ChatbotTokenEndpointBlockedError') {
+      throw error;
     } else if (error.message.includes('Failed to fetch')) {
       userFriendlyError = createChatbotConfigurationError(
         'wordpress_token_endpoint_unreachable',
@@ -446,6 +569,7 @@ window.aichatbotAuth = {
     isPostRetryAllowed,
     retryOnNetworkError,
     buildChatTokenUrl,
+    buildChatNonceUrl,
   },
   // For testing: Force session to expire
   forceSessionExpired: function () {
