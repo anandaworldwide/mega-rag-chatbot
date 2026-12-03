@@ -26,6 +26,11 @@ type ChatbotAuthContext = {
     };
   };
   fetch: jest.Mock;
+  console: {
+    error: jest.Mock;
+    log: jest.Mock;
+    warn: jest.Mock;
+  };
   aichatbotData: { ajaxUrl: string; nonce?: string };
   document?: { body: { appendChild: jest.Mock } };
   localStorage: {
@@ -48,6 +53,11 @@ function loadChatbotAuth(): ChatbotAuthContext {
       location: { search: "" },
     } as ChatbotAuthContext["window"],
     fetch,
+    console: {
+      error: jest.fn(),
+      log: jest.fn(),
+      warn: jest.fn(),
+    },
     aichatbotData: { ajaxUrl: "https://example.com/wp-admin/admin-ajax.php", nonce: "test-nonce-abc" },
     document: { body: { appendChild: jest.fn() } },
     localStorage: {
@@ -65,6 +75,26 @@ function loadChatbotAuth(): ChatbotAuthContext {
   vm.createContext(context as unknown as vm.Context);
   vm.runInContext(code, context as unknown as vm.Context);
   return context;
+}
+
+function mockTokenFailure(
+  fetch: jest.Mock,
+  options: { contentType: string; body: string; status?: number }
+) {
+  fetch.mockResolvedValueOnce({
+    ok: false,
+    status: options.status ?? 403,
+    headers: {
+      get: (name: string) => (name.toLowerCase() === "content-type" ? options.contentType : null),
+    },
+    text: async () => options.body,
+  });
+}
+
+function tokenFailureLog(consoleError: jest.Mock): unknown[] | undefined {
+  return consoleError.mock.calls.find(
+    (call) => typeof call[0] === "string" && call[0].includes("WordPress token request failed")
+  );
 }
 
 function mockValidTokenFetch(fetch: jest.Mock) {
@@ -220,6 +250,90 @@ describe("chatbot-auth.js", () => {
     const tokenRequest = context.fetch.mock.calls[0];
     expect(String(tokenRequest[0])).toContain("nonce=test-nonce-abc");
     expect(tokenRequest[1]).toEqual(expect.objectContaining({ credentials: "same-origin" }));
+  });
+
+  it("shows Invalid security token for WordPress JSON invalid_nonce and logs the body start", async () => {
+    const context = loadChatbotAuth();
+    const body = JSON.stringify({
+      success: false,
+      data: {
+        code: "invalid_nonce",
+        message: "Invalid security token. Please reload the page.",
+      },
+    });
+    mockTokenFailure(context.fetch, {
+      contentType: "application/json; charset=UTF-8",
+      body,
+    });
+
+    await expect(context.window.aichatbotAuth.getToken()).rejects.toThrow(
+      "Invalid security token. Please reload the page to continue."
+    );
+
+    const log = tokenFailureLog(context.console.error);
+    expect(log).toBeDefined();
+    expect(log?.[1]).toEqual(
+      expect.objectContaining({
+        status: 403,
+        contentType: "application/json; charset=UTF-8",
+        bodyPreview: body.slice(0, 200),
+      })
+    );
+    expect(JSON.stringify(log)).not.toContain("test-nonce-abc");
+    expect(context.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not show security token for an HTML 403 and logs status and content type", async () => {
+    const context = loadChatbotAuth();
+    const body = `<!DOCTYPE html><html><head><title>Attention Required</title></head><body>${"x".repeat(250)}</body></html>`;
+    mockTokenFailure(context.fetch, {
+      contentType: "text/html; charset=UTF-8",
+      body,
+    });
+
+    let htmlError: Error | undefined;
+    try {
+      await context.window.aichatbotAuth.getToken();
+    } catch (error) {
+      htmlError = error as Error;
+    }
+    expect(htmlError).toBeDefined();
+    expect(htmlError?.message).toMatch(/could not reach WordPress/i);
+    expect(htmlError?.message).not.toMatch(/security token/i);
+
+    const log = tokenFailureLog(context.console.error);
+    expect(log).toBeDefined();
+    expect(log?.[1]).toEqual(
+      expect.objectContaining({
+        status: 403,
+        contentType: "text/html; charset=UTF-8",
+        bodyPreview: body.slice(0, 200),
+      })
+    );
+    expect((log?.[1] as { bodyPreview: string }).bodyPreview).toHaveLength(200);
+    expect(JSON.stringify(log)).not.toContain("test-nonce-abc");
+  });
+
+  it("does not show security token for a 403 without an invalid nonce code", async () => {
+    const context = loadChatbotAuth();
+    mockTokenFailure(context.fetch, {
+      contentType: "application/json",
+      body: JSON.stringify({
+        success: false,
+        data: { code: "rate_limited", message: "Too many requests" },
+      }),
+    });
+
+    let jsonError: Error | undefined;
+    try {
+      await context.window.aichatbotAuth.getToken();
+    } catch (error) {
+      jsonError = error as Error;
+    }
+    expect(jsonError).toBeDefined();
+    expect(jsonError?.message).not.toMatch(/security token/i);
+    expect(tokenFailureLog(context.console.error)).toBeDefined();
+    expect(context.fetch).toHaveBeenCalledTimes(1);
   });
 
   it("sends credentials include on backend chat fetches", async () => {
