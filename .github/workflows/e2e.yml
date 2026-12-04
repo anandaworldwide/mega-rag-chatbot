@@ -1,0 +1,77 @@
+name: Browser E2E
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: Playwright widget
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: |
+            package-lock.json
+            web/package.json
+
+      - name: Install Node.js dependencies
+        run: npm ci --workspace @mega-rag-chatbot/web --include-workspace-root
+
+      - name: Install Playwright browsers
+        working-directory: ./web
+        run: npx playwright install --with-deps chromium webkit
+
+      - name: Build Next.js app
+        working-directory: ./web
+        env:
+          SITE: ananda-public
+          SITE_ID: ananda-public
+          NEXT_PUBLIC_SITE: ananda-public
+          SKIP_ENV_VALIDATION: true
+          NODE_ENV: production
+          SECRET_KEY: e2e-fake-secret-key
+          SECURE_TOKEN: e2e-fake-secure-token
+          SECURE_TOKEN_HASH: e2e-fake-secure-token-hash
+          NEXT_PUBLIC_BASE_URL: http://127.0.0.1:3000
+          GOOGLE_APPLICATION_CREDENTIALS: "{}"
+          PINECONE_INDEX_NAME: e2e-fake-index
+          E2E_MOCK_CHAT: "1"
+          NODE_OPTIONS: "--max-old-space-size=4096"
+        run: npx next build --webpack
+
+      - name: Run Playwright tests
+        working-directory: ./web
+        env:
+          CI: true
+          E2E_MOCK_CHAT: "1"
+          GITHUB_SHA: ${{ github.sha }}
+        run: npx playwright test
+
+      - name: Upload Playwright traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-traces
+          path: web/test-results/
+          if-no-files-found: ignore
+
+      - name: Upload Playwright JSON report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-json-report
+          path: web/e2e-results/e2e-report-*.json
+          if-no-files-found: error
