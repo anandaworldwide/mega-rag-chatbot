@@ -283,6 +283,31 @@ describe("CORS Middleware", () => {
       expect(result).toBeNull();
     });
 
+    it("allows loopback origins when the E2E mock flag is on", () => {
+      process.env.E2E_MOCK_CHAT = "1";
+      delete process.env.VERCEL;
+      const mockReq = new NextRequest("http://127.0.0.1:3000/api/chat/v1", {
+        headers: { origin: "http://127.0.0.1:4173" },
+      });
+
+      const result = handleCors(mockReq, mockSiteConfig);
+
+      expect(result).toBeNull();
+    });
+
+    it("still rejects loopback origins when the E2E mock flag is off", () => {
+      delete process.env.E2E_MOCK_CHAT;
+      delete process.env.VERCEL;
+      const mockReq = new NextRequest("http://127.0.0.1:3000/api/chat/v1", {
+        headers: { origin: "http://127.0.0.1:4173" },
+      });
+
+      const result = handleCors(mockReq, mockSiteConfig);
+
+      expect(result).toBeInstanceOf(NextResponse);
+      expect((result as NextResponse).status).toBe(403);
+    });
+
     it("should return 403 for disallowed origins", () => {
       const mockReq = new NextRequest("https://example.com/api/test", {
         headers: { origin: "https://malicious.com" },

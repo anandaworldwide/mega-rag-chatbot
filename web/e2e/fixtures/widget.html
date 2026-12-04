@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>E2E widget fixture</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="/plugin/chatbot.css" />
+    <style>
+      body {
+        margin: 0;
+        font-family: sans-serif;
+        min-height: 100vh;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="aichatbot-bubble">
+      <span class="aichatbot-tooltip">Click to chat</span>
+    </div>
+    <div id="aichatbot-window" style="display: none">
+      <div id="aichatbot-header">
+        <h3>E2E widget</h3>
+        <div class="aichatbot-header-controls">
+          <span id="aichatbot-close">x</span>
+        </div>
+      </div>
+      <div id="aichatbot-messages"></div>
+      <div id="aichatbot-input-container">
+        <textarea id="aichatbot-input" placeholder="Ask a test question" rows="1"></textarea>
+        <button id="aichatbot-send" aria-label="Send message">Send</button>
+      </div>
+    </div>
+    <script>
+      var aichatbotData = {
+        vercelUrl: "__E2E_APP_ORIGIN__",
+        ajaxUrl: "__E2E_FIXTURE_ORIGIN__/admin-ajax.php",
+        nonce: "e2e-nonce",
+        fontSizePx: 16,
+        windowWidthPx: 560,
+        windowHeightPx: 600,
+        fullPageUrl: "/chat",
+        placeholderQuestionsText: "Ask a test question",
+        enableIntercom: "0",
+        googleAnalyticsId: "",
+        isSearchPage: "0",
+        version: "e2e",
+      };
+      window.aichatbotData = aichatbotData;
+    </script>
+    <script src="/plugin/chatbot-auth.js"></script>
+    <script src="/plugin/chatbot.js"></script>
+  </body>
+</html>

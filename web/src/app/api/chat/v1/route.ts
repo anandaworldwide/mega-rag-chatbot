@@ -57,6 +57,7 @@ import { getAnswersCollectionName } from "@/utils/server/firestoreUtils";
 import { Index, RecordMetadata } from "@pinecone-database/pinecone";
 import { BaseCallbackHandler } from "@langchain/core/callbacks/base";
 import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
+import { isE2eMockChatEnabled, streamE2eMockChat } from "@/utils/server/e2eMockChat";
 import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
 import { validateAndSanitizeQuestion, sanitizeChatHistory, sanitizeForLogging } from "@/utils/server/inputSanitization";
 import {
@@ -994,6 +995,13 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
       try {
         // Send site ID first
         sendData({ siteId: siteConfig.siteId });
+        if (isE2eMockChatEnabled()) {
+          await streamE2eMockChat(sendData);
+          sendData({ done: true });
+          timingMetrics.totalTime = Date.now() - timingMetrics.startTime;
+          controller.close();
+          return;
+        }
         const resolvedTitleScope = await resolveTitleScopeSelection(siteConfig.siteId, sanitizedInput.titleScope);
 
         if (siteConfig.enableTitleScopeSelection && resolvedTitleScope) {

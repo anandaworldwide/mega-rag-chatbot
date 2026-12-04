@@ -365,3 +365,21 @@ Python tests are designed to work with continuous integration:
 - Include timeout settings for long-running operations
 - Provide detailed error reporting for debugging
 - Support parallel test execution where appropriate
+
+## Browser E2E (Phase 1)
+
+Phase 1 runs one WordPress widget test. The test uses Chromium and WebKit.
+
+The test opens a local fixture page. The fixture loads `chatbot.css` and `chatbot.js`. The widget talks to the local Next.js app.
+
+The app uses `E2E_MOCK_CHAT=1`. This flag is off by default. It does not run on Vercel. The mock streams an answer. The mock includes one source. The mock does not call a paid model.
+
+The test uses localhost only. Do not point Playwright at production.
+
+Run the test from `web/`:
+
+```bash
+npx playwright test
+```
+
+CI runs `.github/workflows/e2e.yml`. CI uploads traces and a JSON report. The report name includes the commit SHA.

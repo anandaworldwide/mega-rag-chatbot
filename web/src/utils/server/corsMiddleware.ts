@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { isDevelopment } from "@/utils/env";
 import { SiteConfig } from "@/types/siteConfig";
 import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
+import { isE2eMockLoopbackOrigin } from "@/utils/server/e2eMockChat";
 
 export const CORS_ALLOW_HEADERS = "Content-Type, Authorization, X-Visitor-Token";
 export const CORS_EXPOSE_HEADERS = "X-Visitor-Token";
@@ -141,6 +142,10 @@ function isAllowedDevOrigin(origin: string | undefined | null, referer: string |
   return isLocalOrigin || isLocalReferer || isPrivateIPOrigin || isPrivateIPReferer;
 }
 
+function isE2eLoopbackAllowed(origin: string | undefined | null, referer: string | undefined | null): boolean {
+  return isE2eMockLoopbackOrigin(origin) || isE2eMockLoopbackOrigin(referer);
+}
+
 // Helper to check if an origin contains a private IP address
 function isPrivateIPAddress(url: string): boolean {
   try {
@@ -179,6 +184,18 @@ function isWordPressRequest(referer: string | undefined | null): boolean {
 export function setCorsHeaders(req: NextApiRequest, res: NextApiResponse, siteConfig: SiteConfig) {
   const origin = req.headers.origin;
   const referer = req.headers.referer;
+
+  if (isE2eLoopbackAllowed(origin, referer)) {
+    const effectiveOrigin = origin || "*";
+    res.setHeader("Access-Control-Allow-Origin", effectiveOrigin);
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS);
+    if (origin) {
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Access-Control-Expose-Headers", CORS_EXPOSE_HEADERS);
+    }
+    return;
+  }
 
   // In development, be more permissive with CORS
   if (isDevelopment()) {
@@ -242,6 +259,10 @@ export function handleCors(req: NextRequest, siteConfig: SiteConfig) {
     return null; // Allow the request in development
   }
 
+  if (isE2eLoopbackAllowed(origin, referer)) {
+    return null;
+  }
+
   if (!origin) {
     // Origin-less requests are typically from same origin or server-to-server
     return null;
@@ -295,7 +316,10 @@ export function addCorsHeaders(response: NextResponse, req: NextRequest, siteCon
       const allowedDomains = siteConfig.allowedFrontEndDomains || [];
 
       // Check if this origin should be allowed
-      const originAllowed = isAllowedOrigin(origin, allowedDomains) || isAllowedDevOrigin(origin, referer);
+      const originAllowed =
+        isAllowedOrigin(origin, allowedDomains) ||
+        isAllowedDevOrigin(origin, referer) ||
+        isE2eLoopbackAllowed(origin, referer);
 
       if (originAllowed) {
         response.headers.set("Access-Control-Allow-Origin", origin);
@@ -337,7 +361,7 @@ export function addCorsHeaders(response: NextResponse, req: NextRequest, siteCon
   }
 
   // Regular cross-origin requests (non-preflight)
-  if (isAllowedDevOrigin(origin, referer)) {
+  if (isAllowedDevOrigin(origin, referer) || isE2eLoopbackAllowed(origin, referer)) {
     response.headers.set("Access-Control-Allow-Origin", origin || "*");
     response.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     response.headers.set("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS);
@@ -402,7 +426,7 @@ export function createErrorCorsHeaders(
   };
 
   // Set origin and credentials based on verification
-  if (isDev) {
+  if (isDev || isE2eMockLoopbackOrigin(origin)) {
     headers["Access-Control-Allow-Origin"] = origin || "*";
     if (origin) {
       headers["Access-Control-Allow-Credentials"] = "true";
@@ -411,7 +435,7 @@ export function createErrorCorsHeaders(
   } else if (origin && siteConfig) {
     // In production, verify origin before setting credentials
     const allowedDomains = siteConfig.allowedFrontEndDomains || [];
-    if (isAllowedOrigin(origin, allowedDomains) || isAllowedDevOrigin(origin, null)) {
+    if (isAllowedOrigin(origin, allowedDomains) || isAllowedDevOrigin(origin, null) || isE2eMockLoopbackOrigin(origin)) {
       headers["Access-Control-Allow-Origin"] = origin;
       headers["Access-Control-Allow-Credentials"] = "true";
       headers["Access-Control-Expose-Headers"] = CORS_EXPOSE_HEADERS;
