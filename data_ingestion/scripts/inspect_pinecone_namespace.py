@@ -11,31 +11,16 @@ import os
 import sys
 from pathlib import Path
 
-# Add parent directory to path for imports
-sys.path.append(str(Path(__file__).parent.parent))
+# Add repo root to path for pyutil imports
+sys.path.append(str(Path(__file__).parent.parent.parent))
 
-import dotenv
-from pinecone import Pinecone
+from pinecone import Pinecone  # noqa: E402
 
-
-def load_environment_for_site(site: str):
-    """Load environment variables for the specified site."""
-    project_root = Path(__file__).parent.parent.parent
-    env_path = project_root / f".env.{site}"
-
-    if not env_path.exists():
-        print(f"Error: Environment file {env_path} not found")
-        sys.exit(1)
-
-    dotenv.load_dotenv(env_path)
-    print(f"Loaded environment from {env_path}")
+from pyutil.env_utils import load_env  # noqa: E402
 
 
 def inspect_namespace(site: str):
     """Inspect what's in the Pinecone namespace."""
-
-    # Load environment
-    load_environment_for_site(site)
 
     # Initialize Pinecone
     api_key = os.getenv("PINECONE_API_KEY")
@@ -138,6 +123,7 @@ def main():
     )
 
     args = parser.parse_args()
+    load_env(args.site)
 
     inspect_namespace(args.site)
 
