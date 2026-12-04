@@ -3,9 +3,13 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ResendInvitationModal } from "@/components/ResendInvitationModal";
 import { SiteConfig } from "@/types/siteConfig";
+import { fetchWithAuth } from "@/utils/client/tokenManager";
 
-// Mock fetch for profile API
-global.fetch = jest.fn();
+jest.mock("@/utils/client/tokenManager", () => ({
+  fetchWithAuth: jest.fn(),
+}));
+
+const mockFetchWithAuth = fetchWithAuth as jest.MockedFunction<typeof fetchWithAuth>;
 
 // Mock site config
 const mockSiteConfig: SiteConfig = {
@@ -50,8 +54,7 @@ describe("ResendInvitationModal", () => {
   beforeEach(() => {
     jest.clearAllMocks();
 
-    // Mock profile API response
-    (global.fetch as jest.MockedFunction<typeof fetch>).mockResolvedValue({
+    mockFetchWithAuth.mockResolvedValue({
       ok: true,
       json: async () => ({ firstName: "John" }),
     } as Response);
@@ -144,7 +147,7 @@ describe("ResendInvitationModal", () => {
   });
 
   it("handles profile fetch failure gracefully", async () => {
-    (global.fetch as jest.MockedFunction<typeof fetch>).mockRejectedValue(new Error("Network error"));
+    mockFetchWithAuth.mockRejectedValue(new Error("Network error"));
 
     render(<ResendInvitationModal {...defaultProps} />);
 
