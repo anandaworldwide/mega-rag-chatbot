@@ -48,6 +48,8 @@ const customJestConfig = {
   testPathIgnorePatterns: [
     "<rootDir>/node_modules/",
     "<rootDir>/.next/",
+    "<rootDir>/e2e/",
+    "<rootDir>/playwright.config.ts",
     "<rootDir>/__tests__/utils/server/",
     "<rootDir>/__tests__/api/chat/v1/test-utils.ts",
     "<rootDir>/__tests__/api/chat/v1/utils/",

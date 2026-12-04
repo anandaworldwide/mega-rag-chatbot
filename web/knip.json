@@ -7,6 +7,8 @@
   "ignore": [
     "__tests__/.templates/**",
     "scripts/**",
+    "e2e/**",
+    "playwright.config.ts",
     "jest-environment-jsdom-with-polyfills.cjs",
     "jest.setup-server.ts"
   ],
@@ -18,7 +20,8 @@
     "dotenv",
     "firebase",
     "husky",
-    "knip"
+    "knip",
+    "playwright"
   ],
   "ignoreDependencies": [
     "babel-jest",
@@ -32,6 +35,7 @@
     "jest-circus",
     "lint-staged",
     "prettier",
-    "stylelint"
+    "stylelint",
+    "@playwright/test"
   ]
 }
