@@ -4,6 +4,7 @@ import { NextApiRequest, NextApiResponse } from "next";
 import { NextRequest, NextResponse } from "next/server";
 import { getClientIp } from "@/utils/server/ipUtils";
 import { retryOnCode14, isCode14Error } from "@/utils/server/firestoreRetryUtils";
+import { isE2eMockChatEnabled } from "@/utils/server/e2eMockChat";
 
 type RateLimitConfig = {
   windowMs: number;
@@ -25,6 +26,10 @@ export async function genericRateLimiter(
   config: RateLimitConfig,
   ip?: string
 ): Promise<boolean> {
+  if (isE2eMockChatEnabled()) {
+    return true;
+  }
+
   // Critical security fix – never fail-open on rate limiting
   // If db is not available, deny request to prevent DoS bypass
   if (!db) {

@@ -122,6 +122,36 @@ describe("genericRateLimiter", () => {
     consoleLogSpy.mockRestore();
   });
 
+  it("allows requests when the E2E mock flag is on and db is missing", async () => {
+    const originalDb = firebase.db;
+    const originalMockChat = process.env.E2E_MOCK_CHAT;
+    const originalVercel = process.env.VERCEL;
+    firebase.db = null;
+    process.env.E2E_MOCK_CHAT = "1";
+    delete process.env.VERCEL;
+
+    const result = await genericRateLimiter(mockReq, mockRes, {
+      windowMs: 60000,
+      max: 10,
+      name: "test",
+    });
+
+    expect(result).toBe(true);
+    expect(mockRes.status).not.toHaveBeenCalled();
+
+    firebase.db = originalDb;
+    if (originalMockChat === undefined) {
+      delete process.env.E2E_MOCK_CHAT;
+    } else {
+      process.env.E2E_MOCK_CHAT = originalMockChat;
+    }
+    if (originalVercel === undefined) {
+      delete process.env.VERCEL;
+    } else {
+      process.env.VERCEL = originalVercel;
+    }
+  });
+
   it("should deny request if db is not available (fail closed)", async () => {
     // Temporarily remove db
     const originalDb = firebase.db;
