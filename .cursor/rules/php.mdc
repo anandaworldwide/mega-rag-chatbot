@@ -1,9 +1,0 @@
----
-description: WordPress plugin cache bust
-globs: *.php
-alwaysApply: false
----
-
-# PHP
-
-- If you change plugin CSS or JS, increment the cache-busting version constant.
