@@ -32,18 +32,6 @@ Handles:
 - `aria-label="User settings"` → `/settings`
 - Button text `Logout` (POST `/api/logout`)
 
-Related routes:
-
-- `POST /api/auth/checkAuthMethod`
-- `POST /api/auth/loginWithPassword`
-- `POST /api/auth/requestLoginLink` (sends email)
-- `GET /api/web-token`
-
-Jest: `web/__tests__/pages/login.test.tsx`.
-That suite mocks the network. Use it for unit checks only.
-
-Skill dry-run:
-
 ```bash
 .cursor/skills/verify-mega-rag/scripts/drive.sh --feature login-logout
 ```
@@ -63,10 +51,8 @@ Do not send a magic link unless `VERIFY_MEGA_RAG_SEND_EMAIL=1`.
   That path writes Firestore and can email admins.
 - Password login writes audit logs.
 - `/settings` is `notFound` on Vivek.
-- The request proxy (`web/src/proxy.ts`) must add
-  `Content-Security-Policy` and redirect logged-out `/` to `/login`.
-  Doctor FAILs when either check is missing.
-  Client AuthGuard is not enough.
+- Client AuthGuard is not enough. The request proxy must add CSP and
+  redirect logged-out `/` to `/login`.
 - Do not store the password in evidence or screenshots.
 - A missing `SECURE_TOKEN` breaks cookies and `/api/web-token`.
   Report that name. Do not print the value.

@@ -1,13 +1,9 @@
 ---
-description: 
+description: Ingestion CLI flag style
 globs: *.py
 alwaysApply: false
 ---
 
-# Data Ingestion Pipeline Rules
+# Data ingestion
 
-**Core Philosophy**: Use spaCy-based semantic chunking (300-500 tokens, 20% overlap, 225-450 words).
-
-**Standards**: Clean text, hash docs, upsert to Pinecone, track metrics, test with pytest.
-
-**Scripts**: Use designated scripts per content type (PDF, web, audio/video, DB).
+- Put the long-form CLI flag first. Example: `--video`, then `-v`.

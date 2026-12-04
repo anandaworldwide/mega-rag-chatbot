@@ -168,7 +168,7 @@ authentication, and integration options, including a WordPress plugin.
     (`hooks/useMultipleCollections.ts`).
 - **FR5: Authentication & Authorization**
   - **FR5.1:** Secure the chat API endpoint (`/api/chat/v1/route.ts`).
-  - **FR5.2:** Implement JWT-based authentication for API access (root `middleware.ts`, `jwtUtils.ts`,
+  - **FR5.2:** Implement JWT-based authentication for API access (`web/src/proxy.ts`, `jwtUtils.ts`,
     `apiMiddleware.ts`, `appRouterJwtUtils.ts`).
   - **FR5.3:** Provide endpoints for login (`/api/login`) and potentially token generation (`/api/get-token`,
     `/api/web-token`).

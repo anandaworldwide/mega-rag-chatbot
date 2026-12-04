@@ -24,10 +24,6 @@ Any site can expose a public share URL after an answer exists.
 Vivek history uses a visitor UUID cookie.
 The share page is public on both sites.
 
-On Luca (`requireLogin: true`) the request proxy cookie-gates history
-APIs. A logged-out `GET /api/chats` or `GET /api/document/{id}` must
-return 401. Use `logged-out-share` to open `/share/{id}` after logout.
-
 ## Driving it with the browser
 
 Handles:
@@ -40,25 +36,13 @@ Handles:
 - Route `/chat/<convId>`
 - Route `/share/<docId>`
 
-APIs:
-
-- `GET /api/chats` — cookie-gated on Luca. Expect 401 logged out.
-- `GET /api/document/{id}` — cookie-gated on Luca. Expect 401 logged out.
-- `GET /api/share/{id}` — public. Display fields only.
-- `GET /api/conversations/<convId>`
-- `POST /api/conversations/star`
-- `POST /api/clone-conversation`
-
-Skill dry-run:
-
 ```bash
 .cursor/skills/verify-mega-rag/scripts/drive.sh --feature history-and-sharing
 ```
 
-Logged-out Luca prints `BLOCKED` and exits `2` after it checks that
-`GET /api/chats` and `GET /api/document/{id}` return 401.
+Logged-out Luca prints `BLOCKED` and exits `2` after the cookie-gate check.
 Vivek without a share page prints `NOT VERIFIED` and exits `3`.
-Do not call those write APIs unless `VERIFY_MEGA_RAG_WRITE_DB=1`.
+Do not call write APIs unless `VERIFY_MEGA_RAG_WRITE_DB=1`.
 Do not open a share page that shows answer text in a saved screenshot.
 For the logged-out share URL, use `logged-out-share`.
 

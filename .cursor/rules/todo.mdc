@@ -1,14 +1,12 @@
 ---
-description: 
+description: Status marks in TODO.md files
 globs: *TODO.md
 alwaysApply: false
 ---
 
 # To Do Files
 
-- allowed statuses: `🥚` (todo), `🐣` (to test), `🐥` (done).
-- Always proceed from todo > to test > done. Never go from todo > done without 'to test' step.
-- for larger to-do lists once a significant number of items have been done ask the user whether to split
-  the file into two sections (To Do and Done) and move all the done items to the done section.
-- When marking something as to test or done, you may add a phrase of details about what was done, but
-  don't add multiple lines of details about what you did.
+- Allowed statuses: `🥚` (todo), `🐣` (to test), `🐥` (done).
+- Move todo to to-test, then to done. Do not skip to-test.
+- For a long list, ask whether to split To Do and Done after many items finish.
+- When you mark to-test or done, add one short phrase. Do not add extra lines.

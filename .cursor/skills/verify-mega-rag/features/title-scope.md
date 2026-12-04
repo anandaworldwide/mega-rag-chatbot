@@ -14,7 +14,7 @@ It limits retrieval to a title prefix.
 
 ## How to get to it (user POV)
 
-1. Sign in to Luca (`SITE_ID=ananda`).
+1. Sign in to Luca.
 2. Open `/`.
 3. Find the book icon in the chat options row.
 4. Click Focus on one source.
@@ -39,8 +39,6 @@ The picker calls `GET /api/titleScope/suggest?q=`.
 That route reads the title catalog, not the chat model.
 The JSON contains titles. Do not save it.
 
-Skill dry-run:
-
 ```bash
 .cursor/skills/verify-mega-rag/scripts/drive.sh --feature title-scope
 ```
@@ -50,7 +48,6 @@ It only checked `/login`. Do not print `PASS`.
 
 ## Gotchas
 
-- Site flag: `enableTitleScopeSelection` is true only on `ananda`.
 - Suggest can 404 on Vivek. That is expected.
 - Catalog files live under `web/site-config/title-catalog`.
   A missing catalog fails suggestions. Report that in the journey.
