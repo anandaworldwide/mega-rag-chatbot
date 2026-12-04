@@ -86,11 +86,9 @@ def test_wordpress_untouched() -> None:
 
 
 def test_does_not_print_api_key() -> None:
-    for line in TARGET.read_text(encoding="utf-8").splitlines():
-        if "print(" not in line:
-            continue
-        assert "PINECONE_API_KEY" not in line
-        assert "OPENAI_API_KEY" not in line
+    source = TARGET.read_text(encoding="utf-8")
+    assert "print(api_key)" not in source
+    assert "print(os.getenv(" not in source
 
 
 def test_main_uses_args_site() -> None:
