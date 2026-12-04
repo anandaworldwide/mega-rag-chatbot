@@ -1,0 +1,9 @@
+---
+description: Ingestion CLI flag style
+globs: *.py
+alwaysApply: false
+---
+
+# Data ingestion
+
+- Put the long-form CLI flag first. Example: `--video`, then `-v`.

@@ -1,0 +1,16 @@
+---
+description: Frontend auth and accessibility
+globs: *.tsx
+alwaysApply: false
+---
+
+# Frontend
+
+- Use `fetchWithAuth` from `web/src/utils/client/tokenManager.ts` for browser
+  calls to protected `/api/` routes.
+- Give every tappable control an accessible name with visible text or
+  `aria-label`.
+- Associate labels with controls using `htmlFor` plus `aria-labelledby`.
+- Icon-only buttons need `aria-label`. Set `aria-hidden="true"` on decorative
+  Material Icons.
+- Email and password fields need `name` and `autoComplete`.
