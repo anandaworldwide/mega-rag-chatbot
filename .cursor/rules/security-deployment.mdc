@@ -10,3 +10,6 @@ alwaysApply: true
 - Keep auth cookies HttpOnly.
 - Do not send app traffic or verification traffic to production hosts.
 - Do not change WordPress plugin authentication unless the task names that plugin.
+- This repo is public. Do not commit library text, answers, eval output, or credentials.
+- Run test:queries only against 127.0.0.1. These suites call paid APIs.
+- A push to main under wordpress/plugins/ananda-ai-chatbot/ deploys to www.ananda.org.
