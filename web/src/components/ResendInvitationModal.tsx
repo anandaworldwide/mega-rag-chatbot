@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import { SiteConfig } from "@/types/siteConfig";
+import { fetchWithAuth } from "@/utils/client/tokenManager";
 
 interface ResendInvitationModalProps {
   isOpen: boolean;
@@ -39,7 +40,7 @@ export function ResendInvitationModal({
   useEffect(() => {
     async function fetchAdminProfile() {
       try {
-        const res = await fetch("/api/profile");
+        const res = await fetchWithAuth("/api/profile");
         if (res.ok) {
           const profile = await res.json();
           const firstName = profile?.firstName?.trim();
