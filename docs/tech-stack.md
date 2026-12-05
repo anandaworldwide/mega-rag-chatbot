@@ -11,7 +11,7 @@ Here's a breakdown of the tech stack used in the project:
 │ ┌─────────────────┐    ┌─────────────────┐    ┌─────────────────────────────┐ │
 │ │   Web Client    │    │ WordPress Plugin│    │     Admin Dashboard         │ │
 │ │                 │    │                 │    │                             │ │
-│ │ • Next.js 14    │    │ • PHP           │    │ • React Components          │ │
+│ │ • Next.js 16    │    │ • PHP           │    │ • React Components          │ │
 │ │ • React 18      │    │ • JavaScript    │    │ • TypeScript                │ │
 │ │ • TypeScript    │    │ • WordPress API │    │ • Tailwind CSS              │ │
 │ │ • Tailwind CSS  │    │                 │    │                             │ │
@@ -24,7 +24,7 @@ Here's a breakdown of the tech stack used in the project:
 │ ┌─────────────────┐    ┌─────────────────┐    ┌─────────────────────────────┐ │
 │ │   API Layer     │    │   AI/ML Stack   │    │    Data Processing          │ │
 │ │                 │    │                 │    │                             │ │
-│ │ • Next.js API   │    │ • LangChain     │    │ • Python 3.9+               │ │
+│ │ • Next.js API   │    │ • LangChain     │    │ • Python 3.11               │ │
 │ │ • Node.js       │    │ • OpenAI GPT    │    │ • spaCy NLP                 │ │
 │ │ • TypeScript    │    │ • Embeddings    │    │ • BeautifulSoup4            │ │
 │ │ • JWT Auth      │    │ • Streaming     │    │ • pdfplumber                │ │
@@ -53,7 +53,7 @@ Here's a breakdown of the tech stack used in the project:
 │ │    Hosting      │    │   Development   │    │       Monitoring            │ │
 │ │                 │    │                 │    │                             │ │
 │ │ • Vercel        │    │ • Git/GitHub    │    │ • Error Tracking            │ │
-│ │ • Serverless    │    │ • NPM/Yarn      │    │ • Performance Metrics       │ │
+│ │ • Serverless    │    │ • NPM           │    │ • Performance Metrics       │ │
 │ │ • CDN           │    │ • Jest Testing  │    │ • Usage Analytics           │ │
 │ │ • Edge Runtime  │    │ • Pytest        │    │ • Health Checks             │ │
 │ │                 │    │ • CI/CD         │    │                             │ │
@@ -73,7 +73,6 @@ Here's a breakdown of the tech stack used in the project:
   - React [cite: 5]
   - LangChain
   - Tailwind CSS
-  - Express
   - spaCy (for semantic text chunking)
 - **Databases:**
   - Pinecone
@@ -82,10 +81,9 @@ Here's a breakdown of the tech stack used in the project:
 - **Tools:**
   - Node.js
   - NPM
-  - Yarn
   - Firebase CLI
   - Jest [cite: 5]
-  - pyenv
+  - uv
   - Prettier
 
 ## Key Components and Their Technologies
@@ -94,7 +92,7 @@ Here's a breakdown of the tech stack used in the project:
   - Built with Next.js and React[cite: 5].
   - Uses Tailwind CSS for styling.
 - **Backend:**
-  - Uses Node.js and Express for server-side logic and APIs[cite: 5].
+  - Uses Node.js and Next.js API routes for server-side logic and APIs[cite: 5].
   - Potentially uses Firebase for some backend functions (authentication, database).
 - **AI/LLM:**
   - LangChain is the primary framework for building the chatbot.
