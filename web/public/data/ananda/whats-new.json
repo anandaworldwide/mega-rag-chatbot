@@ -1,7 +1,22 @@
 {
-  "version": 11,
+  "version": 12,
   "wikiUrl": "https://anandafamily.notion.site/What-s-new-with-Luca-2ed7781078bc80c79438c02ea27ec710",
   "entries": [
+    {
+      "date": "2026-12-01",
+      "title": "Smoother Answers and Help With Writing",
+      "description": "When you ask Luca to draft an email, rewrite a note, or translate text, it now gets on with the writing instead of opening with a library-search lecture. It no longer stops on a \"Fetching more…\" line, and it answers questions about Luca itself and requests to find a story or quotation. Quotation marks now go only around words from a library source, and each quotation gets its own source line."
+    },
+    {
+      "date": "2026-11-29",
+      "title": "Better Search, in Any Language",
+      "description": "If you ask in another language, Luca searches the English library with an English version of your question and can still reply in your language. Author search is more reliable too. A general mention of \"Ananda\" no longer locks results to Radio Ananda, and if a search for a named teacher comes up empty, Luca searches more broadly."
+    },
+    {
+      "date": "2026-11-29",
+      "title": "Kriya Practice Questions Go to Kriyaban Support",
+      "description": "Questions about how to practice Kriya, Higher Kriya, or Maha Mudra, including their benefits, order, count, or pace, are directed to Kriyaban Support (https://www.ananda.org/kriyaban/). Other questions about the teachings, including the Kriya talks in the library, work as usual."
+    },
     {
       "date": "2026-07-31",
       "title": "Ask Naturally for Class Plans and Talks",
