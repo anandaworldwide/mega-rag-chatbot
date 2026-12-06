@@ -18,6 +18,22 @@ NEXT_HEADING_RE = re.compile(r"^#{1,2}\s+\S")
 FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 PLACEHOLDERS = frozenset({"none", "todo", "tbd", "na"})
+DEPENDABOT_LOGINS = frozenset(
+    {
+        "dependabot",
+        "dependabot[bot]",
+        "dependabot-preview",
+        "dependabot-preview[bot]",
+        "app/dependabot",
+        "app/dependabot-preview",
+    }
+)
+
+
+def is_dependabot_author(login: str | None) -> bool:
+    """Return True when the pull request author is Dependabot."""
+    name = (login or "").strip().lower()
+    return name in DEPENDABOT_LOGINS
 
 
 class ProofSectionChecker:
@@ -70,6 +86,11 @@ class ProofSectionChecker:
 
 
 def main() -> int:
+    author = os.environ.get("PR_AUTHOR", "")
+    if is_dependabot_author(author):
+        print(f"Skipping Proof section check for Dependabot author {author}.")
+        return 0
+
     body = os.environ.get("PR_BODY")
     checker = ProofSectionChecker()
     passed, detail = checker.evaluate(body)
