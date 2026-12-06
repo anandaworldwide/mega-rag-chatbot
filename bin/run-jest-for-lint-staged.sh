@@ -8,20 +8,6 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# Change to the web directory
-cd "$REPO_ROOT/web" || exit 1
-
-# Print debugging information
-echo "🧪 Running JavaScript/TypeScript tests for changed files..."
-echo "Current directory: $(pwd)"
-echo "Arguments received: $*"
-
-# Check if we have any files to test
-if [ $# -eq 0 ]; then
-    echo "No files provided to test"
-    exit 0
-fi
-
 # Path relative to web/ so Jest can open the file from this directory.
 web_relative_path() {
     local file="$1"
@@ -51,6 +37,36 @@ is_server_file() {
     esac
     return 1
 }
+
+if [ "${1:-}" = "--classify" ]; then
+    shift
+    if [ $# -eq 0 ]; then
+        echo "No files provided to classify"
+        exit 0
+    fi
+    for file in "$@"; do
+        if is_server_file "$file"; then
+            echo "server $(web_relative_path "$file")"
+        else
+            echo "client $(web_relative_path "$file")"
+        fi
+    done
+    exit 0
+fi
+
+# Change to the web directory
+cd "$REPO_ROOT/web" || exit 1
+
+# Print debugging information
+echo "🧪 Running JavaScript/TypeScript tests for changed files..."
+echo "Current directory: $(pwd)"
+echo "Arguments received: $*"
+
+# Check if we have any files to test
+if [ $# -eq 0 ]; then
+    echo "No files provided to test"
+    exit 0
+fi
 
 # Function to determine if we need to run server tests
 needs_server_tests() {
