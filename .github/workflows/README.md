@@ -55,6 +55,7 @@ This directory contains automated CI/CD workflows for the Ananda Library Chatbot
 **What it does:**
 
 - Fails when the pull request body has no usable `## Proof` section
+- Skips the Proof check when the pull request author is Dependabot
 - Treats `none`, `todo`, `tbd`, `n/a`, and `na` as empty Proof text
 - Ignores heading-like lines that sit inside a fenced code block
 - Fails when the pull request adds or changes a blocked file

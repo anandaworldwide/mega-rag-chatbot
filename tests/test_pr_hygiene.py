@@ -27,10 +27,17 @@ proof_mod = load_script("check-proof-section.py")
 blocked_mod = load_script("check-blocked-files.py")
 
 
-def run_proof(body: str) -> subprocess.CompletedProcess[str]:
+def run_proof(
+    body: str, author: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "PR_BODY": body}
+    if author is None:
+        env.pop("PR_AUTHOR", None)
+    else:
+        env["PR_AUTHOR"] = author
     return subprocess.run(
         [sys.executable, str(ROOT / ".github" / "scripts" / "check-proof-section.py")],
-        env={**os.environ, "PR_BODY": body},
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -54,6 +61,40 @@ def test_proof_accepts_real_evidence() -> None:
     output = f"{result.stdout}{result.stderr}"
     assert result.returncode == 0, output
     assert "holds evidence" in output, output
+
+
+@pytest.mark.parametrize(
+    "author",
+    [
+        "dependabot[bot]",
+        "dependabot",
+        "app/dependabot",
+        "Dependabot[bot]",
+        "dependabot-preview[bot]",
+        "app/dependabot-preview",
+    ],
+)
+def test_proof_skips_dependabot_without_section(author: str) -> None:
+    result = run_proof("Bumps the npm_and_yarn group with 2 updates.\n", author=author)
+    output = f"{result.stdout}{result.stderr}"
+    assert result.returncode == 0, output
+    assert "Skipping Proof section check for Dependabot" in output, output
+
+
+@pytest.mark.parametrize("author", ["mowliv", "cursor[bot]", "hezequiel2", ""])
+def test_proof_still_fails_for_non_dependabot_without_section(author: str) -> None:
+    result = run_proof("Bumps the npm_and_yarn group with 2 updates.\n", author=author)
+    output = f"{result.stdout}{result.stderr}"
+    assert result.returncode != 0, output
+    assert "no ## Proof section" in output, output
+    assert "real evidence" in output.lower(), output
+
+
+def test_is_dependabot_author_rejects_lookalikes() -> None:
+    assert proof_mod.is_dependabot_author("dependabot[bot]") is True
+    assert proof_mod.is_dependabot_author("not-dependabot[bot]") is False
+    assert proof_mod.is_dependabot_author("dependabot-helper") is False
+    assert proof_mod.is_dependabot_author(None) is False
 
 
 def test_proof_keeps_hash_line_inside_fence() -> None:
