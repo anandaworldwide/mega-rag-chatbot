@@ -53,6 +53,7 @@
     "qs": "6.17.1",
     "postcss-selector-parser": "6.1.6",
     "colord": "2.10.0",
+    "cross-spawn": "7.1.1",
     "smol-toml": "1.9.0",
     "zod": "4.6.7"
   },
