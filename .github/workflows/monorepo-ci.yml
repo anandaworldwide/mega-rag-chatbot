@@ -64,7 +64,7 @@ jobs:
           uv run --locked python -m pip check || echo "⚠️  Some dependency conflicts detected"
 
           echo "✅ Smoke tests: Running quick validation tests"
-          uv run --locked python -m pytest -q tests/test_smoke_validation.py tests/test_pr_hygiene.py tests/test_ingest_site_cli.py tests/test_agent_text_hygiene.py tests/test_no_hardcoded_secrets.py --tb=short
+          uv run --locked python -m pytest -q tests/test_smoke_validation.py tests/test_pr_hygiene.py tests/test_ingest_site_cli.py tests/test_agent_text_hygiene.py tests/test_no_hardcoded_secrets.py tests/test_lint_staged_jest_paths.py --tb=short
 
           echo "✅ Static analysis: Running ruff check"
           uv run --locked python -m ruff check data_ingestion/ bin/ pyutil/ evaluation/ --select=E,W,F || echo "⚠️  Ruff check completed with warnings"

@@ -44,9 +44,13 @@ When you change files in `web/`, the system runs checks in this order:
 
 Server tests run automatically when you change:
 
-- `*/pages/api/*` - Next.js API routes
-- `*/utils/server/*` - Server-side utilities
-- `*/services/*` - Service layer files
+- `pages/api/*` and `src/pages/api/*` - Next.js API routes
+- `utils/server/*` and `src/utils/server/*` - Server-side utilities
+- `services/*` and `src/services/*` - Service layer files
+- `__tests__/utils/server/*` and `__tests__/api/*` - Server Jest files
+- Absolute paths and a `web/` prefix classify the same way
+
+`bin/run-jest-for-lint-staged.sh --classify <paths>` prints `server` or `client` for each path. `tests/test_lint_staged_jest_paths.py` locks this mapping.
 
 ### Python Files
 
