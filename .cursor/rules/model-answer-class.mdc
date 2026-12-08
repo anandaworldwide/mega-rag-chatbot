@@ -1,0 +1,13 @@
+---
+description: Do not class a model answer from an English phrase
+alwaysApply: true
+---
+
+# Model answer class
+
+- Do not class an answer from an English prefix or a fixed English phrase.
+- That check fails in other languages.
+- That check fails when the model changes the first words or the punctuation.
+- Prefer a structured flag, a tool event, or a dedicated classifier.
+- Add a test in a second language when the class depends on answer text.
+- Follow-up chips, retrieval retries, and refusal gates are in this class of check.
