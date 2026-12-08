@@ -60,7 +60,7 @@ import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 import { Readable } from "stream";
 import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { initializeLocationIntentDetector, hasLocationIntentAsync } from "@/utils/server/locationIntentDetector";
-import { getTechniqueRefusalSignal } from "@/utils/server/techniqueRefusal";
+import { TechniqueRefusalStreamFilter } from "@/utils/server/techniqueRefusal";
 import { PineconeStore } from "@langchain/pinecone";
 import { TypedSuggestion } from "@/types/Suggestion";
 import { v4 as uuidv4 } from "uuid";
@@ -1855,6 +1855,81 @@ export async function setupAndExecuteLanguageModelChain(
       let fullResponse = ""; // This will be populated by streaming tokens
       let firstTokenTime: number | null = null;
       let firstByteTime: number | null = null;
+      const techniqueRefusalFilter = new TechniqueRefusalStreamFilter(siteConfig?.siteId);
+
+      const emitVisibleAnswerToken = (text: string) => {
+        const visible = techniqueRefusalFilter.push(text);
+        if (!visible) {
+          return;
+        }
+        if (!firstTokenTime) {
+          firstTokenTime = Date.now();
+          firstByteTime = Date.now();
+          if (timingMetrics) {
+            timingMetrics.firstTokenGenerated = firstTokenTime;
+            if (typeof timingMetrics.answerModelStart === "number") {
+              timingMetrics.answerModelWaitMs = firstTokenTime - timingMetrics.answerModelStart;
+            }
+          }
+          streamingDeadline.touchStreamingActivity();
+          sendData({
+            token: visible,
+            timing: {
+              firstTokenGenerated: firstTokenTime,
+              ttfb: firstByteTime && startTime ? firstByteTime - startTime : undefined,
+            },
+          });
+        } else {
+          streamingDeadline.touchStreamingActivity();
+          sendData({ token: visible });
+        }
+        fullResponse += visible;
+        tokensStreamed += visible.length;
+      };
+
+      const flushTechniqueRefusalHoldback = () => {
+        const leftover = techniqueRefusalFilter.finish();
+        if (!leftover) {
+          return;
+        }
+        if (!firstTokenTime) {
+          firstTokenTime = Date.now();
+          firstByteTime = Date.now();
+          if (timingMetrics) {
+            timingMetrics.firstTokenGenerated = firstTokenTime;
+            if (typeof timingMetrics.answerModelStart === "number") {
+              timingMetrics.answerModelWaitMs = firstTokenTime - timingMetrics.answerModelStart;
+            }
+          }
+          streamingDeadline.touchStreamingActivity();
+          sendData({
+            token: leftover,
+            timing: {
+              firstTokenGenerated: firstTokenTime,
+              ttfb: firstByteTime && startTime ? firstByteTime - startTime : undefined,
+            },
+          });
+        } else {
+          streamingDeadline.touchStreamingActivity();
+          sendData({ token: leftover });
+        }
+        fullResponse += leftover;
+        tokensStreamed += leftover.length;
+      };
+
+      const replaceVisibleAnswer = (
+        text: string,
+        extra?: { status?: StreamingResponseData["status"]; timing?: StreamingResponseData["timing"] }
+      ) => {
+        const visible = techniqueRefusalFilter.consumeComplete(text);
+        sendData({
+          ...(extra?.status ? { status: extra.status } : {}),
+          token: visible,
+          ...(extra?.timing ? { timing: extra.timing } : {}),
+        });
+        fullResponse = visible;
+        tokensStreamed = visible.length;
+      };
 
       // Buffer for detecting NO_SOURCES_USED marker at start of response
       const NO_SOURCES_MARKER = "<<NO_SOURCES_USED>>";
@@ -1898,29 +1973,7 @@ export async function setupAndExecuteLanguageModelChain(
 
                     // Now flush the buffer
                     if (tokenBuffer.length > 0) {
-                      if (!firstTokenTime) {
-                        firstTokenTime = Date.now();
-                        firstByteTime = Date.now();
-                        if (timingMetrics) {
-                          timingMetrics.firstTokenGenerated = firstTokenTime;
-                          if (typeof timingMetrics.answerModelStart === "number") {
-                            timingMetrics.answerModelWaitMs = firstTokenTime - timingMetrics.answerModelStart;
-                          }
-                        }
-                        streamingDeadline.touchStreamingActivity();
-                        sendData({
-                          token: tokenBuffer,
-                          timing: {
-                            firstTokenGenerated: firstTokenTime,
-                            ttfb: firstByteTime && startTime ? firstByteTime - startTime : undefined,
-                          },
-                        });
-                      } else {
-                        streamingDeadline.touchStreamingActivity();
-                        sendData({ token: tokenBuffer });
-                      }
-                      fullResponse += tokenBuffer;
-                      tokensStreamed += tokenBuffer.length;
+                      emitVisibleAnswerToken(tokenBuffer);
                     }
                     tokenBuffer = "";
                   }
@@ -1928,29 +1981,7 @@ export async function setupAndExecuteLanguageModelChain(
                 }
 
                 // Normal token streaming (after marker check)
-                if (!firstTokenTime) {
-                  firstTokenTime = Date.now();
-                  firstByteTime = Date.now();
-                  if (timingMetrics) {
-                    timingMetrics.firstTokenGenerated = firstTokenTime;
-                    if (typeof timingMetrics.answerModelStart === "number") {
-                      timingMetrics.answerModelWaitMs = firstTokenTime - timingMetrics.answerModelStart;
-                    }
-                  }
-                  streamingDeadline.touchStreamingActivity();
-                  sendData({
-                    token,
-                    timing: {
-                      firstTokenGenerated: firstTokenTime,
-                      ttfb: firstByteTime && startTime ? firstByteTime - startTime : undefined,
-                    },
-                  });
-                } else {
-                  streamingDeadline.touchStreamingActivity();
-                  sendData({ token });
-                }
-                fullResponse += token;
-                tokensStreamed += token.length;
+                emitVisibleAnswerToken(token);
               },
               async handleToolStart(tool: any, input: string) {
                 streamingDeadline.touchStreamingActivity();
@@ -2061,16 +2092,19 @@ export async function setupAndExecuteLanguageModelChain(
         }
 
         const emitGuardedRetrievalAnswer = (answerText: string) => {
+          flushTechniqueRefusalHoldback();
+          const sourceText = fullResponse || answerText;
           const finalized = finalizeRetrievalUserAnswer({
-            answerText,
+            answerText: sourceText,
             fetchFailed: retrievalFetchFailed,
             roundLimitHit: retrievalRoundLimitHit,
             afterRetrievalAttempt: retrievalIterations > 0 || retrievalAnswerForced,
             afterForcedAnswerOnlyRetry: retrievalAnswerForced,
             fetchedAdditionalSources: retrievalIterations > 0,
           });
-          if (finalized.text === fullResponse) {
-            return finalized.text;
+          const visible = techniqueRefusalFilter.consumeComplete(finalized.text);
+          if (visible === fullResponse) {
+            return visible;
           }
           if (finalized.usedFallback) {
             console.warn(
@@ -2078,13 +2112,11 @@ export async function setupAndExecuteLanguageModelChain(
             );
           }
           // Same SSE event: clear any streamed narration, then show the cleaned answer.
-          sendData({ status: "retrieving_more_sources", token: finalized.text });
-          fullResponse = finalized.text;
-          tokensStreamed = finalized.text.length;
           firstTokenTime = firstTokenTime ?? Date.now();
           firstByteTime = firstByteTime ?? Date.now();
           streamingDeadline.touchStreamingActivity();
-          return finalized.text;
+          replaceVisibleAnswer(visible, { status: "retrieving_more_sources" });
+          return visible;
         };
 
         /** Answer-only recovery so the client never stuck on "Gathering additional sources...". */
@@ -2118,6 +2150,7 @@ export async function setupAndExecuteLanguageModelChain(
             ...(serviceTier ? { serviceTier } : {}),
           });
           answerModelUsed = modelName;
+          techniqueRefusalFilter.reset();
           fullResponse = "";
           tokensStreamed = 0;
           firstTokenTime = null;
@@ -2150,14 +2183,15 @@ export async function setupAndExecuteLanguageModelChain(
             }
           }
           // Never stream a leaked tool call. emitGuardedRetrievalAnswer replaces leftovers.
-          fullResponse = recoveryBuffered;
-          tokensStreamed = recoveryBuffered.length;
-          if (recoveryBuffered && !isIncompleteRetrievalAnswer(recoveryBuffered)) {
+          const visibleRecovery = techniqueRefusalFilter.consumeComplete(recoveryBuffered);
+          fullResponse = visibleRecovery;
+          tokensStreamed = visibleRecovery.length;
+          if (visibleRecovery && !isIncompleteRetrievalAnswer(visibleRecovery)) {
             firstTokenTime = Date.now();
             firstByteTime = Date.now();
             streamingDeadline.touchStreamingActivity();
             sendData({
-              token: recoveryBuffered,
+              token: visibleRecovery,
               timing: {
                 firstTokenGenerated: firstTokenTime,
                 ttfb: firstByteTime && startTime ? firstByteTime - startTime : undefined,
@@ -2378,6 +2412,7 @@ export async function setupAndExecuteLanguageModelChain(
 
             // Fresh answer stream after retrieval tools (first pass usually had tool_calls only).
             if (isRetrievalRound) {
+              techniqueRefusalFilter.reset();
               fullResponse = "";
               tokensStreamed = 0;
               firstTokenTime = null;
@@ -2405,23 +2440,7 @@ export async function setupAndExecuteLanguageModelChain(
 
             const flushBufferedAnswer = (text: string) => {
               if (!text) return;
-              if (!firstTokenTime) {
-                firstTokenTime = Date.now();
-                firstByteTime = Date.now();
-                streamingDeadline.touchStreamingActivity();
-                sendData({
-                  token: text,
-                  timing: {
-                    firstTokenGenerated: firstTokenTime,
-                    ttfb: firstByteTime && startTime ? firstByteTime - startTime : undefined,
-                  },
-                });
-              } else {
-                streamingDeadline.touchStreamingActivity();
-                sendData({ token: text });
-              }
-              fullResponse += text;
-              tokensStreamed += text.length;
+              emitVisibleAnswerToken(text);
             };
 
             let toolResponse: any = null;
@@ -2553,27 +2572,13 @@ export async function setupAndExecuteLanguageModelChain(
           console.log("🔇 Sources suppressed - AI indicated answer came from system prompt only");
         }
         if (tokenBuffer.length > 0) {
-          if (!firstTokenTime) {
-            firstTokenTime = Date.now();
-            firstByteTime = Date.now();
-            streamingDeadline.touchStreamingActivity();
-            sendData({
-              token: tokenBuffer,
-              timing: {
-                firstTokenGenerated: firstTokenTime,
-                ttfb: firstByteTime && startTime ? firstByteTime - startTime : undefined,
-              },
-            });
-          } else {
-            streamingDeadline.touchStreamingActivity();
-            sendData({ token: tokenBuffer });
-          }
-          fullResponse += tokenBuffer;
-          tokensStreamed += tokenBuffer.length;
+          emitVisibleAnswerToken(tokenBuffer);
         }
         tokenBuffer = "";
         markerChecked = true;
       }
+
+      flushTechniqueRefusalHoldback();
 
       // Drop pre-tool / mid-tool status sentences so they are not shown or saved.
       // If the leftover text is still only narration, replace it. Do not save it.
@@ -2587,9 +2592,7 @@ export async function setupAndExecuteLanguageModelChain(
             (isIncompleteRetrievalAnswer(cleanedAnswer) || strippedThenThin),
           fetchedAdditionalSources: retrievalRoundHappened,
         });
-        sendData({ status: "retrieving_more_sources", token: finalized.text });
-        fullResponse = finalized.text;
-        tokensStreamed = finalized.text.length;
+        replaceVisibleAnswer(finalized.text, { status: "retrieving_more_sources" });
       } else if (
         retrievalToolsEnabled &&
         retrievalRoundHappened &&
@@ -2602,24 +2605,35 @@ export async function setupAndExecuteLanguageModelChain(
         });
         if (finalized.usedFallback) {
           sendData({ status: "retrieving_more_sources" });
-          fullResponse = finalized.text;
-          tokensStreamed = finalized.text.length;
-          sendData({ token: finalized.text });
+          replaceVisibleAnswer(finalized.text);
         }
       }
 
       const withoutQuotedTitles = stripQuotedTitlesFromAttributionLines(fullResponse);
       if (withoutQuotedTitles !== fullResponse) {
-        sendData({ status: "retrieving_more_sources", token: withoutQuotedTitles });
-        fullResponse = withoutQuotedTitles;
-        tokensStreamed = withoutQuotedTitles.length;
+        replaceVisibleAnswer(withoutQuotedTitles, { status: "retrieving_more_sources" });
+      }
+
+      // Use the streamed fullResponse as the authoritative answer since it's what was sent to the frontend
+      // result.sourceDocuments are the correctly filtered documents from makeChain.
+      // result.question is the restated question from the chain
+      // Do not fall back to first-pass tool narration after a retrieval attempt.
+      const fallbackAnswerContent =
+        result.answer && typeof result.answer.content === "string"
+          ? stripLeadingRetrievalNarration(result.answer.content)
+          : "";
+      if (!fullResponse.trim() && fallbackAnswerContent && !isIncompleteRetrievalAnswer(fallbackAnswerContent)) {
+        fullResponse = techniqueRefusalFilter.consumeComplete(fallbackAnswerContent);
+        tokensStreamed = fullResponse.length;
+      } else {
+        fullResponse = techniqueRefusalFilter.consumeComplete(fullResponse);
       }
 
       sendData({ done: true, timing: finalTiming });
 
       // Location queries and technique refusals skip Go deeper/broader/daily-life pills.
       let suggestionsPromise: Promise<TypedSuggestion[]> = Promise.resolve([]);
-      const techniqueRefusalSignal = getTechniqueRefusalSignal(fullResponse, siteConfig?.siteId);
+      const techniqueRefusalSignal = { isTechniqueRefusal: techniqueRefusalFilter.isTechniqueRefusal() };
       if (!isLocationQuery && !techniqueRefusalSignal.isTechniqueRefusal) {
         if (timingMetrics) {
           timingMetrics.suggestionsGenerationStart = Date.now();
@@ -2627,7 +2641,7 @@ export async function setupAndExecuteLanguageModelChain(
 
         suggestionsPromise = generateFollowUpSuggestions(
           sanitizedQuestion,
-          fullResponse || result.answer.content,
+          fullResponse,
           history,
           result.sourceDocuments,
           siteConfig?.siteId,
@@ -2644,21 +2658,8 @@ export async function setupAndExecuteLanguageModelChain(
           });
       }
 
-      // Use the streamed fullResponse as the authoritative answer since it's what was sent to the frontend
-      // result.sourceDocuments are the correctly filtered documents from makeChain.
-      // result.question is the restated question from the chain
-      // Do not fall back to first-pass tool narration after a retrieval attempt.
-      const fallbackAnswerContent =
-        result.answer && typeof result.answer.content === "string"
-          ? stripLeadingRetrievalNarration(result.answer.content)
-          : "";
-      const authoritativeAnswer = fullResponse.trim()
-        ? fullResponse
-        : fallbackAnswerContent && !isIncompleteRetrievalAnswer(fallbackAnswerContent)
-          ? fallbackAnswerContent
-          : fullResponse;
       return {
-        fullResponse: authoritativeAnswer,
+        fullResponse,
         finalDocs: result.sourceDocuments,
         restatedQuestion: result.question,
         suggestionsPromise,

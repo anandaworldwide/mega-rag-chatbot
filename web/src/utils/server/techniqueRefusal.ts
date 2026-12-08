@@ -2,16 +2,16 @@
  * Classify Luca technique-refusal answers so follow-up chips are not generated.
  *
  * No code path decides a technique refusal before or outside the model answer.
- * This classifier runs after the streamed answer. It does not match an English
- * prefix or a fixed English phrase.
+ * The Luca site prompt tells the model to end a refusal with a fixed marker.
+ * This helper detects that marker. It does not match an English prefix, a
+ * fixed English phrase, a host, or a URL path.
  *
- * The signal runs only for the Luca site id. It matches the www host and the
- * exact paths from the live refusal templates.
+ * The signal runs only for the Luca site id. Other sites do not use the marker
+ * as a refusal signal, and this helper does not strip it on those sites.
  *
- * A Kriya / Maha Mudra refusal includes the exact /kriyaban/ redirect on that host.
- * An other-technique refusal includes both exact /contact-us/ and /ask/ redirects
- * on that host. An /ask/<article>/ path does not count.
- * This helper does not read the prompt file at runtime.
+ * Stream chunks can split the marker. TechniqueRefusalStreamFilter holds back
+ * only a short tail that can still be a marker prefix, then flushes that tail
+ * when it is not the marker.
  */
 
 export type TechniqueRefusalSignal = {
@@ -19,73 +19,123 @@ export type TechniqueRefusalSignal = {
 };
 
 export const TECHNIQUE_REFUSAL_SITE_ID = "ananda"; // pragma: allowlist secret
+export const TECHNIQUE_REFUSAL_MARKER = "[[TECHNIQUE_REFUSAL]]";
 
-const TECHNIQUE_REFUSAL_HOSTS = new Set([`www.${TECHNIQUE_REFUSAL_SITE_ID}.org`]);
-const KRIYA_REDIRECT_PATH = "/kriyaban/";
-const CONTACT_REDIRECT_PATH = "/contact-us/";
-const ASK_REDIRECT_PATH = "/ask/";
+const MARKER_WITH_LEADING_NEWLINE = `\n${TECHNIQUE_REFUSAL_MARKER}`;
+const MAX_PREFIX_HOLD = MARKER_WITH_LEADING_NEWLINE.length;
+const MARKER_PATTERN = /\s*\[\[TECHNIQUE_REFUSAL\]\]\s*/g;
 
-const HTTP_URL_PATTERN = /https?:\/\/[^\s<>)"'\]]+/gi;
-
-function normalizeHostname(hostname: string): string {
-  return hostname.trim().toLowerCase().replace(/\.$/, "");
+function isTechniqueRefusalSite(siteId?: string | null): boolean {
+  return siteId === TECHNIQUE_REFUSAL_SITE_ID;
 }
 
-function normalizePathname(pathname: string): string {
-  const trimmed = pathname.trim().toLowerCase();
-  if (!trimmed) {
-    return "/";
+function stripMarkerText(text: string): { visible: string; found: boolean } {
+  if (typeof text !== "string" || !text.includes(TECHNIQUE_REFUSAL_MARKER)) {
+    return { visible: text, found: false };
   }
-  const withSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-  return withSlash.endsWith("/") ? withSlash : `${withSlash}/`;
+  return { visible: text.replace(MARKER_PATTERN, ""), found: true };
 }
 
-function extractRedirects(text: string): Array<{ hostname: string; pathname: string }> {
-  const redirects: Array<{ hostname: string; pathname: string }> = [];
-  for (const match of text.matchAll(HTTP_URL_PATTERN)) {
-    try {
-      const raw = match[0].replace(/[.,;:]+$/, "");
-      const url = new URL(raw);
-      redirects.push({
-        hostname: normalizeHostname(url.hostname),
-        pathname: normalizePathname(url.pathname),
-      });
-    } catch {
-      // Ignore tokens that are not valid URLs.
+function longestMarkerPrefixHold(buffer: string): { emit: string; hold: string } {
+  const max = Math.min(buffer.length, MAX_PREFIX_HOLD);
+  for (let length = max; length > 0; length -= 1) {
+    const suffix = buffer.slice(-length);
+    if (MARKER_WITH_LEADING_NEWLINE.startsWith(suffix) || TECHNIQUE_REFUSAL_MARKER.startsWith(suffix)) {
+      return { emit: buffer.slice(0, -length), hold: suffix };
     }
   }
-  return redirects;
+  return { emit: buffer, hold: "" };
 }
 
-function hasExactRedirect(
-  redirects: Array<{ hostname: string; pathname: string }>,
-  pathname: string
-): boolean {
-  const expectedPath = normalizePathname(pathname);
-  return redirects.some(
-    (redirect) => TECHNIQUE_REFUSAL_HOSTS.has(redirect.hostname) && redirect.pathname === expectedPath
-  );
+export function stripTechniqueRefusalMarker(
+  text: string,
+  siteId?: string | null
+): { visible: string; found: boolean } {
+  if (!isTechniqueRefusalSite(siteId)) {
+    return { visible: text, found: false };
+  }
+  return stripMarkerText(text);
 }
 
 export function getTechniqueRefusalSignal(
   fullResponse: string,
   siteId?: string | null
 ): TechniqueRefusalSignal {
-  if (siteId !== TECHNIQUE_REFUSAL_SITE_ID) {
+  if (!isTechniqueRefusalSite(siteId)) {
     return { isTechniqueRefusal: false };
   }
   if (typeof fullResponse !== "string" || fullResponse.length === 0) {
     return { isTechniqueRefusal: false };
   }
-
-  const redirects = extractRedirects(fullResponse);
-  const isKriyaRefusal = hasExactRedirect(redirects, KRIYA_REDIRECT_PATH);
-  const isOtherTechniqueRefusal =
-    hasExactRedirect(redirects, CONTACT_REDIRECT_PATH) && hasExactRedirect(redirects, ASK_REDIRECT_PATH);
-
-  return { isTechniqueRefusal: isKriyaRefusal || isOtherTechniqueRefusal };
+  return { isTechniqueRefusal: fullResponse.includes(TECHNIQUE_REFUSAL_MARKER) };
 }
 
 export function isTechniqueRefusal(fullResponse: string, siteId?: string | null): boolean {
   return getTechniqueRefusalSignal(fullResponse, siteId).isTechniqueRefusal;
+}
+
+export class TechniqueRefusalStreamFilter {
+  private held = "";
+  private detected = false;
+  private readonly enabled: boolean;
+
+  constructor(siteId?: string | null) {
+    this.enabled = isTechniqueRefusalSite(siteId);
+  }
+
+  reset(): void {
+    this.held = "";
+    this.detected = false;
+  }
+
+  isTechniqueRefusal(): boolean {
+    return this.detected;
+  }
+
+  push(chunk: string): string {
+    if (!this.enabled) {
+      return chunk;
+    }
+    if (!chunk) {
+      return "";
+    }
+    this.held += chunk;
+    return this.flushReady();
+  }
+
+  finish(): string {
+    if (!this.enabled) {
+      const leftover = this.held;
+      this.held = "";
+      return leftover;
+    }
+    const leftover = this.held;
+    this.held = "";
+    return this.stripAndDetect(leftover);
+  }
+
+  consumeComplete(text: string): string {
+    this.held = "";
+    if (!this.enabled) {
+      return text;
+    }
+    return this.stripAndDetect(text);
+  }
+
+  private flushReady(): string {
+    if (this.held.includes(TECHNIQUE_REFUSAL_MARKER)) {
+      this.held = this.stripAndDetect(this.held);
+    }
+    const { emit, hold } = longestMarkerPrefixHold(this.held);
+    this.held = hold;
+    return emit;
+  }
+
+  private stripAndDetect(text: string): string {
+    const { visible, found } = stripMarkerText(text);
+    if (found) {
+      this.detected = true;
+    }
+    return visible;
+  }
 }
