@@ -2619,7 +2619,7 @@ export async function setupAndExecuteLanguageModelChain(
 
       // Location queries and technique refusals skip Go deeper/broader/daily-life pills.
       let suggestionsPromise: Promise<TypedSuggestion[]> = Promise.resolve([]);
-      const techniqueRefusalSignal = getTechniqueRefusalSignal(fullResponse);
+      const techniqueRefusalSignal = getTechniqueRefusalSignal(fullResponse, siteConfig?.siteId);
       if (!isLocationQuery && !techniqueRefusalSignal.isTechniqueRefusal) {
         if (timingMetrics) {
           timingMetrics.suggestionsGenerationStart = Date.now();

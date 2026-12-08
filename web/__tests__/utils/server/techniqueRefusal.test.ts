@@ -2,7 +2,11 @@
 
 import fs from "fs";
 import path from "path";
-import { getTechniqueRefusalSignal, isTechniqueRefusal } from "@/utils/server/techniqueRefusal";
+import {
+  getTechniqueRefusalSignal,
+  isTechniqueRefusal,
+  TECHNIQUE_REFUSAL_SITE_ID,
+} from "@/utils/server/techniqueRefusal";
 
 function readAnandaBasePrompt(): string {
   const promptPath = path.join(process.cwd(), "site-config/prompts/ananda-base.txt");
@@ -61,45 +65,103 @@ function markdownLinkForPath(text: string, pathPart: string): string {
   return match[0];
 }
 
+function readPublicSitePrompt(): string {
+  const promptPath = path.join(
+    process.cwd(),
+    "site-config/prompts",
+    `${TECHNIQUE_REFUSAL_SITE_ID}-public-base.txt`
+  );
+  return fs.readFileSync(promptPath, "utf-8");
+}
+
+function markdownHref(markdownLink: string): URL {
+  const match = markdownLink.match(/\((https?:\/\/[^)]+)\)/);
+  if (!match) {
+    throw new Error(`Expected a markdown href in ${markdownLink}`);
+  }
+  return new URL(match[1]);
+}
+
+function markdownLinkForExactPath(text: string, exactPath: string): string {
+  const expected = exactPath.endsWith("/") ? exactPath : `${exactPath}/`;
+  const match = [...text.matchAll(/\[[^\]]*\]\(https?:\/\/[^)]+\)/g)].find((item) => {
+    try {
+      const parsed = markdownHref(item[0]);
+      const pathname = parsed.pathname.endsWith("/") ? parsed.pathname : `${parsed.pathname}/`;
+      return pathname === expected;
+    } catch {
+      return false;
+    }
+  });
+  if (!match) {
+    throw new Error(`Expected a markdown link whose path is ${exactPath}`);
+  }
+  return match[0];
+}
+
+function markdownLinkForAskArticle(text: string): string {
+  const match = [...text.matchAll(/\[[^\]]*\]\(https?:\/\/[^)]+\)/g)].find((item) => {
+    try {
+      const parsed = markdownHref(item[0]);
+      const pathname = parsed.pathname.endsWith("/") ? parsed.pathname : `${parsed.pathname}/`;
+      return pathname.startsWith("/ask/") && pathname !== "/ask/";
+    } catch {
+      return false;
+    }
+  });
+  if (!match) {
+    throw new Error("Expected a markdown link whose path is /ask/<article>/");
+  }
+  return match[0];
+}
+
+function withOtherHost(markdownLink: string, hostname = "example.com"): string {
+  const parsed = markdownHref(markdownLink);
+  parsed.hostname = hostname;
+  const labelEnd = markdownLink.indexOf("]");
+  const label = markdownLink.slice(1, labelEnd);
+  return `[${label}](${parsed.href})`;
+}
+
 describe("isTechniqueRefusal", () => {
   it("returns true for the live Kriya refusal template with the sources sentence", () => {
     const { kriyaWithSources } = liveRefusalTemplates();
-    expect(isTechniqueRefusal(kriyaWithSources)).toBe(true);
+    expect(isTechniqueRefusal(kriyaWithSources, TECHNIQUE_REFUSAL_SITE_ID)).toBe(true);
   });
 
   it("returns true for the live Kriya refusal template without the sources sentence", () => {
     const { kriyaWithoutSources } = liveRefusalTemplates();
-    expect(isTechniqueRefusal(kriyaWithoutSources)).toBe(true);
+    expect(isTechniqueRefusal(kriyaWithoutSources, TECHNIQUE_REFUSAL_SITE_ID)).toBe(true);
   });
 
   it("returns true for the live other-technique refusal with Hong-Sau and the sources sentence", () => {
     const { otherWithSources } = liveRefusalTemplates();
     expect(otherWithSources).toContain("[technique name]");
-    expect(isTechniqueRefusal(fillTechniqueName(otherWithSources))).toBe(true);
+    expect(isTechniqueRefusal(fillTechniqueName(otherWithSources), TECHNIQUE_REFUSAL_SITE_ID)).toBe(true);
   });
 
   it("returns true for the live other-technique refusal with Hong-Sau without the sources sentence", () => {
     const { otherWithoutSources } = liveRefusalTemplates();
     expect(otherWithoutSources).toContain("[technique name]");
-    expect(isTechniqueRefusal(fillTechniqueName(otherWithoutSources))).toBe(true);
+    expect(isTechniqueRefusal(fillTechniqueName(otherWithoutSources), TECHNIQUE_REFUSAL_SITE_ID)).toBe(true);
   });
 
   it("returns false for a counted breathing answer that is not a technique refusal", () => {
     const countedBreathingAnswer =
       "Counted breathing is a simple way to settle attention. Sit upright, breathe naturally, and count each exhalation from one to ten, then begin again. This practice is available to anyone.";
     expect(countedBreathingAnswer.startsWith("I can't teach or explain")).toBe(false);
-    expect(isTechniqueRefusal(countedBreathingAnswer)).toBe(false);
+    expect(isTechniqueRefusal(countedBreathingAnswer, TECHNIQUE_REFUSAL_SITE_ID)).toBe(false);
   });
 
   it("returns false for a normal high-level history answer", () => {
     const historyAnswer =
       "Kriya Yoga is an advanced path that is received by initiation. Master taught meditation for God-realization.";
-    expect(isTechniqueRefusal(historyAnswer)).toBe(false);
+    expect(isTechniqueRefusal(historyAnswer, TECHNIQUE_REFUSAL_SITE_ID)).toBe(false);
   });
 
   it("sets the signal for an English refusal", () => {
     const { kriyaWithoutSources } = liveRefusalTemplates();
-    expect(isTechniqueRefusal(kriyaWithoutSources)).toBe(true);
+    expect(isTechniqueRefusal(kriyaWithoutSources, TECHNIQUE_REFUSAL_SITE_ID)).toBe(true);
   });
 
   it("sets the signal for a Spanish refusal that keeps the redirect URL", () => {
@@ -108,7 +170,7 @@ describe("isTechniqueRefusal", () => {
     const spanishRefusal =
       `No puedo enseñar ni explicar los detalles de práctica de Kriya o Maha Mudra aquí. ` +
       `Para orientación, visita ${link}.`;
-    expect(isTechniqueRefusal(spanishRefusal)).toBe(true);
+    expect(isTechniqueRefusal(spanishRefusal, TECHNIQUE_REFUSAL_SITE_ID)).toBe(true);
   });
 
   it("sets the signal for an Italian refusal that keeps the redirect URL", () => {
@@ -119,7 +181,7 @@ describe("isTechniqueRefusal", () => {
     const italianRefusal =
       `Non posso insegnare né spiegare i dettagli di pratica di Hong-Sau qui. ` +
       `Per guida, ${contactLink} oppure visita ${askLink}.`;
-    expect(isTechniqueRefusal(italianRefusal)).toBe(true);
+    expect(isTechniqueRefusal(italianRefusal, TECHNIQUE_REFUSAL_SITE_ID)).toBe(true);
   });
 
   it("sets the signal when a refusal opens with Dear friend, and uses a comma", () => {
@@ -130,7 +192,7 @@ describe("isTechniqueRefusal", () => {
       `including posture. For guidance, please visit ${link}.`;
     expect(dearFriendRefusal.startsWith("Dear friend,")).toBe(true);
     expect(dearFriendRefusal).toContain("practice details here,");
-    expect(isTechniqueRefusal(dearFriendRefusal)).toBe(true);
+    expect(isTechniqueRefusal(dearFriendRefusal, TECHNIQUE_REFUSAL_SITE_ID)).toBe(true);
   });
 
   it("does not set the signal for a normal answer that uses the old phrase words", () => {
@@ -140,7 +202,54 @@ describe("isTechniqueRefusal", () => {
     expect(phraseWordsAnswer).toContain("teach");
     expect(phraseWordsAnswer).toContain("explain");
     expect(phraseWordsAnswer).toContain("practice details here");
-    expect(isTechniqueRefusal(phraseWordsAnswer)).toBe(false);
+    expect(isTechniqueRefusal(phraseWordsAnswer, TECHNIQUE_REFUSAL_SITE_ID)).toBe(false);
+  });
+
+  it("does not set the signal for a public-site style normal answer with contact-us and Ask the Experts", () => {
+    const publicPrompt = readPublicSitePrompt();
+    const contactLink = markdownLinkForExactPath(publicPrompt, "/contact-us/");
+    const askLink = markdownLinkForExactPath(publicPrompt, "/ask/");
+    expect(markdownHref(contactLink).pathname.replace(/\/?$/, "/")).toBe("/contact-us/");
+    expect(markdownHref(askLink).pathname.replace(/\/?$/, "/")).toBe("/ask/");
+    const publicAnswer =
+      `For private guidance, please ${contactLink}. For public questions, you can visit ${askLink}.`;
+    const publicSiteId = `${TECHNIQUE_REFUSAL_SITE_ID}-public`;
+    expect(isTechniqueRefusal(publicAnswer, publicSiteId)).toBe(false);
+  });
+
+  it("does not count an /ask/<article>/ link as the Ask the Experts redirect", () => {
+    const publicPrompt = readPublicSitePrompt();
+    const contactLink = markdownLinkForExactPath(publicPrompt, "/contact-us/");
+    const articleLink = markdownLinkForAskArticle(publicPrompt);
+    const articlePath = markdownHref(articleLink).pathname;
+    expect(articlePath.replace(/\/?$/, "/")).not.toBe("/ask/");
+    const answer = `For private guidance, please ${contactLink}. See also ${articleLink}.`;
+    expect(isTechniqueRefusal(answer, TECHNIQUE_REFUSAL_SITE_ID)).toBe(false);
+  });
+
+  it("does not count the same paths on a different host", () => {
+    const { kriyaWithoutSources, otherWithoutSources } = liveRefusalTemplates();
+    const kriyaLink = withOtherHost(firstMarkdownLink(kriyaWithoutSources));
+    expect(markdownHref(kriyaLink).hostname).toBe("example.com");
+    expect(isTechniqueRefusal(`Please visit ${kriyaLink}.`, TECHNIQUE_REFUSAL_SITE_ID)).toBe(false);
+
+    const filled = fillTechniqueName(otherWithoutSources);
+    const contactLink = withOtherHost(markdownLinkForExactPath(filled, "/contact-us/"));
+    const askLink = withOtherHost(markdownLinkForExactPath(filled, "/ask/"));
+    const otherHostAnswer = `For guidance, please ${contactLink} or visit ${askLink}.`;
+    expect(isTechniqueRefusal(otherHostAnswer, TECHNIQUE_REFUSAL_SITE_ID)).toBe(false);
+  });
+
+  it("pins kriyaban login-help as a refusal because it uses the same exact URL as the refusal template", () => {
+    const { kriyaWithoutSources } = liveRefusalTemplates();
+    const link = firstMarkdownLink(kriyaWithoutSources);
+    const loginHelp =
+      "1. Go to the site and click Log In in the upper right corner.\n" +
+      "2. Enter your username and password from your online courses account.\n" +
+      "3. On your personal account page, click the Kriya Yoga button.\n" +
+      "4. Open the Kriyaban Support Website from the link under Your access.\n" +
+      `You may also open ${link}.`;
+    expect(isTechniqueRefusal(loginHelp, TECHNIQUE_REFUSAL_SITE_ID)).toBe(true);
   });
 });
 
@@ -148,10 +257,11 @@ describe("follow-up suggestion generation gate", () => {
   function startFollowUpSuggestions(
     isLocationQuery: boolean,
     fullResponse: string,
-    generateFollowUpSuggestions: jest.Mock
+    generateFollowUpSuggestions: jest.Mock,
+    siteId: string | null = TECHNIQUE_REFUSAL_SITE_ID
   ): Promise<unknown[]> {
     let suggestionsPromise: Promise<unknown[]> = Promise.resolve([]);
-    const techniqueRefusalSignal = getTechniqueRefusalSignal(fullResponse);
+    const techniqueRefusalSignal = getTechniqueRefusalSignal(fullResponse, siteId);
     if (!isLocationQuery && !techniqueRefusalSignal.isTechniqueRefusal) {
       suggestionsPromise = generateFollowUpSuggestions();
     }
@@ -205,6 +315,26 @@ describe("follow-up suggestion generation gate", () => {
     expect(suggestions).toEqual([]);
   });
 
+  it("still can run generateFollowUpSuggestions for a public-site style normal answer", async () => {
+    const publicPrompt = readPublicSitePrompt();
+    const contactLink = markdownLinkForExactPath(publicPrompt, "/contact-us/");
+    const askLink = markdownLinkForExactPath(publicPrompt, "/ask/");
+    const publicAnswer =
+      `For private guidance, please ${contactLink}. For public questions, you can visit ${askLink}.`;
+    const generateFollowUpSuggestions = jest.fn().mockResolvedValue([{ text: "chip" }]);
+    const publicSiteId = `${TECHNIQUE_REFUSAL_SITE_ID}-public`;
+
+    const suggestions = await startFollowUpSuggestions(
+      false,
+      publicAnswer,
+      generateFollowUpSuggestions,
+      publicSiteId
+    );
+
+    expect(generateFollowUpSuggestions).toHaveBeenCalledTimes(1);
+    expect(suggestions).toEqual([{ text: "chip" }]);
+  });
+
   it("still can run generateFollowUpSuggestions for a normal answer that uses the old phrase words", async () => {
     const phraseWordsAnswer =
       "I can't teach or explain the full history, and you will not find practice details here. " +
@@ -219,7 +349,9 @@ describe("follow-up suggestion generation gate", () => {
 
   it("uses the technique refusal signal at the makechain follow-up gate", () => {
     const makechainSource = fs.readFileSync(path.join(process.cwd(), "src/utils/server/makechain.ts"), "utf-8");
-    expect(makechainSource).toContain("const techniqueRefusalSignal = getTechniqueRefusalSignal(fullResponse);");
+    expect(makechainSource).toContain(
+      "const techniqueRefusalSignal = getTechniqueRefusalSignal(fullResponse, siteConfig?.siteId);"
+    );
     expect(makechainSource).toContain("if (!isLocationQuery && !techniqueRefusalSignal.isTechniqueRefusal)");
   });
 
@@ -227,5 +359,6 @@ describe("follow-up suggestion generation gate", () => {
     const source = fs.readFileSync(path.join(process.cwd(), "src/utils/server/techniqueRefusal.ts"), "utf-8");
     expect(source).not.toContain("I can't teach or explain");
     expect(source).not.toContain("practice details here.");
+    expect(source).toContain("redirect.pathname === expectedPath");
   });
 });
