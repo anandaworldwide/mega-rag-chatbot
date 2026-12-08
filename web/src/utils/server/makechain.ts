@@ -60,7 +60,7 @@ import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 import { Readable } from "stream";
 import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { initializeLocationIntentDetector, hasLocationIntentAsync } from "@/utils/server/locationIntentDetector";
-import { isTechniqueRefusal } from "@/utils/server/techniqueRefusal";
+import { getTechniqueRefusalSignal } from "@/utils/server/techniqueRefusal";
 import { PineconeStore } from "@langchain/pinecone";
 import { TypedSuggestion } from "@/types/Suggestion";
 import { v4 as uuidv4 } from "uuid";
@@ -2619,7 +2619,8 @@ export async function setupAndExecuteLanguageModelChain(
 
       // Location queries and technique refusals skip Go deeper/broader/daily-life pills.
       let suggestionsPromise: Promise<TypedSuggestion[]> = Promise.resolve([]);
-      if (!isLocationQuery && !isTechniqueRefusal(fullResponse)) {
+      const techniqueRefusalSignal = getTechniqueRefusalSignal(fullResponse);
+      if (!isLocationQuery && !techniqueRefusalSignal.isTechniqueRefusal) {
         if (timingMetrics) {
           timingMetrics.suggestionsGenerationStart = Date.now();
         }
