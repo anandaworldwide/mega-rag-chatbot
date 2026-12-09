@@ -14,64 +14,88 @@
  * when it is not the marker.
  */
 
-export type TechniqueRefusalSignal = {
-  isTechniqueRefusal: boolean;
-};
-
 export const TECHNIQUE_REFUSAL_SITE_ID = "ananda"; // pragma: allowlist secret
 export const TECHNIQUE_REFUSAL_MARKER = "[[TECHNIQUE_REFUSAL]]";
 
-const MARKER_WITH_LEADING_NEWLINE = `\n${TECHNIQUE_REFUSAL_MARKER}`;
-const MAX_PREFIX_HOLD = MARKER_WITH_LEADING_NEWLINE.length;
-const MARKER_PATTERN = /\s*\[\[TECHNIQUE_REFUSAL\]\]\s*/g;
+const MARKER_BODY = "TECHNIQUE_REFUSAL";
+const BARE_MARKER = `[[${MARKER_BODY}]]`;
+const BOLD_MARKER = `**${BARE_MARKER}**`;
+const TICK_MARKER = `\`${BARE_MARKER}\``;
+const MARKER_FORMS = [BARE_MARKER, BOLD_MARKER, TICK_MARKER];
+const PREFIX_CANDIDATES = MARKER_FORMS.flatMap((form) => [form, `\n${form}`]);
+const MAX_PREFIX_HOLD = Math.max(...PREFIX_CANDIDATES.map((form) => form.length));
+
+const MARKER_TOKEN_PATTERN = /(?:\*\*)?`?\[\[TECHNIQUE_REFUSAL\]\]`?(?:\*\*)?/gi;
 
 function isTechniqueRefusalSite(siteId?: string | null): boolean {
   return siteId === TECHNIQUE_REFUSAL_SITE_ID;
 }
 
-function stripMarkerText(text: string): { visible: string; found: boolean } {
-  if (typeof text !== "string" || !text.includes(TECHNIQUE_REFUSAL_MARKER)) {
-    return { visible: text, found: false };
+function containsMarker(text: string): boolean {
+  MARKER_TOKEN_PATTERN.lastIndex = 0;
+  return MARKER_TOKEN_PATTERN.test(text);
+}
+
+function markerParts(text: string): string[] {
+  MARKER_TOKEN_PATTERN.lastIndex = 0;
+  const parts: string[] = [];
+  let lastIndex = 0;
+  for (const match of text.matchAll(MARKER_TOKEN_PATTERN)) {
+    const index = match.index ?? 0;
+    parts.push(text.slice(lastIndex, index));
+    lastIndex = index + match[0].length;
   }
-  return { visible: text.replace(MARKER_PATTERN, ""), found: true };
+  parts.push(text.slice(lastIndex));
+  return parts;
+}
+
+function isMarkerPrefix(suffix: string): boolean {
+  if (!suffix) {
+    return false;
+  }
+  const lower = suffix.toLowerCase();
+  return PREFIX_CANDIDATES.some((form) => form.toLowerCase().startsWith(lower) && suffix.length <= form.length);
 }
 
 function longestMarkerPrefixHold(buffer: string): { emit: string; hold: string } {
   const max = Math.min(buffer.length, MAX_PREFIX_HOLD);
   for (let length = max; length > 0; length -= 1) {
     const suffix = buffer.slice(-length);
-    if (MARKER_WITH_LEADING_NEWLINE.startsWith(suffix) || TECHNIQUE_REFUSAL_MARKER.startsWith(suffix)) {
+    if (isMarkerPrefix(suffix)) {
       return { emit: buffer.slice(0, -length), hold: suffix };
     }
   }
   return { emit: buffer, hold: "" };
 }
 
-export function stripTechniqueRefusalMarker(
-  text: string,
-  siteId?: string | null
-): { visible: string; found: boolean } {
-  if (!isTechniqueRefusalSite(siteId)) {
+function stripMarkerText(text: string): { visible: string; found: boolean } {
+  if (typeof text !== "string" || text.length === 0 || !containsMarker(text)) {
     return { visible: text, found: false };
   }
-  return stripMarkerText(text);
-}
 
-export function getTechniqueRefusalSignal(
-  fullResponse: string,
-  siteId?: string | null
-): TechniqueRefusalSignal {
-  if (!isTechniqueRefusalSite(siteId)) {
-    return { isTechniqueRefusal: false };
-  }
-  if (typeof fullResponse !== "string" || fullResponse.length === 0) {
-    return { isTechniqueRefusal: false };
-  }
-  return { isTechniqueRefusal: fullResponse.includes(TECHNIQUE_REFUSAL_MARKER) };
-}
+  const parts = markerParts(text);
+  const trailing = parts[parts.length - 1] ?? "";
+  const endedWithMarker = trailing.trim() === "";
 
-export function isTechniqueRefusal(fullResponse: string, siteId?: string | null): boolean {
-  return getTechniqueRefusalSignal(fullResponse, siteId).isTechniqueRefusal;
+  let visible = parts[0] ?? "";
+  for (let index = 1; index < parts.length; index += 1) {
+    const right = parts[index] ?? "";
+    const rightCore = right.replace(/^\s+/u, "");
+    if (!rightCore) {
+      visible = visible.replace(/\s+$/u, "");
+      continue;
+    }
+    const leftWs = visible.match(/\s+$/u)?.[0] ?? "";
+    const rightWs = right.match(/^\s+/u)?.[0] ?? "";
+    const leftCore = visible.slice(0, visible.length - leftWs.length);
+    const separator = leftWs.includes("\n") || rightWs.includes("\n") ? "\n" : " ";
+    visible = `${leftCore}${separator}${rightCore}`;
+  }
+
+  if (endedWithMarker) {
+    visible = visible.replace(/\s+$/u, "");
+  }
+  return { visible, found: true };
 }
 
 export class TechniqueRefusalStreamFilter {
@@ -123,7 +147,7 @@ export class TechniqueRefusalStreamFilter {
   }
 
   private flushReady(): string {
-    if (this.held.includes(TECHNIQUE_REFUSAL_MARKER)) {
+    if (containsMarker(this.held)) {
       this.held = this.stripAndDetect(this.held);
     }
     const { emit, hold } = longestMarkerPrefixHold(this.held);
