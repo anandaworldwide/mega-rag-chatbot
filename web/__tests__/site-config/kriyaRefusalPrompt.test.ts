@@ -84,4 +84,24 @@ describe("Luca Kriya refusal prompt", () => {
     expect(prompt).toContain("https://www.ananda.org/ask/");
     expect(prompt).toContain("I can't teach or explain [technique name] practice details here.");
   });
+
+  it("adds a hidden refusal marker instruction and does not add it to login help", () => {
+    const prompt = readAnandaBasePrompt(); // pragma: allowlist secret
+    const marker = "[[TECHNIQUE_REFUSAL]]";
+    const quotedTemplates = [...prompt.matchAll(/"(I can't teach or explain [^"]+)"/g)].map((match) => match[1]);
+
+    expect(quotedTemplates).toHaveLength(4);
+    for (const template of quotedTemplates) {
+      expect(template).not.toContain(marker);
+    }
+
+    expect(prompt).toContain("always end the answer with this marker on its own last line");
+    expect(prompt).toContain(marker);
+
+    const loginHeading = "## Kriyaban Support Website";
+    const loginSection = prompt.slice(prompt.indexOf(loginHeading));
+    expect(prompt.indexOf(loginHeading)).toBeGreaterThan(0);
+    expect(loginSection).not.toContain(marker);
+    expect(prompt).toContain("Do not add this marker to any other answer, including login help");
+  });
 });
