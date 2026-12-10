@@ -21,11 +21,16 @@ export interface StreamingResponseData {
   suppressSources?: boolean; // Flag to indicate sources were intentionally suppressed (answer from system prompt only)
   type?: string; // Error type for specific error handling (e.g., "firestore_index_error")
   isBuilding?: boolean; // Flag to indicate if Firestore indexes are currently building
+  requestId?: string;
+  clientRequestId?: string;
   timing?: {
     ttfb?: number;
     total?: number;
     tokensPerSecond?: number;
     totalTokens?: number;
+    totalCharacters?: number;
+    completionTokens?: number;
+    isBlobTurn?: boolean;
     firstTokenGenerated?: number;
   };
   suggestions?: TypedSuggestion[]; // Follow-up question suggestions (deeper / apply / broader)

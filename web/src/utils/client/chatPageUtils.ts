@@ -78,7 +78,7 @@ export function formatTimingMetricsDisplay(timingMetrics: TimingMetricsDisplayIn
   if (ttfb === undefined || tokensPerSecond === undefined) return null;
 
   const ttfbSecs = (ttfb / 1000).toFixed(2);
-  return `${ttfbSecs} secs to first character, then ${tokensPerSecond} chars/sec streamed`;
+  return `${ttfbSecs} secs to first character, then ${tokensPerSecond} tokens/sec streamed`;
 }
 
 export function generateChatPageTitle(conversationTitle: string | null, siteName: string): string {

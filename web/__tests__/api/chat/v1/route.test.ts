@@ -1295,7 +1295,7 @@ describe("Retry Mechanism", () => {
     /**
      * Guards the geo TTFB fix: a status event (e.g. "Searching locations...") must not be
      * treated as the first streamed byte. TTFB starts on the first real answer token, and
-     * status frames contribute nothing to totalTokens.
+     * status frames contribute nothing to totalCharacters.
      */
     test("status events do not start TTFB or count toward streamed tokens", async () => {
       mockFirestoreAdd.mockResolvedValueOnce({ id: "saved-doc-geo" });
@@ -1339,9 +1339,11 @@ describe("Retry Mechanism", () => {
       const tokenTiming = events[tokenIndex].timing as { ttfb?: number } | undefined;
       expect(tokenTiming?.ttfb).toBeGreaterThanOrEqual(0);
 
-      // Streamed token count excludes the status frame entirely
-      const doneTiming = doneEvent?.timing as { totalTokens?: number } | undefined;
-      expect(doneTiming?.totalTokens).toBe("Hello".length);
+      // Streamed character count excludes the status frame entirely.
+      // totalTokens is provider completion tokens (0 in this mock).
+      const doneTiming = doneEvent?.timing as { totalTokens?: number; totalCharacters?: number } | undefined;
+      expect(doneTiming?.totalCharacters).toBe("Hello".length);
+      expect(doneTiming?.totalTokens).toBe(0);
     });
 
     /**

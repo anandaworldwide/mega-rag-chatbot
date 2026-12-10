@@ -139,12 +139,25 @@ describe("ttfbMetrics", () => {
         completionTokens: 40,
         reasoningTokens: 25,
       },
+      requestId: "abc123",
+      clientRequestId: "423e4567-e89b-42d3-a456-426614174000",
+      questionHash: "aaaaaaaaaaaa",
+      isBlobTurn: false,
+      totalCharacters: 180,
+      tokensPerSecond: 50,
+      spanFields: { authStartMs: 0, authEndMs: 12, authMs: 12 },
     });
     expect(payload.experiment).toBe("baseline");
     expect(payload.answerModelWaitMs).toBe(3300);
     expect(payload.systemPromptTokens).toBe(21000);
     expect(payload.cachePromptLayout).toBe(true);
     expect(payload.curbRetrievalTools).toBe(true);
+    expect(payload.requestId).toBe("abc123");
+    expect(payload.clientRequestId).toBe("423e4567-e89b-42d3-a456-426614174000");
+    expect(payload.questionHash).toBe("aaaaaaaaaaaa");
+    expect(payload.source).toBe("server");
+    expect(payload.authMs).toBe(12);
+    expect(JSON.stringify(payload)).not.toContain("What is karma");
   });
 
   test("appendTtfbMetricsFile writes JSONL in local development", () => {
@@ -167,6 +180,8 @@ describe("ttfbMetrics", () => {
         splits: {},
         promptSizes: {},
         usage: {},
+        requestId: "local-req",
+        questionHash: "bbbbbbbbbbbb",
       });
       appendTtfbMetricsFile(payload);
       const filePath = path.join(tmpRoot, "tmp", "ttfb-metrics.jsonl");
@@ -200,6 +215,8 @@ describe("ttfbMetrics", () => {
           splits: {},
           promptSizes: {},
           usage: {},
+          requestId: "local-req",
+          questionHash: "cccccccccccc",
         })
       );
       expect(fs.existsSync(path.join(tmpRoot, "tmp", "ttfb-metrics.jsonl"))).toBe(false);

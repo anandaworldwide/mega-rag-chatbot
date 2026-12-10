@@ -56,6 +56,7 @@ import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { TypedSuggestion } from "@/types/Suggestion";
 import { SudoProvider, useSudo } from "@/contexts/SudoContext";
 import { fetchWithAuth, isAuthenticated, initializeTokenManager } from "@/utils/client/tokenManager";
+import { createBrowserTtfbSession, type BrowserTtfbSession } from "@/utils/client/browserTtfb";
 import { getChatUuid } from "@/utils/client/uuid";
 import { ensureVisitorUuidReady } from "@/utils/client/profileUuidSync";
 import { ConversationNotFoundError, loadConversationByConvId } from "@/utils/client/conversationLoader";
@@ -979,6 +980,13 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
   // Pin SSE model events to the in-flight answer (not the greeting) when model arrives before React flushes state
   const streamingAnswerIndexRef = useRef<number | null>(null);
   const pendingStreamModelRef = useRef<string | null>(null);
+  const browserTtfbSessionRef = useRef<BrowserTtfbSession | null>(null);
+
+  const beginBrowserTtfbSession = () => {
+    const session = createBrowserTtfbSession();
+    browserTtfbSessionRef.current = session;
+    return session;
+  };
 
   // State for editing questions
   const [editingMessageIndex, setEditingMessageIndex] = useState<number | null>(null);
@@ -1202,6 +1210,8 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       if (data.log) {
         console.log("[BACKEND]", data.log);
       }
+
+      browserTtfbSessionRef.current?.noteSseData(data);
 
       if (data.titleScopeSuggestions) {
         setTitleScopeSuggestions(data.titleScopeSuggestions);
@@ -1628,6 +1638,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         );
       }
 
+      const ttfbSession = beginBrowserTtfbSession();
       const response = await fetchWithAuth("/api/chat/v1", {
         method: "POST",
         headers: {
@@ -1645,6 +1656,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
           sourceCount: sourceCountRef.current,
           uuid: getChatUuid(),
           convId: currentConvIdRef.current, // Pass current conversation ID for follow-ups
+          clientRequestId: ttfbSession.clientRequestId,
         }),
         signal: newAbortController.signal,
       });
@@ -1992,6 +2004,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       try {
         const newAbortController = new AbortController();
         setAbortController(newAbortController);
+        const ttfbSession = beginBrowserTtfbSession();
         const response = await fetchWithAuth("/api/chat/v1", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -2008,6 +2021,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
             temporarySession: temporarySession,
             uuid: getChatUuid(),
             convId: currentConvIdRef.current,
+            clientRequestId: ttfbSession.clientRequestId,
           }),
           signal: newAbortController.signal,
         });
@@ -2044,6 +2058,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
           }
           try {
             const data = parseSseDataLine(line) as StreamingResponseData;
+            browserTtfbSessionRef.current?.noteSseData(data);
 
             if (data.filterConflict) {
               const filterConflict = data.filterConflict;
@@ -2382,6 +2397,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         const newAbortController = new AbortController();
         setAbortController(newAbortController);
 
+        const ttfbSession = beginBrowserTtfbSession();
         const response = await fetchWithAuth("/api/chat/v1", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -2398,6 +2414,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
             sourceCount: sourceCountRef.current,
             uuid: getChatUuid(),
             convId: currentConvIdRef.current,
+            clientRequestId: ttfbSession.clientRequestId,
           }),
           signal: newAbortController.signal,
         });
@@ -2439,6 +2456,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
           }
           try {
             const data = parseSseDataLine(line) as StreamingResponseData;
+            browserTtfbSessionRef.current?.noteSseData(data);
 
             if (data.filterConflict) {
               const filterConflict = data.filterConflict;

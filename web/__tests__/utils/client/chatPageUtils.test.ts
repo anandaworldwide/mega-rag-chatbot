@@ -115,7 +115,7 @@ describe("buildFilterExplicitnessPayload", () => {
 describe("formatTimingMetricsDisplay", () => {
   it("formats complete timing metrics", () => {
     expect(formatTimingMetricsDisplay({ ttfb: 1500, tokensPerSecond: 50 })).toBe(
-      "1.50 secs to first character, then 50 chars/sec streamed"
+      "1.50 secs to first character, then 50 tokens/sec streamed"
     );
   });
 

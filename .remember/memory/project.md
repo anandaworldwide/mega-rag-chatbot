@@ -523,7 +523,12 @@ except ImportError:
   to `low` for TTFB (`GROK_REASONING_EFFORT`; override to `medium`/`high` if needed).
 - **TTFB measurement**: Chat logs a grep-friendly `[TTFB_METRICS] {...}` JSON line with splits
   (`geoIntentMs`, `promptLoadMs`, `rephraseMs`, `retrievalMs`, `answerModelWaitMs`, tool rounds, prompt size
-  estimates, provider cached/reasoning tokens). Label runs with `TTFB_EXPERIMENT` (default `baseline`).
+  estimates, provider cached/reasoning tokens). Join keys: `requestId` (last `::` segment of `x-vercel-id`),
+  `clientRequestId`, `questionHash` (first 12 hex of SHA-256 of trimmed question; never log question text).
+  Setup spans: `auth`, `rateLimit`, `access`, `uuid`, `lock`, `titleScope`, `pinecone` (each has
+  `{name}StartMs`/`{name}EndMs`/`{name}Ms`). `tokensPerSecond` is provider completion tokens /
+  (lastTokenTime - firstTokenTime); blob turns (`isBlobTurn`) are one-chunk answers. Browser TTFB is a
+  second line with `source: "browser"` and `browserTtfbMs`. Label runs with `TTFB_EXPERIMENT` (default `baseline`).
   Cache-friendly prompt layout and answer-first retrieval-tool guidance are **always on in code**
   (stable system + variable human; `x-grok-conv-id` via `promptCacheKey` when using xAI; tools still bind). Rollback is a
   code change, not env flags. Over-curb check harness: `web/scripts/retrieval-curb-quality.mjs`.

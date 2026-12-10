@@ -39,6 +39,8 @@ import {
   isCachePromptLayoutEnabled,
   stripVariablePromptPlaceholders,
 } from "@/utils/server/ttfbMetrics";
+import { markSpanEnd, markSpanStart } from "@/utils/server/requestSpanRecorder";
+import { computeStreamRate } from "@/utils/server/streamRate";
 
 /** Fast OpenAI model used for geo tool selection + formatting when the primary model is Anthropic. */
 export const GEO_FAST_MODEL = "gpt-4.1-mini";
@@ -665,6 +667,7 @@ export const makeChain = async (
 
     if (!isDraftingQuery && originalQuestion && siteConfig?.enableGeoAwareness && geoTools.length > 0) {
       const intentDetectionStart = Date.now();
+      markSpanStart(timingMetrics, "geoIntent");
       try {
         // Author-content intent wins. Place cues enable geo only when that intent is absent.
         shouldUseGeoTools = shouldSkipGeoForAuthorContent(originalQuestion, siteConfig)
@@ -679,6 +682,7 @@ export const makeChain = async (
         if (timingMetrics) {
           timingMetrics.geoIntentMs = locationIntentLatency;
         }
+        markSpanEnd(timingMetrics, "geoIntent");
 
         if (shouldUseGeoTools) {
           // 📊 COMPREHENSIVE GEO-AWARENESS LOGGING
@@ -696,6 +700,7 @@ export const makeChain = async (
         if (timingMetrics) {
           timingMetrics.geoIntentMs = locationIntentLatency;
         }
+        markSpanEnd(timingMetrics, "geoIntent");
         console.warn("⚠️ Error in semantic location intent detection:", error);
         console.warn("Falling back to disabled geo-awareness");
 
@@ -866,10 +871,12 @@ Error details: ${errorString}`,
 
   const condenseQuestionPrompt = ChatPromptTemplate.fromTemplate(CONDENSE_TEMPLATE);
   const promptLoadStart = Date.now();
+  markSpanStart(timingMetrics, "promptLoad");
   const fullTemplate = await getFullTemplate(siteId);
   if (timingMetrics) {
     timingMetrics.promptLoadMs = Date.now() - promptLoadStart;
   }
+  markSpanEnd(timingMetrics, "promptLoad");
   const templateWithReplacedVars = fullTemplate.replace(
     /\${(context|chat_history|question|activeFiltersSummary)}/g,
     (match, key) => `{${key}}`
@@ -931,7 +938,9 @@ Error details: ${errorString}`,
   const retrievalSequence = RunnableSequence.from([
     async (input: AnswerChainInput) => {
       const retrievalStart = Date.now();
+      markSpanStart(timingMetrics, "retrieval");
       retrievalReturnedNoDocuments = false;
+      try {
       if (cachedRag?.documents) {
         if (timingMetrics) {
           timingMetrics.retrievalMs = 0;
@@ -1201,6 +1210,9 @@ Error details: ${errorString}`,
         timingMetrics.retrievalMs = Date.now() - retrievalStart;
       }
       return allDocuments;
+      } finally {
+        markSpanEnd(timingMetrics, "retrieval");
+      }
     },
     (docs: Document[]) => {
       const restatedQuestion = capturedRestatedQuestion || originalQuestion || "";
@@ -1390,6 +1402,7 @@ Error details: ${errorString}`,
       if (timingMetrics) {
         timingMetrics.answerModelStart = Date.now();
       }
+      markSpanStart(timingMetrics, "answerModelWait");
       return promptValue;
     },
     answerModel,
@@ -1477,6 +1490,7 @@ Error details: ${errorString}`,
         // Get the reformulated standalone question
         let standaloneQuestion: string;
         const rephraseStart = Date.now();
+        markSpanStart(timingMetrics, "rephrase");
         try {
           if (useAutoAuthorScope && input.chat_history.length > 0) {
             const rephraseResult = await invokeRephraseWithAuthorScope(
@@ -1503,6 +1517,7 @@ Error details: ${errorString}`,
           if (timingMetrics && input.chat_history.length > 0) {
             timingMetrics.rephraseMs = Date.now() - rephraseStart;
           }
+          markSpanEnd(timingMetrics, "rephrase");
         }
 
         if (!temporarySession) {
@@ -1871,6 +1886,7 @@ export async function setupAndExecuteLanguageModelChain(
               timingMetrics.answerModelWaitMs = firstTokenTime - timingMetrics.answerModelStart;
             }
           }
+          markSpanEnd(timingMetrics, "answerModelWait");
           streamingDeadline.touchStreamingActivity();
           sendData({
             token: visible,
@@ -1901,6 +1917,7 @@ export async function setupAndExecuteLanguageModelChain(
               timingMetrics.answerModelWaitMs = firstTokenTime - timingMetrics.answerModelStart;
             }
           }
+          markSpanEnd(timingMetrics, "answerModelWait");
           streamingDeadline.touchStreamingActivity();
           sendData({
             token: leftover,
@@ -2027,6 +2044,7 @@ export async function setupAndExecuteLanguageModelChain(
           isStrippedRemainderTooThin(fullResponse, firstPassWithoutNarration));
       let retrievalRoundHappened = false;
       if (pendingToolCalls.length > 0 || firstPassIsSearchNarration) {
+        markSpanStart(timingMetrics, "retrievalTool");
         console.log("🔧 Starting tool execution loop");
 
         const { executeTool } = await import("./tools");
@@ -2158,6 +2176,7 @@ export async function setupAndExecuteLanguageModelChain(
           if (timingMetrics) {
             timingMetrics.answerModelStart = Date.now();
           }
+          markSpanStart(timingMetrics, "answerModelWait");
 
           const recoveryMessages = [
             new SystemMessage(reinvokeMessages.system),
@@ -2423,6 +2442,7 @@ export async function setupAndExecuteLanguageModelChain(
             if (timingMetrics) {
               timingMetrics.answerModelStart = Date.now();
             }
+            markSpanStart(timingMetrics, "answerModelWait");
 
             const messages = [
               new SystemMessage(systemPrompt),
@@ -2522,6 +2542,7 @@ export async function setupAndExecuteLanguageModelChain(
           result.answer = currentResponse;
           console.log(`✅ Tool execution loop completed after ${iteration} iterations`);
         });
+        markSpanEnd(timingMetrics, "retrievalTool");
       }
 
       // Final answer message (first pass if no tools; post-tool / recovery turn otherwise).
@@ -2539,17 +2560,21 @@ export async function setupAndExecuteLanguageModelChain(
       }
 
       const finalTiming: Partial<TimingMetrics> = {};
+      const streamRate = computeStreamRate({
+        completionTokens: Number(timingMetrics?.completionTokens) || 0,
+        firstTokenTime: firstByteTime,
+        lastTokenTime:
+          typeof timingMetrics?.lastTokenTime === "number" ? timingMetrics.lastTokenTime : undefined,
+        tokenChunkCount: Number(timingMetrics?.tokenChunkCount) || 0,
+      });
       if (startTime) {
         finalTiming.totalTime = Date.now() - startTime;
         if (firstByteTime) {
-          const streamingTime = finalTiming.totalTime - (firstByteTime - startTime);
           finalTiming.ttfb = firstByteTime - startTime;
-          if (streamingTime > 0 && tokensStreamed > 0) {
-            finalTiming.tokensPerSecond = Math.round((tokensStreamed / streamingTime) * 1000);
-          }
+          finalTiming.tokensPerSecond = streamRate.tokensPerSecond;
         }
       }
-      finalTiming.totalTokens = tokensStreamed;
+      finalTiming.totalTokens = Number(timingMetrics?.completionTokens) || 0;
       if (firstTokenTime) {
         finalTiming.firstTokenGenerated = firstTokenTime;
       }

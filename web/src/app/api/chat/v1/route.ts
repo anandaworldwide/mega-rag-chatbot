@@ -91,6 +91,10 @@ import { firestoreUpdate } from "@/utils/server/firestoreRetryUtils";
 import { updateUserActivity } from "@/utils/server/userActivityUtils";
 import { ModelPerformanceRecordContext, ModelPerformanceTracker } from "@/utils/server/modelPerformanceUtils";
 import { buildTtfbMetricsPayload, logTtfbMetrics, resolveTtfbExperiment } from "@/utils/server/ttfbMetrics";
+import { RequestSpanRecorder } from "@/utils/server/requestSpanRecorder";
+import { computeStreamRate } from "@/utils/server/streamRate";
+import { hashQuestion } from "@/utils/server/questionHash";
+import { resolveRequestId } from "@/utils/server/vercelRequestId";
 import {
   getTitleScopeFilterConflict,
   resolveTitleScopeSelection,
@@ -166,6 +170,11 @@ interface TimingMetrics {
   cachedTokens?: number;
   completionTokens?: number;
   reasoningTokens?: number;
+  lastTokenTime?: number;
+  tokenChunkCount?: number;
+  isBlobTurn?: boolean;
+  totalCharacters?: number;
+  spanRecorder?: RequestSpanRecorder;
 }
 
 interface ChatRequestBody {
@@ -776,19 +785,33 @@ Error details: ${error.message}`,
   sendData({ error: safeMessage });
 }
 
-export const POST = withAppRouterJwtAuth(async (req: NextRequest, _context: unknown, token: JwtPayload) => {
-  // The token has been verified at this point
-  // Original POST handler implementation starts here
-  return handleChatRequest(req, token);
-});
+export const POST = async (req: NextRequest, context: unknown = {}) => {
+  const requestId = resolveRequestId(req.headers.get("x-vercel-id"));
+  const spans = new RequestSpanRecorder(requestId);
+  spans.start("auth");
+  const handler = withAppRouterJwtAuth(async (authReq: NextRequest, _context: unknown, token: JwtPayload) => {
+    if (spans.isOpen("auth")) {
+      spans.end("auth");
+    }
+    return handleChatRequest(authReq, token, spans);
+  });
+  try {
+    return await handler(req, context);
+  } finally {
+    if (spans.isOpen("auth")) {
+      spans.end("auth");
+    }
+  }
+};
 
 /**
  * Main handler for chat requests
  */
-async function handleChatRequest(req: NextRequest, token: JwtPayload) {
+async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: RequestSpanRecorder) {
   // Start timing with stages for component timing
   const timingMetrics: TimingMetrics = {
     startTime: Date.now(),
+    spanRecorder: spans,
   };
 
   // Load site configuration
@@ -811,7 +834,8 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
   }
 
   // Apply rate limiting before validating the input
-  const rateLimitResult = await applyRateLimiting(req, siteConfig);
+  const rateLimitSiteConfig = siteConfig;
+  const rateLimitResult = await spans.measure("rateLimit", () => applyRateLimiting(req, rateLimitSiteConfig));
   if (rateLimitResult) {
     return corsMiddleware.addCorsHeaders(rateLimitResult, req, siteConfig);
   }
@@ -823,12 +847,16 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
   }
 
   const { sanitizedInput, displayQuestion } = validationResult;
+  const questionHash = hashQuestion(displayQuestion || sanitizedInput.question);
   // Access comes from the Bearer JWT email (issued from the auth cookie by
   // /api/web-token). Do not read x-library-access here: middleware may not
   // forward that request header to this App Router streaming route.
+  spans.start("access");
   const libraryGate = applyLibraryAccessGate(siteConfig, token.email, sanitizedInput.selectedLibraries);
   siteConfig = libraryGate.siteConfig;
   sanitizedInput.selectedLibraries = libraryGate.selectedLibraries;
+  const effectiveAccess = await resolveEffectiveAccessLevelForEmail(token.email, siteConfig);
+  spans.end("access");
   let effectiveModelName = modelName;
   let abTestModel: string | undefined;
 
@@ -847,8 +875,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
     );
   }
 
-  const effectiveAccess = await resolveEffectiveAccessLevelForEmail(token.email, siteConfig);
-
+  spans.start("uuid");
   let persistUuidResult;
   let verifiedAnonymousUuid: string | null = null;
   if (siteConfig.requireLogin === true) {
@@ -859,6 +886,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
       req.headers.get("x-visitor-token")
     );
     if (identity.status === "invalid") {
+      spans.end("uuid");
       return corsMiddleware.addCorsHeaders(
         NextResponse.json({ error: identity.error }, { status: identity.statusCode }),
         req,
@@ -879,6 +907,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
     }
   }
   if (!persistUuidResult.success) {
+    spans.end("uuid");
     const errorResponse = NextResponse.json(
       { error: persistUuidResult.error },
       { status: persistUuidResult.statusCode }
@@ -889,12 +918,15 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
     return corsMiddleware.addCorsHeaders(errorResponse, req, siteConfig);
   }
   const persistUuid = persistUuidResult.uuid;
+  spans.end("uuid");
 
   const sourceCount = sanitizedInput.sourceCount || 4;
   const clientIP = getClientIp(req);
   const clientRequestId = sanitizedInput.clientRequestId;
 
-  const chatRequestLock = await acquireChatRequestLock(siteConfig.siteId || "unknown", clientRequestId);
+  const chatRequestLock = await spans.measure("lock", () =>
+    acquireChatRequestLock(siteConfig.siteId || "unknown", clientRequestId)
+  );
   if (chatRequestLock === "duplicate") {
     return corsMiddleware.addCorsHeaders(
       NextResponse.json(
@@ -960,19 +992,29 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
             }
             if (data.token) {
               tokensStreamed += data.token.length;
+              timingMetrics.tokenChunkCount = (timingMetrics.tokenChunkCount || 0) + 1;
+              timingMetrics.lastTokenTime = Date.now();
             }
             if (data.done && !performanceLogged) {
               performanceLogged = true;
-              const streamingTime = timingMetrics.firstByteTime ? Date.now() - timingMetrics.firstByteTime : 0;
-              timingMetrics.totalTokens = tokensStreamed;
-              if (streamingTime > 0) {
-                timingMetrics.tokensPerSecond = Math.round((tokensStreamed / streamingTime) * 1000);
-              }
+              const streamRate = computeStreamRate({
+                completionTokens: Number(timingMetrics.completionTokens) || 0,
+                firstTokenTime: timingMetrics.firstByteTime,
+                lastTokenTime: timingMetrics.lastTokenTime,
+                tokenChunkCount: timingMetrics.tokenChunkCount || 0,
+              });
+              timingMetrics.totalCharacters = tokensStreamed;
+              timingMetrics.totalTokens = Number(timingMetrics.completionTokens) || 0;
+              timingMetrics.tokensPerSecond = streamRate.tokensPerSecond;
+              timingMetrics.isBlobTurn = streamRate.isBlobTurn;
               data.timing = {
                 ttfb: timingMetrics.firstByteTime ? timingMetrics.firstByteTime - timingMetrics.startTime : 0,
                 total: timingMetrics.totalTime,
                 tokensPerSecond: timingMetrics.tokensPerSecond || 0,
-                totalTokens: tokensStreamed,
+                totalTokens: timingMetrics.totalTokens || 0,
+                totalCharacters: tokensStreamed,
+                completionTokens: Number(timingMetrics.completionTokens) || 0,
+                isBlobTurn: streamRate.isBlobTurn,
                 firstTokenGenerated: timingMetrics.firstTokenGenerated,
               };
             }
@@ -993,8 +1035,12 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
       };
 
       try {
-        // Send site ID first
-        sendData({ siteId: siteConfig.siteId });
+        // Send site ID and request ids first so the client can join browser TTFB
+        sendData({
+          siteId: siteConfig.siteId,
+          requestId: spans.requestId,
+          ...(clientRequestId ? { clientRequestId } : {}),
+        });
         if (isE2eMockChatEnabled()) {
           await streamE2eMockChat(sendData);
           sendData({ done: true });
@@ -1002,27 +1048,30 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
           controller.close();
           return;
         }
-        const resolvedTitleScope = await resolveTitleScopeSelection(siteConfig.siteId, sanitizedInput.titleScope);
-
-        if (siteConfig.enableTitleScopeSelection && resolvedTitleScope) {
-          const filterConflict = await getTitleScopeFilterConflict(
-            siteConfig.siteId,
-            resolvedTitleScope.canonicalPrefix,
-            siteConfig,
-            {
-              collection: sanitizedInput.collection || "whole_library",
-              selectedLibraries: sanitizedInput.selectedLibraries,
-              mediaTypes: sanitizedInput.mediaTypes,
-              filterExplicitness: sanitizedInput.filterExplicitness,
-            }
-          );
-          if (filterConflict) {
-            sendData({ filterConflict });
-            sendData({ done: true });
-            timingMetrics.totalTime = Date.now() - timingMetrics.startTime;
-            controller.close();
-            return;
+        const resolvedTitleScope = await spans.measure("titleScope", async () => {
+          const selection = await resolveTitleScopeSelection(siteConfig.siteId, sanitizedInput.titleScope);
+          if (siteConfig.enableTitleScopeSelection && selection) {
+            const filterConflict = await getTitleScopeFilterConflict(
+              siteConfig.siteId,
+              selection.canonicalPrefix,
+              siteConfig,
+              {
+                collection: sanitizedInput.collection || "whole_library",
+                selectedLibraries: sanitizedInput.selectedLibraries,
+                mediaTypes: sanitizedInput.mediaTypes,
+                filterExplicitness: sanitizedInput.filterExplicitness,
+              }
+            );
+            return { selection, filterConflict };
           }
+          return { selection, filterConflict: null };
+        });
+        if (resolvedTitleScope.filterConflict) {
+          sendData({ filterConflict: resolvedTitleScope.filterConflict });
+          sendData({ done: true });
+          timingMetrics.totalTime = Date.now() - timingMetrics.startTime;
+          controller.close();
+          return;
         }
 
         // FRONT-LOAD CONVERSATION SETUP FOR NEW CONVERSATIONS
@@ -1061,21 +1110,27 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
           }
         }
 
-        const { index, filter } = await setupPineconeAndFilter(
-          sanitizedInput.collection || "whole_library",
-          sanitizedInput.mediaTypes,
-          siteConfig,
-          effectiveAccess.level,
-          resolvedTitleScope?.exactTitles
+        const { index, filter } = await spans.measure("pinecone", () =>
+          setupPineconeAndFilter(
+            sanitizedInput.collection || "whole_library",
+            sanitizedInput.mediaTypes,
+            siteConfig,
+            effectiveAccess.level,
+            resolvedTitleScope.selection?.exactTitles
+          )
         );
         timingMetrics.pineconeSetupComplete = Date.now();
 
         // --- Call the Encapsulated RAG Chain Function ---
-        const { retriever /*, documentPromise, resolveWithDocuments*/ } = await setupVectorStoreAndRetriever(
-          index,
-          filter,
-          sendData, // Pass sendData for internal progress updates
-          sourceCount
+        const { retriever /*, documentPromise, resolveWithDocuments*/ } = await spans.measure(
+          "vectorStore",
+          () =>
+            setupVectorStoreAndRetriever(
+              index,
+              filter,
+              sendData, // Pass sendData for internal progress updates
+              sourceCount
+            )
         );
         timingMetrics.vectorStoreSetupComplete = Date.now();
 
@@ -1083,24 +1138,26 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
         timingMetrics.chainExecutionStart = Date.now();
         const promptCacheKey = conversationId || sanitizedInput.convId || siteConfig.siteId || "unknown";
         const { fullResponse, finalDocs, restatedQuestion, suggestionsPromise, model, temperature, isLocationQuery } =
-          await setupAndExecuteLanguageModelChain(
-            retriever,
-            sanitizedInput.question, // Model-path question for rephrase, retrieval, and answer
-            sanitizedInput.history || [],
-            sendData,
-            sourceCount,
-            filter,
-            siteConfig,
-            timingMetrics.startTime,
-            sanitizedInput.temporarySession || false,
-            req,
-            timingMetrics,
-            effectiveModelName,
-            sanitizedInput.selectedLibraries,
-            sanitizedInput.collection || "whole_library",
-            resolvedTitleScope?.displayTitle,
-            effectiveAccess.level,
-            promptCacheKey
+          await spans.measure("chain", () =>
+            setupAndExecuteLanguageModelChain(
+              retriever,
+              sanitizedInput.question, // Model-path question for rephrase, retrieval, and answer
+              sanitizedInput.history || [],
+              sendData,
+              sourceCount,
+              filter,
+              siteConfig,
+              timingMetrics.startTime,
+              sanitizedInput.temporarySession || false,
+              req,
+              timingMetrics,
+              effectiveModelName,
+              sanitizedInput.selectedLibraries,
+              sanitizedInput.collection || "whole_library",
+              resolvedTitleScope.selection?.displayTitle,
+              effectiveAccess.level,
+              promptCacheKey
+            )
           );
         // --- End of Encapsulated Call ---
         timingMetrics.answerStreamingComplete = Date.now();
@@ -1112,7 +1169,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
             // Use pre-generated conversationId for new conversations, or provided convId for follow-ups
             const finalConversationId = conversationId || sanitizedInput.convId || uuidv4();
             const titleScopeForPersistence = buildTitleScopeForPersistence(
-              resolvedTitleScope,
+              resolvedTitleScope.selection,
               sanitizedInput.titleScope
             );
 
@@ -1238,19 +1295,21 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
         // Mark total completion time
         timingMetrics.totalTime = Date.now() - timingMetrics.startTime;
 
-        if (timingMetrics.totalTokens === undefined) {
-          timingMetrics.totalTokens = tokensStreamed;
+        if (timingMetrics.totalCharacters === undefined) {
+          timingMetrics.totalCharacters = tokensStreamed;
         }
-        if (
-          timingMetrics.tokensPerSecond === undefined &&
-          timingMetrics.totalTokens &&
-          timingMetrics.firstByteTime &&
-          timingMetrics.totalTime
-        ) {
-          const streamingTime = timingMetrics.totalTime - (timingMetrics.firstByteTime - timingMetrics.startTime);
-          if (streamingTime > 0) {
-            timingMetrics.tokensPerSecond = Math.round((timingMetrics.totalTokens / streamingTime) * 1000);
-          }
+        if (timingMetrics.tokensPerSecond === undefined) {
+          const streamRate = computeStreamRate({
+            completionTokens: Number(timingMetrics.completionTokens) || 0,
+            firstTokenTime: timingMetrics.firstByteTime,
+            lastTokenTime: timingMetrics.lastTokenTime,
+            tokenChunkCount: timingMetrics.tokenChunkCount || 0,
+          });
+          timingMetrics.tokensPerSecond = streamRate.tokensPerSecond;
+          timingMetrics.isBlobTurn = streamRate.isBlobTurn;
+        }
+        if (timingMetrics.totalTokens === undefined) {
+          timingMetrics.totalTokens = Number(timingMetrics.completionTokens) || 0;
         }
 
         const performanceContext: ModelPerformanceRecordContext = {
@@ -1266,7 +1325,11 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
         };
 
         // Log comprehensive performance metrics
-        await logPerformanceMetrics(timingMetrics, performanceContext);
+        await logPerformanceMetrics(timingMetrics, performanceContext, {
+          requestId: spans.requestId,
+          clientRequestId: clientRequestId || null,
+          questionHash,
+        });
 
         if (chatRequestLock === "acquired") {
           await releaseChatRequestLock(siteConfig.siteId || "unknown", clientRequestId);
@@ -1285,6 +1348,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
+      "x-request-id": spans.requestId,
     },
   });
   if (siteConfig.requireLogin !== true) {
@@ -1294,26 +1358,38 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload) {
 }
 
 // Comprehensive performance logging function
-async function logPerformanceMetrics(metrics: TimingMetrics, context: ModelPerformanceRecordContext) {
+async function logPerformanceMetrics(
+  metrics: TimingMetrics,
+  context: ModelPerformanceRecordContext,
+  ids: { requestId: string; clientRequestId: string | null; questionHash: string }
+) {
   try {
     const performanceTracker = new ModelPerformanceTracker();
     const timings = performanceTracker.buildTimingBreakdown(metrics);
+    const spanFields = metrics.spanRecorder?.toLogFields() || {};
+    const pineconeSetupMs = metrics.spanRecorder?.getDurationMs("pinecone") ?? 0;
+    const vectorStoreSetupMs = metrics.spanRecorder?.getDurationMs("vectorStore") || timings.vectorStoreSetup;
+    const chainExecutionMs = metrics.spanRecorder?.getDurationMs("chain") || timings.chainExecution;
+
+    const setupSpanMs =
+      (metrics.spanRecorder?.getDurationMs("auth") || 0) +
+      (metrics.spanRecorder?.getDurationMs("rateLimit") || 0) +
+      (metrics.spanRecorder?.getDurationMs("access") || 0) +
+      (metrics.spanRecorder?.getDurationMs("uuid") || 0) +
+      (metrics.spanRecorder?.getDurationMs("lock") || 0) +
+      (metrics.spanRecorder?.getDurationMs("titleScope") || 0) +
+      pineconeSetupMs;
 
     // Calculate what's unaccounted for in TTFB
-    const accountedTTFB =
-      timings.pineconeSetup +
-      timings.vectorStoreSetup +
-      timings.chainExecution +
-      timings.llmThinkTime +
-      timings.tokenDelivery;
+    const accountedTTFB = setupSpanMs + vectorStoreSetupMs + timings.chainExecution + timings.llmThinkTime + timings.tokenDelivery;
     const unaccountedTTFB = timings.ttfb - accountedTTFB;
 
     const ttfbPayload = buildTtfbMetricsPayload({
       model: context.modelName,
       ttfbMs: timings.ttfb,
-      pineconeSetupMs: timings.pineconeSetup,
-      vectorStoreSetupMs: timings.vectorStoreSetup,
-      chainExecutionMs: timings.chainExecution,
+      pineconeSetupMs,
+      vectorStoreSetupMs,
+      chainExecutionMs,
       llmThinkTimeMs: timings.llmThinkTime,
       tokenDeliveryMs: timings.tokenDelivery,
       splits: {
@@ -1336,14 +1412,27 @@ async function logPerformanceMetrics(metrics: TimingMetrics, context: ModelPerfo
         completionTokens: timings.completionTokens,
         reasoningTokens: timings.reasoningTokens,
       },
+      requestId: ids.requestId,
+      clientRequestId: ids.clientRequestId,
+      questionHash: ids.questionHash,
+      isBlobTurn: metrics.isBlobTurn === true,
+      totalCharacters: metrics.totalCharacters || 0,
+      tokensPerSecond: context.tokensPerSecond || 0,
+      spanFields,
     });
     logTtfbMetrics(ttfbPayload);
 
     // Build setup phase section — always print split lines for measurement
     const setupPhaseLines = [
-      `        Pinecone setup: ${(timings.pineconeSetup / 1000).toFixed(2)}s`,
-      `        Vector store setup: ${(timings.vectorStoreSetup / 1000).toFixed(2)}s`,
-      `        Chain execution prep: ${(timings.chainExecution / 1000).toFixed(2)}s`,
+      `        Auth: ${((metrics.spanRecorder?.getDurationMs("auth") || 0) / 1000).toFixed(2)}s`,
+      `        Rate limit: ${((metrics.spanRecorder?.getDurationMs("rateLimit") || 0) / 1000).toFixed(2)}s`,
+      `        Access: ${((metrics.spanRecorder?.getDurationMs("access") || 0) / 1000).toFixed(2)}s`,
+      `        UUID: ${((metrics.spanRecorder?.getDurationMs("uuid") || 0) / 1000).toFixed(2)}s`,
+      `        Lock: ${((metrics.spanRecorder?.getDurationMs("lock") || 0) / 1000).toFixed(2)}s`,
+      `        Title scope: ${((metrics.spanRecorder?.getDurationMs("titleScope") || 0) / 1000).toFixed(2)}s`,
+      `        Pinecone: ${(pineconeSetupMs / 1000).toFixed(2)}s`,
+      `        Vector store setup: ${(vectorStoreSetupMs / 1000).toFixed(2)}s`,
+      `        Chain execution: ${(chainExecutionMs / 1000).toFixed(2)}s`,
     ];
 
     const aiProcessingLines = [
@@ -1375,13 +1464,13 @@ ${aiProcessingLines.join("\n")}
         → Time to first byte: ${(timings.ttfb / 1000).toFixed(2)}s
       
       📡 Streaming & Processing:
-        Answer streaming: ${(timings.answerStreaming / 1000).toFixed(2)}s (${context.tokensPerSecond || 0} chars/sec)
+        Answer streaming: ${(timings.answerStreaming / 1000).toFixed(2)}s (${context.tokensPerSecond || 0} tokens/sec${metrics.isBlobTurn ? ", blob" : ""})
         ${timings.suggestionsGeneration > 0 ? `Suggestions generation: ${(timings.suggestionsGeneration / 1000).toFixed(2)}s` : "Suggestions: skipped"}
         Document save: ${(timings.documentSave / 1000).toFixed(2)}s
       
       📊 Summary:
         Answer complete: ${metrics.answerStreamingComplete ? ((metrics.answerStreamingComplete - metrics.startTime) / 1000).toFixed(2) : "N/A"}s
-        Total session: ${(timings.totalSessionTime / 1000).toFixed(2)}s (${context.totalTokens || 0} tokens)
+        Total session: ${(timings.totalSessionTime / 1000).toFixed(2)}s (${context.totalTokens || 0} completion tokens, ${metrics.totalCharacters || 0} characters)
       `);
 
     const record = performanceTracker.buildRecord(metrics, context);

@@ -28,7 +28,7 @@ describe('Timing Metrics Display', () => {
 
     const display = screen.getByTestId('timing-display');
     expect(display).toHaveTextContent(
-      '1.50 secs to first character, then 50 chars/sec streamed',
+      '1.50 secs to first character, then 50 tokens/sec streamed',
     );
   });
 
@@ -62,7 +62,7 @@ describe('Timing Metrics Display', () => {
 
     const display = screen.getByTestId('timing-display');
     expect(display).toHaveTextContent(
-      '0.00 secs to first character, then 0 chars/sec streamed',
+      '0.00 secs to first character, then 0 tokens/sec streamed',
     );
   });
 
@@ -76,7 +76,7 @@ describe('Timing Metrics Display', () => {
 
     const display = screen.getByTestId('timing-display');
     expect(display).toHaveTextContent(
-      '10.00 secs to first character, then 9999 chars/sec streamed',
+      '10.00 secs to first character, then 9999 tokens/sec streamed',
     );
   });
 });
@@ -127,7 +127,7 @@ describe('Stateful Timing Component', () => {
     const display = screen.getByTestId('timing-display');
     expect(display).toBeInTheDocument();
     expect(display).toHaveTextContent(
-      '2.00 secs to first character, then 100 chars/sec streamed',
+      '2.00 secs to first character, then 100 tokens/sec streamed',
     );
   });
 });
