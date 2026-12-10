@@ -41,7 +41,7 @@ import {
 } from "@/utils/server/ttfbMetrics";
 import { markSpanEnd, markSpanStart } from "@/utils/server/requestSpanRecorder";
 import { computeStreamRate } from "@/utils/server/streamRate";
-import { consumeHedgedStream, type HedgeDecision } from "@/utils/server/firstTokenHedge";
+import { consumeHedgedStream, HEDGE_FIRST_TOKEN_MS, type HedgeDecision } from "@/utils/server/firstTokenHedge";
 import { runWithQueryEmbeddingCache } from "@/utils/server/queryEmbedding";
 
 /** Fast OpenAI model used for geo tool selection + formatting when the primary model is Anthropic. */
@@ -55,7 +55,11 @@ function recordHedgeDecision(timingMetrics: Record<string, unknown> | undefined,
   timingMetrics.hedgeWinner = decision.hedgeWinner;
 }
 
-function tokenHandlersFromConfig(config: { callbacks?: unknown } | undefined): Array<(token: string) => unknown> {
+/**
+ * Collect handleLLMNewToken once. LangChain stores the same handler on
+ * `handlers` and `inheritableHandlers`; concatenating both doubled every token.
+ */
+export function tokenHandlersFromConfig(config: { callbacks?: unknown } | undefined): Array<(token: string) => unknown> {
   const callbacks = config?.callbacks;
   if (!callbacks) {
     return [];
@@ -68,28 +72,46 @@ function tokenHandlersFromConfig(config: { callbacks?: unknown } | undefined): A
       handlers?: typeof handlers;
       inheritableHandlers?: typeof handlers;
     };
-    handlers.push(...(manager.handlers ?? []), ...(manager.inheritableHandlers ?? []));
+    const runHandlers = manager.handlers ?? [];
+    handlers.push(...(runHandlers.length > 0 ? runHandlers : (manager.inheritableHandlers ?? [])));
   }
-  return handlers
-    .filter((handler) => typeof handler.handleLLMNewToken === "function")
-    .map((handler) => (token: string) => handler.handleLLMNewToken!(token));
+  const seenHandlers = new Set<unknown>();
+  const seenFns = new Set<unknown>();
+  const unique: typeof handlers = [];
+  for (const handler of handlers) {
+    const fn = handler?.handleLLMNewToken;
+    if (typeof fn !== "function") {
+      continue;
+    }
+    if (seenHandlers.has(handler) || seenFns.has(fn)) {
+      continue;
+    }
+    seenHandlers.add(handler);
+    seenFns.add(fn);
+    unique.push(handler);
+  }
+  return unique.map((handler) => (token: string) => handler.handleLLMNewToken!(token));
 }
 
-async function streamHedgedAnswer(
+export async function streamHedgedAnswer(
   model: {
     stream: (
       messages: unknown,
-      options?: { signal?: AbortSignal }
+      options?: { signal?: AbortSignal; callbacks?: unknown[] }
     ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
   },
   messages: unknown,
   timingMetrics: Record<string, unknown> | undefined,
-  onChunk: (chunk: unknown) => void | Promise<void>
+  onChunk: (chunk: unknown) => void | Promise<void>,
+  delayMs: number = HEDGE_FIRST_TOKEN_MS
 ): Promise<unknown> {
   let assembled: { concat?: (chunk: unknown) => unknown } | null = null;
   const decision = await consumeHedgedStream({
+    delayMs,
     startStream: (signal) => {
-      const started = model.stream(messages, { signal });
+      // Empty callbacks so inherited LangChain handlers cannot fire on the
+      // backup call. Only the winner's onChunk forwards tokens.
+      const started = model.stream(messages, { signal, callbacks: [] });
       return (async function* consumeModelStream() {
         const iterable = await started;
         yield* iterable;
@@ -1958,7 +1980,9 @@ export async function setupAndExecuteLanguageModelChain(
           firstTokenTime = Date.now();
           firstByteTime = Date.now();
           if (timingMetrics) {
-            timingMetrics.firstTokenGenerated = firstTokenTime;
+            if (typeof timingMetrics.firstTokenGenerated !== "number") {
+              timingMetrics.firstTokenGenerated = firstTokenTime;
+            }
             if (typeof timingMetrics.answerModelStart === "number") {
               timingMetrics.answerModelWaitMs = firstTokenTime - timingMetrics.answerModelStart;
             }
@@ -1989,7 +2013,9 @@ export async function setupAndExecuteLanguageModelChain(
           firstTokenTime = Date.now();
           firstByteTime = Date.now();
           if (timingMetrics) {
-            timingMetrics.firstTokenGenerated = firstTokenTime;
+            if (typeof timingMetrics.firstTokenGenerated !== "number") {
+              timingMetrics.firstTokenGenerated = firstTokenTime;
+            }
             if (typeof timingMetrics.answerModelStart === "number") {
               timingMetrics.answerModelWaitMs = firstTokenTime - timingMetrics.answerModelStart;
             }
@@ -2637,7 +2663,9 @@ export async function setupAndExecuteLanguageModelChain(
         }
       }
       finalTiming.totalTokens = Number(timingMetrics?.completionTokens) || 0;
-      if (firstTokenTime) {
+      if (typeof timingMetrics?.firstTokenGenerated === "number") {
+        finalTiming.firstTokenGenerated = timingMetrics.firstTokenGenerated;
+      } else if (firstTokenTime) {
         finalTiming.firstTokenGenerated = firstTokenTime;
       }
       if (timingMetrics) {

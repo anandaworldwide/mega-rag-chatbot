@@ -3,9 +3,13 @@
  * text before HEDGE_FIRST_TOKEN_MS, start an identical second call.
  * The first call that emits a text token wins. The loser is aborted.
  * Tokens from the two calls are never mixed.
+ *
+ * 20s: a 6s backup fired on 22 of 85 preview turns with 0 hedge wins and
+ * slower TTFB (10.70s vs 5.27s). Keep a stall backup without a second
+ * in-flight call on typical Grok TTFB.
  */
 
-export const HEDGE_FIRST_TOKEN_MS = 6000;
+export const HEDGE_FIRST_TOKEN_MS = 20000;
 
 export type HedgeWinner = "primary" | "hedge";
 

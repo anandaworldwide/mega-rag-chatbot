@@ -47,11 +47,11 @@ async function* hangUntilAbort(signal: AbortSignal): AsyncGenerator<string> {
 }
 
 describe("consumeHedgedStream", () => {
-  test("HEDGE_FIRST_TOKEN_MS is 6 seconds", () => {
-    expect(HEDGE_FIRST_TOKEN_MS).toBe(6000);
+  test("HEDGE_FIRST_TOKEN_MS is 20 seconds", () => {
+    expect(HEDGE_FIRST_TOKEN_MS).toBe(20000);
   });
 
-  test("does not start a hedge when the primary emits a token before 6s", async () => {
+  test("does not start a hedge when the primary emits a token before the delay", async () => {
     const received: string[] = [];
     const started: string[] = [];
 
