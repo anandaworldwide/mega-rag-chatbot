@@ -902,8 +902,9 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
   const clientRequestId = sanitizedInput.clientRequestId;
   const metricsId = sanitizedInput.metricsId;
 
-  // Independent post-gate setup. Do not start the model until these settle.
-  const [abAssignment, uuidBundle, chatRequestLock] = await Promise.all([
+  // A/B and UUID can overlap. Take the request lock only after both succeed
+  // so a 4xx or throw cannot hold the lock for the 300s TTL.
+  const [abAssignment, uuidBundle] = await Promise.all([
     resolveClaudeAbTestModel({
       enabled: siteConfig.enableClaudeAbTest === true && sanitizedInput.temporarySession !== true,
       controlModel: modelName,
@@ -937,7 +938,6 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
       }
       return { ok: true as const, persistUuidResult, verifiedAnonymousUuid };
     }),
-    spans.measure("lock", () => acquireChatRequestLock(siteConfig.siteId || "unknown", clientRequestId)),
   ]);
 
   if (abAssignment) {
@@ -968,6 +968,10 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
     return corsMiddleware.addCorsHeaders(errorResponse, req, siteConfig);
   }
   const persistUuid = persistUuidResult.uuid;
+
+  const chatRequestLock = await spans.measure("lock", () =>
+    acquireChatRequestLock(siteConfig.siteId || "unknown", clientRequestId)
+  );
 
   if (chatRequestLock === "duplicate") {
     return corsMiddleware.addCorsHeaders(

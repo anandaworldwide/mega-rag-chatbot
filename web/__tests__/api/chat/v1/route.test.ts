@@ -436,6 +436,133 @@ describe("Chat API Route", () => {
       expect(data.error).toBe("duplicate_request");
     });
 
+    function useInMemoryChatRequestLock(): () => void {
+      const held = new Set<string>();
+      const { acquireChatRequestLock, releaseChatRequestLock } = jest.requireMock(
+        "@/utils/server/chatRequestIdempotency"
+      );
+      (acquireChatRequestLock as jest.Mock).mockImplementation(async (_site: string, id?: string) => {
+        if (!id) {
+          return "skipped";
+        }
+        if (held.has(id)) {
+          return "duplicate";
+        }
+        held.add(id);
+        return "acquired";
+      });
+      (releaseChatRequestLock as jest.Mock).mockImplementation(async (_site: string, id?: string) => {
+        if (id) {
+          held.delete(id);
+        }
+      });
+      return () => {
+        (acquireChatRequestLock as jest.Mock).mockResolvedValue("skipped");
+        (releaseChatRequestLock as jest.Mock).mockResolvedValue(undefined);
+      };
+    }
+
+    function chatLockRequest(body: Record<string, unknown>, cookie = "uuid=signed"): NextRequest {
+      const req = new NextRequest("https://example.com/api/chat/v1", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://example.com",
+          Authorization: `Bearer ${generateTestToken("wordpress")}`,
+          Cookie: cookie,
+        },
+      });
+      Object.defineProperty(req, "json", { value: async () => body });
+      return req;
+    }
+
+    async function drainChatResponse(response: Response): Promise<void> {
+      if (!response.body) {
+        return;
+      }
+      const reader = response.body.getReader();
+      let streamDone = false;
+      while (!streamDone) {
+        const { done } = await reader.read();
+        streamDone = done;
+      }
+    }
+
+    test("retry after UUID failure does not get 409", async () => {
+      const restoreLock = useInMemoryChatRequestLock();
+      const lockId = "623e4567-e89b-42d3-a456-426614174000";
+      const body = {
+        question: "Test question",
+        collection: "master_swami",
+        uuid: TEST_BODY_UUID,
+        clientRequestId: lockId,
+        history: [],
+        temporarySession: false,
+        mediaTypes: { text: true },
+      };
+      mockSiteConfig.requireLogin = true;
+      (firestoreGet as jest.Mock).mockResolvedValue({
+        exists: true,
+        data: () => ({}),
+      });
+
+      try {
+        (global as { __TEST_JWT_PAYLOAD__?: unknown }).__TEST_JWT_PAYLOAD__ = {
+          client: "web",
+          email: "user@example.com",
+          iat: 1,
+          exp: 9999999999,
+        };
+        const first = await POST(chatLockRequest(body));
+        expect(first.status).toBe(400);
+        const firstData = await first.json();
+        expect(firstData.error).toBe("User profile UUID not found");
+
+        (global as { __TEST_JWT_PAYLOAD__?: unknown }).__TEST_JWT_PAYLOAD__ = {
+          client: "web",
+          uuid: TEST_JWT_UUID,
+          email: "user@example.com",
+          iat: 1,
+          exp: 9999999999,
+        };
+        const retry = await POST(chatLockRequest(body));
+        expect(retry.status).not.toBe(409);
+        await drainChatResponse(retry);
+      } finally {
+        mockSiteConfig.requireLogin = false;
+        delete (global as { __TEST_JWT_PAYLOAD__?: unknown }).__TEST_JWT_PAYLOAD__;
+        restoreLock();
+      }
+    });
+
+    test("retry after A/B throw does not get 409", async () => {
+      const restoreLock = useInMemoryChatRequestLock();
+      const { resolveClaudeAbTestModel } = jest.requireMock("@/utils/server/claudeAbTest");
+      (resolveClaudeAbTestModel as jest.Mock).mockRejectedValueOnce(new Error("ab assignment failed"));
+      const lockId = "823e4567-e89b-42d3-a456-426614174000";
+      const body = {
+        question: "Test question",
+        collection: "master_swami",
+        uuid: TEST_BODY_UUID,
+        clientRequestId: lockId,
+        history: [],
+        temporarySession: false,
+        mediaTypes: { text: true },
+      };
+
+      try {
+        await expect(POST(chatLockRequest(body))).rejects.toThrow("ab assignment failed");
+
+        (resolveClaudeAbTestModel as jest.Mock).mockResolvedValue(null);
+        const retry = await POST(chatLockRequest(body));
+        expect(retry.status).not.toBe(409);
+        await drainChatResponse(retry);
+      } finally {
+        (resolveClaudeAbTestModel as jest.Mock).mockResolvedValue(null);
+        restoreLock();
+      }
+    });
+
     test("rejects invalid clientRequestId values", async () => {
       const body = {
         question: "Test question",
@@ -1355,7 +1482,7 @@ describe("Retry Mechanism", () => {
      * makechain sends done: true before persist. A hanging title must not delay done.
      * ChatOpenAI still uses a 10s timeout in titleGeneration.ts.
      */
-    test("slow title generation does not delay done or stream close", async () => {
+    test("slow title generation does not delay done, docId, or suggestions", async () => {
       mockSiteConfig.requireLogin = true;
       (global as { __TEST_JWT_PAYLOAD__?: unknown }).__TEST_JWT_PAYLOAD__ = {
         client: "web",
@@ -1406,17 +1533,25 @@ describe("Retry Mechanism", () => {
       expect(response.status).toBe(200);
 
       const { events, reader } = await readSseUntil(response, (seen) => {
-        return seen.some((event) => event.done === true);
+        const hasDone = seen.some((event) => event.done === true);
+        const hasDocId = seen.some((event) => event.docId === "saved-doc-title-latency");
+        const hasSuggestions = seen.some((event) => Array.isArray(event.suggestions) && event.suggestions.length > 0);
+        return hasDone && hasDocId && hasSuggestions;
       });
 
       const tokenIndex = events.findIndex((event) => event.token === "Answer token");
       const doneIndex = events.findIndex((event) => event.done === true);
+      const docIdIndex = events.findIndex((event) => event.docId === "saved-doc-title-latency");
+      const suggestionsIndex = events.findIndex(
+        (event) => Array.isArray(event.suggestions) && event.suggestions.length > 0
+      );
 
       expect(generateTitle).toHaveBeenCalled();
       expect(tokenIndex).toBeGreaterThanOrEqual(0);
       expect(doneIndex).toBeGreaterThan(tokenIndex);
-      expect(events.some((event) => "docId" in event)).toBe(false);
-      expect(events.some((event) => "suggestions" in event)).toBe(false);
+      expect(docIdIndex).toBeGreaterThan(doneIndex);
+      expect(suggestionsIndex).toBeGreaterThan(docIdIndex);
+      expect(events[suggestionsIndex].suggestions).toHaveLength(1);
       expect(titleResolved).toBe(false);
       expect(events.some((event) => typeof event.title === "string")).toBe(false);
 
