@@ -30,15 +30,15 @@ interface TimingMetrics {
 // Test suite for timing metrics
 describe('Timing Metrics', () => {
   // Test 1: Verify tokens per second calculation
-  test('tokens per second should be calculated correctly', () => {
-    // Test with fixed values
-    const streamingTime = 2000; // 2 seconds
-    const tokensStreamed = 100; // 100 characters
+  test('tokens per second should be calculated correctly', async () => {
+    const { computeStreamRate } = await import("@/utils/server/streamRate");
+    const tokensPerSecond = computeStreamRate({
+      completionTokens: 100,
+      firstTokenTime: 0,
+      lastTokenTime: 2000,
+      tokenChunkCount: 10,
+    }).tokensPerSecond;
 
-    // Calculate tokens per second (chars per second)
-    const tokensPerSecond = Math.round((tokensStreamed / streamingTime) * 1000);
-
-    // Expected result based on our data (100 tokens over 2 seconds = 50 tokens/sec)
     expect(tokensPerSecond).toBe(50);
   });
 

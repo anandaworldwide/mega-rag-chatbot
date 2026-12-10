@@ -1,7 +1,19 @@
 /**
  * TTFB split metrics for measuring chat latency experiments.
- * Logged as a single grep-friendly `[TTFB_METRICS]` JSON line per request.
+ * Logged as a grep-friendly `[TTFB_METRICS]` JSON line per request.
  * In local dev, also appended to `tmp/ttfb-metrics.jsonl` (size-capped).
+ *
+ * Server line (`source: "server"`) fields used by the baseline parser:
+ * requestId, metricsId, clientRequestId, questionHash, isBlobTurn, totalCharacters,
+ * tokensPerSecond, completionTokens, plus `{span}StartMs`/`{span}EndMs`/`{span}Ms`
+ * for auth, rateLimit, access, uuid, lock, titleScope, pinecone, vectorStore,
+ * chain, geoIntent, promptLoad, rephrase, retrieval, answerModelWait, retrievalTool.
+ *
+ * Browser line (`source: "browser"`): requestId, metricsId, clientRequestId, browserTtfbMs.
+ * Never log the question text. questionHash is SHA-256(trimmed question).slice(0, 12).
+ * requestId is the value after the last "::" in x-vercel-id.
+ * metricsId is the chat-page join id. It does not turn on the request lock.
+ * clientRequestId is present only when the WordPress widget sends it.
  */
 
 import fs from "fs";
@@ -38,7 +50,14 @@ export type TtfbProviderUsage = {
   reasoningTokens: number;
 };
 
+export const TTFB_METRICS_SOURCE_SERVER = "server" as const;
+
 export type TtfbMetricsPayload = {
+  source: typeof TTFB_METRICS_SOURCE_SERVER;
+  requestId: string;
+  metricsId: string | null;
+  clientRequestId: string | null;
+  questionHash: string;
   experiment: string;
   model: string;
   reasoningEffort: string | null;
@@ -64,6 +83,10 @@ export type TtfbMetricsPayload = {
   reasoningTokens: number;
   cachePromptLayout: boolean;
   curbRetrievalTools: boolean;
+  isBlobTurn: boolean;
+  totalCharacters: number;
+  tokensPerSecond: number;
+  [spanField: string]: string | number | boolean | null;
 };
 
 export function resolveTtfbExperiment(): string {
@@ -187,9 +210,22 @@ export function buildTtfbMetricsPayload(params: {
   splits: Partial<TtfbSplitDurations>;
   promptSizes: Partial<TtfbPromptSizeEstimates>;
   usage: Partial<TtfbProviderUsage>;
+  requestId: string;
+  metricsId?: string | null;
+  clientRequestId?: string | null;
+  questionHash: string;
+  isBlobTurn?: boolean;
+  totalCharacters?: number;
+  tokensPerSecond?: number;
+  spanFields?: Record<string, number>;
 }): TtfbMetricsPayload {
   const reasoningEffort = isGrokModel(params.model) ? resolveGrokReasoningEffort() : null;
   return {
+    source: TTFB_METRICS_SOURCE_SERVER,
+    requestId: params.requestId,
+    metricsId: params.metricsId ?? null,
+    clientRequestId: params.clientRequestId ?? null,
+    questionHash: params.questionHash,
     experiment: resolveTtfbExperiment(),
     model: params.model,
     reasoningEffort,
@@ -215,10 +251,14 @@ export function buildTtfbMetricsPayload(params: {
     reasoningTokens: params.usage.reasoningTokens ?? 0,
     cachePromptLayout: isCachePromptLayoutEnabled(),
     curbRetrievalTools: isCurbRetrievalToolsEnabled(),
+    isBlobTurn: params.isBlobTurn === true,
+    totalCharacters: params.totalCharacters ?? 0,
+    tokensPerSecond: params.tokensPerSecond ?? 0,
+    ...(params.spanFields || {}),
   };
 }
 
-export function logTtfbMetrics(payload: TtfbMetricsPayload): void {
+export function logTtfbMetrics(payload: object): void {
   console.log(`[TTFB_METRICS] ${JSON.stringify(payload)}`);
   appendTtfbMetricsFile(payload);
 }
@@ -234,7 +274,7 @@ function shouldWriteTtfbMetricsFile(): boolean {
 }
 
 /** Append one JSONL row; trim to last N lines when the file grows past the cap. */
-export function appendTtfbMetricsFile(payload: TtfbMetricsPayload): void {
+export function appendTtfbMetricsFile(payload: object): void {
   if (!shouldWriteTtfbMetricsFile()) return;
   try {
     const dir = path.join(process.cwd(), "tmp");
