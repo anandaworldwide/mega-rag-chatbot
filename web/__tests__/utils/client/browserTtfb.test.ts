@@ -13,12 +13,13 @@ describe("browser TTFB client", () => {
   test("report payload has join ids and no question text", () => {
     const payload = buildBrowserTtfbReport({
       requestId: "abc123",
-      clientRequestId: "423e4567-e89b-42d3-a456-426614174000",
+      metricsId: "423e4567-e89b-42d3-a456-426614174000",
       browserTtfbMs: 1800,
     });
     const serialized = JSON.stringify(payload);
     expect(payload.requestId).toBe("abc123");
-    expect(payload.clientRequestId).toBe("423e4567-e89b-42d3-a456-426614174000");
+    expect(payload.metricsId).toBe("423e4567-e89b-42d3-a456-426614174000");
+    expect(serialized).not.toContain("clientRequestId");
     expect(serialized).not.toContain("question");
     expect(serialized).not.toContain("What is");
   });
@@ -40,7 +41,7 @@ describe("browser TTFB client", () => {
     expect(reports).toEqual([
       {
         requestId: "req-1",
-        clientRequestId: "423e4567-e89b-42d3-a456-426614174000",
+        metricsId: "423e4567-e89b-42d3-a456-426614174000",
         browserTtfbMs: 1500,
       },
     ]);
@@ -56,7 +57,7 @@ describe("browser TTFB client", () => {
     reportBrowserTtfb(
       {
         requestId: "abc",
-        clientRequestId: "423e4567-e89b-42d3-a456-426614174000",
+        metricsId: "423e4567-e89b-42d3-a456-426614174000",
         browserTtfbMs: 12,
       },
       post
@@ -66,6 +67,8 @@ describe("browser TTFB client", () => {
     expect(init.keepalive).toBe(true);
     const body = JSON.parse(init.body as string);
     expect(body.question).toBeUndefined();
+    expect(body.clientRequestId).toBeUndefined();
+    expect(body.metricsId).toBe("423e4567-e89b-42d3-a456-426614174000");
     resolvePost();
   });
 });
