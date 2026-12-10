@@ -409,7 +409,7 @@ export function isIncompleteRetrievalAnswer(text: string): boolean {
 
   // Leaked fence or XML tool markup. JSON payloads are handled above.
   const leakedToolMarkup =
-    /```[\s\S]*?(?:search_more_sources|get_adjacent_chunks)|<(?:function_call|parameter)\b[^>]*(?:search_more_sources|get_adjacent_chunks)/i;
+    /```[\s\S]*?(?:search_more_sources|get_adjacent_chunks)|<(?:function_call|parameter|tool_call|search_more_sources|get_adjacent_chunks)\b/i;
   if (leakedToolMarkup.test(trimmed)) {
     return true;
   }
@@ -602,43 +602,6 @@ export function stripLeadingRetrievalNarration(text: string): string {
     remaining = next;
   }
   return remaining;
-}
-
-/**
- * Hold at most 80 characters of a retrieval follow-up, or until the first
- * line break. Tool calls start as `ident(` / `ident({` or JSON `{` / `[`
- * after leading whitespace and after stripLeadingRetrievalNarration.
- * Release as soon as the prefix cannot be that form so TTFB does not wait
- * for the full follow-up.
- */
-export const RETRIEVAL_FOLLOW_UP_HOLD_LIMIT = 80;
-
-export type RetrievalFollowUpPrefixDecision = "hold" | "release" | "tool";
-
-const FOLLOW_UP_TOOL_CALL_START = /^[A-Za-z_][A-Za-z0-9_]*\s*\(/;
-const FOLLOW_UP_IDENT_ONLY = /^[A-Za-z_][A-Za-z0-9_]*\s*$/;
-
-export function classifyRetrievalFollowUpPrefix(held: string): RetrievalFollowUpPrefixDecision {
-  const stripped = stripLeadingRetrievalNarration(held);
-  const trimmed = stripped.replace(/^\s+/, "");
-  if (!trimmed) {
-    return "hold";
-  }
-  if (
-    FOLLOW_UP_TOOL_CALL_START.test(trimmed) ||
-    trimmed.startsWith("{") ||
-    trimmed.startsWith("[")
-  ) {
-    return "tool";
-  }
-  if (
-    FOLLOW_UP_IDENT_ONLY.test(trimmed) &&
-    trimmed.length < RETRIEVAL_FOLLOW_UP_HOLD_LIMIT &&
-    !trimmed.includes("\n")
-  ) {
-    return "hold";
-  }
-  return "release";
 }
 
 /** Fill site-template placeholders used by the normal RAG answer path. */

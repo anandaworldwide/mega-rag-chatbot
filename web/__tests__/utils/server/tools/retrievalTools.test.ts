@@ -26,8 +26,6 @@ import {
   isRunTogetherNarrationText,
   parseCompleteListFlag,
   stripLeadingRetrievalNarration,
-  classifyRetrievalFollowUpPrefix,
-  RETRIEVAL_FOLLOW_UP_HOLD_LIMIT,
   shouldAllowAnotherRetrievalRound,
   shouldSkipFurtherRetrievalAfterExpansion,
   finalizeRetrievalUserAnswer,
@@ -587,12 +585,17 @@ describe("retrievalTools", () => {
       ).toBe(false);
     });
 
-    it("releases a German follow-up prefix and holds a tool-call start", () => {
-      expect(classifyRetrievalFollowUpPrefix("Das Buch erklaert die Uebung.")).toBe("release");
-      expect(classifyRetrievalFollowUpPrefix("search_more_sources")).toBe("hold");
-      expect(classifyRetrievalFollowUpPrefix('search_more_sources({ query: "x", k: 8 })')).toBe("tool");
-      expect(classifyRetrievalFollowUpPrefix('{"query": "Was hat Meister gesagt?", "k": 8}')).toBe("tool");
-      expect(RETRIEVAL_FOLLOW_UP_HOLD_LIMIT).toBe(80);
+    it("treats tool_call and search_more_sources tags as incomplete", () => {
+      expect(
+        isIncompleteRetrievalAnswer(
+          '<tool_call>\nsearch_more_sources({ query: "Was hat Meister gesagt?", k: 8 })\n</tool_call>'
+        )
+      ).toBe(true);
+      expect(
+        isIncompleteRetrievalAnswer(
+          '<search_more_sources query="Was hat Meister gesagt?" k="8"></search_more_sources>'
+        )
+      ).toBe(true);
     });
 
     it("treats a TypeScript search_more_sources call as incomplete", () => {

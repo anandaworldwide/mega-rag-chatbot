@@ -35,6 +35,7 @@ let mockFollowUpChunkDelayMs = 0;
 let mockFollowUpStreamDone = false;
 let mockFirstPassInvoke: jest.Mock;
 let mockFollowUpToolCallArgs: string | null = null;
+let mockFollowUpToolCallText = "Fetching a complete list source.";
 let mockFollowUpInvocations = 0;
 
 function mockNextFollowUpContent(): string {
@@ -86,7 +87,7 @@ function mockFollowUpToolCallStream(argsJson: string) {
         sent = true;
         return {
           value: {
-            content: "Fetching a complete list source.",
+            content: mockFollowUpToolCallText,
             tool_call_chunks: [
               {
                 id: "call_search_more_followup",
@@ -193,6 +194,10 @@ function collectedAnswer(events: StreamingResponseData[]): string {
     }
   }
   return text;
+}
+
+function streamEventsWithSnippet(events: StreamingResponseData[], snippet: string): StreamingResponseData[] {
+  return events.filter((event) => typeof event.token === "string" && event.token.includes(snippet));
 }
 
 async function runLoop(
@@ -327,6 +332,7 @@ describe("makechain retrieval tool loop", () => {
     mockFollowUpChunkDelayMs = 0;
     mockFollowUpStreamDone = false;
     mockFollowUpToolCallArgs = null;
+    mockFollowUpToolCallText = "Fetching a complete list source.";
     mockFollowUpInvocations = 0;
     stubFirstPass(
       '{"query":"Autobiography of a Yogi stories","k":8}',
@@ -878,7 +884,7 @@ describe("makechain retrieval tool loop", () => {
     expect(collectedAnswer(events)).not.toContain('"query"');
   });
 
-  it("streams a delayed follow-up answer before the retrieval stream ends", async () => {
+  it("holds a delayed follow-up answer until the retrieval stream ends", async () => {
     const words = FORTY_WORD_REAL_ANSWER.split(/(\s+)/).filter((part) => part.length > 0);
     mockFollowUpChunks = words;
     mockFollowUpChunkDelayMs = 8;
@@ -902,7 +908,7 @@ describe("makechain retrieval tool loop", () => {
       },
     });
 
-    expect(firstAnswerTokenWhileStreamOpen).toBe(true);
+    expect(firstAnswerTokenWhileStreamOpen).toBe(false);
     expect(collectedAnswer(events)).toBe(FORTY_WORD_REAL_ANSWER);
     expect(result.fullResponse).toBe(FORTY_WORD_REAL_ANSWER);
   });
@@ -921,6 +927,110 @@ describe("makechain retrieval tool loop", () => {
     expect(tokensAfterLastStatus).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
     expect(result.fullResponse).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
     expect(tokensAfterLastStatus).not.toContain("search_more_sources");
-    expect(events.filter((event) => event.token?.includes("search_more_sources"))).toHaveLength(0);
+    expect(streamEventsWithSnippet(events, "search_more_sources")).toHaveLength(0);
+  });
+
+  it("holds a fenced JSON retrieval payload until the incomplete check", async () => {
+    mockFollowUpContent = `\`\`\`json
+{"name": "search_more_sources", "parameters": {"query": "Was hat Meister gesagt?", "k": 8}}
+\`\`\``;
+    (executeRetrievalTool as jest.Mock).mockResolvedValue({
+      ok: true,
+      documents: [fetchedDoc],
+      content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+    });
+
+    const { result, events } = await runLoop();
+
+    expect(streamEventsWithSnippet(events, "search_more_sources")).toHaveLength(0);
+    expect(streamEventsWithSnippet(events, "```")).toHaveLength(0);
+    expect(collectedAnswer(events)).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+    expect(result.fullResponse).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+  });
+
+  it("holds a tool_call tag until the incomplete check", async () => {
+    mockFollowUpContent = '<tool_call>\nsearch_more_sources({ query: "Was hat Meister gesagt?", k: 8 })\n</tool_call>';
+    (executeRetrievalTool as jest.Mock).mockResolvedValue({
+      ok: true,
+      documents: [fetchedDoc],
+      content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+    });
+
+    const { result, events } = await runLoop();
+
+    expect(streamEventsWithSnippet(events, "<tool_call>")).toHaveLength(0);
+    expect(streamEventsWithSnippet(events, "search_more_sources")).toHaveLength(0);
+    expect(collectedAnswer(events)).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+    expect(result.fullResponse).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+  });
+
+  it("holds a search_more_sources tag until the incomplete check", async () => {
+    mockFollowUpContent = '<search_more_sources query="Was hat Meister gesagt?" k="8"></search_more_sources>';
+    (executeRetrievalTool as jest.Mock).mockResolvedValue({
+      ok: true,
+      documents: [fetchedDoc],
+      content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+    });
+
+    const { result, events } = await runLoop();
+
+    expect(streamEventsWithSnippet(events, "<search_more_sources")).toHaveLength(0);
+    expect(streamEventsWithSnippet(events, "search_more_sources")).toHaveLength(0);
+    expect(collectedAnswer(events)).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+    expect(result.fullResponse).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+  });
+
+  it("holds narration followed by a tool call until the incomplete check", async () => {
+    mockFollowUpContent =
+      'I need more sources before I can finish this answer.\nsearch_more_sources({ query: "Was hat Meister gesagt?", k: 8 })';
+    (executeRetrievalTool as jest.Mock).mockResolvedValue({
+      ok: true,
+      documents: [fetchedDoc],
+      content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+    });
+
+    const { result, events } = await runLoop();
+
+    expect(streamEventsWithSnippet(events, "search_more_sources")).toHaveLength(0);
+    expect(collectedAnswer(events)).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+    expect(result.fullResponse).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+  });
+
+  it("holds a late retrieval tool call after more than 80 characters until the incomplete check", async () => {
+    mockFollowUpChunks = [
+      FORTY_WORD_REAL_ANSWER,
+      '\nsearch_more_sources({ query: "Was hat Meister gesagt?", k: 8 })',
+    ];
+    (executeRetrievalTool as jest.Mock).mockResolvedValue({
+      ok: true,
+      documents: [fetchedDoc],
+      content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+    });
+
+    const { result, events } = await runLoop();
+
+    expect(FORTY_WORD_REAL_ANSWER.length).toBeGreaterThan(80);
+    expect(streamEventsWithSnippet(events, "search_more_sources")).toHaveLength(0);
+    expect(collectedAnswer(events)).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+    expect(result.fullResponse).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+  });
+
+  it("sends no text when a follow-up reply has text and a new retrieval call", async () => {
+    const mixedText = "Here is a draft outline from the sources.";
+    mockFollowUpToolCallText = mixedText;
+    mockFollowUpToolCallArgs = '{"query":"Was hat Meister gesagt?","k":8}';
+    (executeRetrievalTool as jest.Mock).mockResolvedValue({
+      ok: true,
+      documents: [fetchedDoc],
+      content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+    });
+
+    const { result, events } = await runLoop();
+
+    expect(streamEventsWithSnippet(events, mixedText)).toHaveLength(0);
+    expect(streamEventsWithSnippet(events, "search_more_sources")).toHaveLength(0);
+    expect(collectedAnswer(events)).toBe(FINAL_ANSWER);
+    expect(result.fullResponse).toBe(FINAL_ANSWER);
+    expect(executeRetrievalTool).toHaveBeenCalledTimes(1);
   });
 });
