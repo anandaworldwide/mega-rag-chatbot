@@ -2559,7 +2559,10 @@ export async function setupAndExecuteLanguageModelChain(
               ...allToolMessages,
             ];
 
+            const bufferRetrievalFollowUp = isRetrievalRound;
+
             let toolResponse: any = null;
+            let bufferedAnswer = "";
             toolResponse = await streamHedgedAnswer(
               nextModel as unknown as {
                 stream: (messages: unknown, options?: { signal?: AbortSignal }) => AsyncIterable<unknown>;
@@ -2568,9 +2571,14 @@ export async function setupAndExecuteLanguageModelChain(
               timingMetrics,
               async (chunk) => {
                 const text = extractStreamedTextDelta(chunk);
-                if (text) {
-                  emitVisibleAnswerToken(text);
+                if (!text) {
+                  return;
                 }
+                if (bufferRetrievalFollowUp) {
+                  bufferedAnswer += text;
+                  return;
+                }
+                emitVisibleAnswerToken(text);
               }
             );
 
@@ -2580,27 +2588,33 @@ export async function setupAndExecuteLanguageModelChain(
                 typeof toolResponse?.content === "string"
                   ? toolResponse.content
                   : extractStreamedTextDelta(toolResponse);
-              if (fallbackText && !fullResponse) {
-                emitVisibleAnswerToken(fallbackText);
+              if (fallbackText) {
+                if (bufferRetrievalFollowUp) {
+                  if (!bufferedAnswer) {
+                    bufferedAnswer = fallbackText;
+                  }
+                } else if (!fullResponse) {
+                  emitVisibleAnswerToken(fallbackText);
+                }
               }
             }
 
             currentResponse = toolResponse;
             pendingToolCalls = extractGeoToolCalls(currentResponse);
 
-            if (isRetrievalRound) {
+            if (bufferRetrievalFollowUp) {
               const hasFurtherRetrievalCalls = pendingToolCalls.some((call) => isRetrievalToolName(call.name));
               if (hasFurtherRetrievalCalls && allowMoreRetrievalTools) {
                 continue;
               }
-              const usableAnswer = stripLeadingRetrievalNarration(fullResponse);
+              const usableAnswer = stripLeadingRetrievalNarration(bufferedAnswer);
               if (
                 hasFurtherRetrievalCalls ||
                 isIncompleteRetrievalAnswer(usableAnswer) ||
                 isForcedRetryAnswerTooThin(usableAnswer)
               ) {
                 console.warn(
-                  `⚠️ Discarding incomplete post-retrieval answer (${fullResponse.length} chars); forcing answer-only recovery`
+                  `⚠️ Discarding incomplete post-retrieval answer (${bufferedAnswer.length} chars); forcing answer-only recovery`
                 );
                 await forceRetrievalAnswerOnly(
                   hasFurtherRetrievalCalls
@@ -2608,6 +2622,9 @@ export async function setupAndExecuteLanguageModelChain(
                     : "incomplete/leaked tool answer after expansion"
                 );
                 break;
+              }
+              if (usableAnswer) {
+                emitVisibleAnswerToken(usableAnswer);
               }
             }
 
