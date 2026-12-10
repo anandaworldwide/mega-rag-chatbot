@@ -29,4 +29,17 @@ describe("extractVercelRequestId", () => {
   test("falls back when the header is missing", () => {
     expect(resolveRequestId(null, () => "generated-id")).toBe("generated-id");
   });
+
+  test("returns null for a long request id", () => {
+    expect(extractVercelRequestId(`sfo1::${"a".repeat(65)}`)).toBeNull();
+  });
+
+  test("returns null for a request id with spaces", () => {
+    expect(extractVercelRequestId("sfo1::abc 123")).toBeNull();
+  });
+
+  test("returns null for a request id with quotes or line breaks", () => {
+    expect(extractVercelRequestId('sfo1::abc"123')).toBeNull();
+    expect(extractVercelRequestId("sfo1::abc\n123")).toBeNull();
+  });
 });

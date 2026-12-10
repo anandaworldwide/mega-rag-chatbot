@@ -1,6 +1,6 @@
 /**
  * Fire-and-forget browser TTFB intake.
- * Logs [TTFB_METRICS] with requestId / clientRequestId. Does not log question text.
+ * Logs [TTFB_METRICS] with requestId / metricsId / clientRequestId. Does not log question text.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -10,7 +10,11 @@ import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
 import * as corsMiddleware from "@/utils/server/corsMiddleware";
 import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
 import { getClientIp } from "@/utils/server/ipUtils";
-import { logBrowserTtfbMetrics, parseBrowserTtfbBody } from "@/utils/server/browserTtfbMetrics";
+import {
+  CHAT_METRICS_MAX_BODY_BYTES,
+  logBrowserTtfbMetrics,
+  parseBrowserTtfbBody,
+} from "@/utils/server/browserTtfbMetrics";
 
 export const runtime = "nodejs";
 
@@ -21,6 +25,17 @@ function jsonResponse(req: NextRequest, body: object, status: number): NextRespo
     return corsMiddleware.addCorsHeaders(response, req, siteConfig);
   }
   return response;
+}
+
+function isBodyTooLarge(req: NextRequest, raw: string): boolean {
+  const header = req.headers.get("content-length");
+  if (header) {
+    const reported = Number(header);
+    if (Number.isFinite(reported) && reported > CHAT_METRICS_MAX_BODY_BYTES) {
+      return true;
+    }
+  }
+  return Buffer.byteLength(raw, "utf8") > CHAT_METRICS_MAX_BODY_BYTES;
 }
 
 export const OPTIONS = async (req: NextRequest) => {
@@ -57,9 +72,20 @@ async function handleChatMetrics(req: NextRequest, _context: unknown, _token: Jw
     return jsonResponse(req, { error: "Too many requests. Please wait a moment and try again." }, 429);
   }
 
+  let raw: string;
+  try {
+    raw = await req.text();
+  } catch {
+    return jsonResponse(req, { error: "Invalid JSON in request body" }, 400);
+  }
+
+  if (isBodyTooLarge(req, raw)) {
+    return jsonResponse(req, { error: "Request body is too large" }, 413);
+  }
+
   let body: unknown;
   try {
-    body = await req.json();
+    body = JSON.parse(raw);
   } catch {
     return jsonResponse(req, { error: "Invalid JSON in request body" }, 400);
   }

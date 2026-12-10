@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import {
   buildFilterExplicitnessPayload,
   formatTimingMetricsDisplay,
@@ -132,6 +134,14 @@ describe("generateChatPageTitle", () => {
 
   it("uses site name alone on home", () => {
     expect(generateChatPageTitle(null, "Luca")).toBe("Luca");
+  });
+});
+
+describe("chat page request body lock", () => {
+  it("does not send clientRequestId on the chat POST", () => {
+    const source = fs.readFileSync(path.join(__dirname, "../../../src/pages/index.tsx"), "utf8");
+    expect(source).not.toMatch(/clientRequestId:\s*ttfbSession/);
+    expect(source).toMatch(/metricsId:\s*ttfbSession\.metricsId/);
   });
 });
 

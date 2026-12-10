@@ -1656,7 +1656,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
           sourceCount: sourceCountRef.current,
           uuid: getChatUuid(),
           convId: currentConvIdRef.current, // Pass current conversation ID for follow-ups
-          clientRequestId: ttfbSession.clientRequestId,
+          metricsId: ttfbSession.metricsId,
         }),
         signal: newAbortController.signal,
       });
@@ -2021,7 +2021,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
             temporarySession: temporarySession,
             uuid: getChatUuid(),
             convId: currentConvIdRef.current,
-            clientRequestId: ttfbSession.clientRequestId,
+            metricsId: ttfbSession.metricsId,
           }),
           signal: newAbortController.signal,
         });
@@ -2414,7 +2414,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
             sourceCount: sourceCountRef.current,
             uuid: getChatUuid(),
             convId: currentConvIdRef.current,
-            clientRequestId: ttfbSession.clientRequestId,
+            metricsId: ttfbSession.metricsId,
           }),
           signal: newAbortController.signal,
         });

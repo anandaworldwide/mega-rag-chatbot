@@ -1,13 +1,15 @@
 import { isValidClientRequestId } from "@/utils/server/chatRequestIdempotency";
+import { isValidMetricsJoinId } from "@/utils/server/vercelRequestId";
 import { logTtfbMetrics } from "@/utils/server/ttfbMetrics";
 
 export const BROWSER_TTFB_SOURCE = "browser" as const;
-const MAX_BROWSER_TTFB_MS = 10 * 60 * 1000;
-const MAX_REQUEST_ID_LENGTH = 128;
+export const MAX_BROWSER_TTFB_MS = 600_000;
+export const CHAT_METRICS_MAX_BODY_BYTES = 1024;
 
 export type BrowserTtfbLogPayload = {
   source: typeof BROWSER_TTFB_SOURCE;
   requestId: string | null;
+  metricsId: string | null;
   clientRequestId: string | null;
   browserTtfbMs: number;
 };
@@ -16,8 +18,27 @@ export type BrowserTtfbParseResult =
   | { ok: true; payload: BrowserTtfbLogPayload }
   | { ok: false; error: string };
 
-function readTrimmedString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
+function parseJoinIdField(value: unknown, field: "requestId" | "metricsId"): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (value === undefined || value === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof value !== "string" || !isValidMetricsJoinId(value)) {
+    return { ok: false, error: `${field} is invalid` };
+  }
+  return { ok: true, value };
+}
+
+function parseClientRequestIdField(value: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (value === undefined || value === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof value !== "string" || value === "") {
+    return { ok: true, value: null };
+  }
+  if (!isValidClientRequestId(value)) {
+    return { ok: false, error: "clientRequestId is invalid" };
+  }
+  return { ok: true, value };
 }
 
 /**
@@ -30,13 +51,25 @@ export function parseBrowserTtfbBody(body: unknown): BrowserTtfbParseResult {
   }
 
   const record = body as Record<string, unknown>;
-  const rawRequestId = readTrimmedString(record.requestId).slice(0, MAX_REQUEST_ID_LENGTH);
-  const rawClientRequestId = readTrimmedString(record.clientRequestId);
-  const requestId = rawRequestId || null;
-  const clientRequestId = isValidClientRequestId(rawClientRequestId) ? rawClientRequestId : null;
+  const requestIdResult = parseJoinIdField(record.requestId, "requestId");
+  if (!requestIdResult.ok) {
+    return requestIdResult;
+  }
+  const metricsIdResult = parseJoinIdField(record.metricsId, "metricsId");
+  if (!metricsIdResult.ok) {
+    return metricsIdResult;
+  }
+  const clientRequestIdResult = parseClientRequestIdField(record.clientRequestId);
+  if (!clientRequestIdResult.ok) {
+    return clientRequestIdResult;
+  }
 
-  if (!requestId && !clientRequestId) {
-    return { ok: false, error: "requestId or clientRequestId is required" };
+  const requestId = requestIdResult.value;
+  const metricsId = metricsIdResult.value;
+  const clientRequestId = clientRequestIdResult.value;
+
+  if (!requestId && !metricsId && !clientRequestId) {
+    return { ok: false, error: "requestId, metricsId, or clientRequestId is required" };
   }
 
   const browserTtfbMs = record.browserTtfbMs;
@@ -52,6 +85,7 @@ export function parseBrowserTtfbBody(body: unknown): BrowserTtfbParseResult {
     payload: {
       source: BROWSER_TTFB_SOURCE,
       requestId,
+      metricsId,
       clientRequestId,
       browserTtfbMs: Math.round(browserTtfbMs),
     },

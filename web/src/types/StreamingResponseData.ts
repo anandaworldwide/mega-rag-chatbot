@@ -22,6 +22,7 @@ export interface StreamingResponseData {
   type?: string; // Error type for specific error handling (e.g., "firestore_index_error")
   isBuilding?: boolean; // Flag to indicate if Firestore indexes are currently building
   requestId?: string;
+  metricsId?: string;
   clientRequestId?: string;
   timing?: {
     ttfb?: number;

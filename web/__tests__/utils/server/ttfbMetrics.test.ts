@@ -140,6 +140,7 @@ describe("ttfbMetrics", () => {
         reasoningTokens: 25,
       },
       requestId: "abc123",
+      metricsId: "join-id_1",
       clientRequestId: "423e4567-e89b-42d3-a456-426614174000",
       questionHash: "aaaaaaaaaaaa",
       isBlobTurn: false,
@@ -153,6 +154,7 @@ describe("ttfbMetrics", () => {
     expect(payload.cachePromptLayout).toBe(true);
     expect(payload.curbRetrievalTools).toBe(true);
     expect(payload.requestId).toBe("abc123");
+    expect(payload.metricsId).toBe("join-id_1");
     expect(payload.clientRequestId).toBe("423e4567-e89b-42d3-a456-426614174000");
     expect(payload.questionHash).toBe("aaaaaaaaaaaa");
     expect(payload.source).toBe("server");

@@ -3,12 +3,12 @@ import { fetchWithAuth } from "@/utils/client/tokenManager";
 
 export type BrowserTtfbReport = {
   requestId: string | null;
-  clientRequestId: string;
+  metricsId: string;
   browserTtfbMs: number;
 };
 
 export type BrowserTtfbSession = {
-  clientRequestId: string;
+  metricsId: string;
   noteRequestId: (id: string | undefined | null) => void;
   noteFirstToken: () => void;
   noteSseData: (data: { requestId?: string; token?: string }) => void;
@@ -32,12 +32,12 @@ export function measureBrowserTtfbMs(startedAt: number, firstTokenAt: number): n
 
 export function buildBrowserTtfbReport(params: {
   requestId?: string | null;
-  clientRequestId: string;
+  metricsId: string;
   browserTtfbMs: number;
 }): BrowserTtfbReport {
   return {
     requestId: params.requestId || null,
-    clientRequestId: params.clientRequestId,
+    metricsId: params.metricsId,
     browserTtfbMs: params.browserTtfbMs,
   };
 }
@@ -64,7 +64,7 @@ export function createBrowserTtfbSession(options?: {
   report?: (payload: BrowserTtfbReport) => void;
 }): BrowserTtfbSession {
   const now = options?.now ?? defaultNow;
-  const clientRequestId = options?.createId?.() ?? uuidv4();
+  const metricsId = options?.createId?.() ?? uuidv4();
   const startedAt = now();
   let requestId: string | null = null;
   let reported = false;
@@ -84,14 +84,14 @@ export function createBrowserTtfbSession(options?: {
     report(
       buildBrowserTtfbReport({
         requestId,
-        clientRequestId,
+        metricsId,
         browserTtfbMs: measureBrowserTtfbMs(startedAt, now()),
       })
     );
   };
 
   return {
-    clientRequestId,
+    metricsId,
     noteRequestId,
     noteFirstToken,
     noteSseData(data: { requestId?: string; token?: string }) {

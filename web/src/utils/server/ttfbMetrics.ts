@@ -4,14 +4,16 @@
  * In local dev, also appended to `tmp/ttfb-metrics.jsonl` (size-capped).
  *
  * Server line (`source: "server"`) fields used by the baseline parser:
- * requestId, clientRequestId, questionHash, isBlobTurn, totalCharacters,
+ * requestId, metricsId, clientRequestId, questionHash, isBlobTurn, totalCharacters,
  * tokensPerSecond, completionTokens, plus `{span}StartMs`/`{span}EndMs`/`{span}Ms`
  * for auth, rateLimit, access, uuid, lock, titleScope, pinecone, vectorStore,
  * chain, geoIntent, promptLoad, rephrase, retrieval, answerModelWait, retrievalTool.
  *
- * Browser line (`source: "browser"`): requestId, clientRequestId, browserTtfbMs.
+ * Browser line (`source: "browser"`): requestId, metricsId, clientRequestId, browserTtfbMs.
  * Never log the question text. questionHash is SHA-256(trimmed question).slice(0, 12).
  * requestId is the value after the last "::" in x-vercel-id.
+ * metricsId is the chat-page join id. It does not turn on the request lock.
+ * clientRequestId is present only when the WordPress widget sends it.
  */
 
 import fs from "fs";
@@ -53,6 +55,7 @@ export const TTFB_METRICS_SOURCE_SERVER = "server" as const;
 export type TtfbMetricsPayload = {
   source: typeof TTFB_METRICS_SOURCE_SERVER;
   requestId: string;
+  metricsId: string | null;
   clientRequestId: string | null;
   questionHash: string;
   experiment: string;
@@ -208,6 +211,7 @@ export function buildTtfbMetricsPayload(params: {
   promptSizes: Partial<TtfbPromptSizeEstimates>;
   usage: Partial<TtfbProviderUsage>;
   requestId: string;
+  metricsId?: string | null;
   clientRequestId?: string | null;
   questionHash: string;
   isBlobTurn?: boolean;
@@ -219,6 +223,7 @@ export function buildTtfbMetricsPayload(params: {
   return {
     source: TTFB_METRICS_SOURCE_SERVER,
     requestId: params.requestId,
+    metricsId: params.metricsId ?? null,
     clientRequestId: params.clientRequestId ?? null,
     questionHash: params.questionHash,
     experiment: resolveTtfbExperiment(),

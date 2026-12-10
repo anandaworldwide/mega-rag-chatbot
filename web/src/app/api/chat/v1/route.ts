@@ -94,7 +94,7 @@ import { buildTtfbMetricsPayload, logTtfbMetrics, resolveTtfbExperiment } from "
 import { RequestSpanRecorder } from "@/utils/server/requestSpanRecorder";
 import { computeStreamRate } from "@/utils/server/streamRate";
 import { hashQuestion } from "@/utils/server/questionHash";
-import { resolveRequestId } from "@/utils/server/vercelRequestId";
+import { isValidMetricsJoinId, resolveRequestId } from "@/utils/server/vercelRequestId";
 import {
   getTitleScopeFilterConflict,
   resolveTitleScopeSelection,
@@ -190,6 +190,7 @@ interface ChatRequestBody {
   uuid: string; // required client UUID (persisted regardless of auth)
   convId?: string; // conversation ID for follow-up messages
   clientRequestId?: string; // optional idempotency key for retried POST requests
+  metricsId?: string; // chat-page join id for [TTFB_METRICS]; does not turn on the request lock
   filterExplicitness?: {
     collection?: boolean;
     libraries?: boolean;
@@ -295,6 +296,13 @@ async function validateAndPreprocessInput(
   }
   const sanitizedClientRequestId = rawClientRequestId;
 
+  const rawMetricsId = typeof requestBody.metricsId === "string" ? requestBody.metricsId : undefined;
+  if (rawMetricsId !== undefined && !isValidMetricsJoinId(rawMetricsId)) {
+    const response = NextResponse.json({ error: "metricsId is invalid" }, { status: 400 });
+    return corsMiddleware.addCorsHeaders(response, req, siteConfig);
+  }
+  const sanitizedMetricsId = rawMetricsId;
+
   const titleScope: unknown = requestBody.titleScope;
   if (titleScope !== undefined && titleScope !== null) {
     if (!siteConfig.enableTitleScopeSelection) {
@@ -366,6 +374,7 @@ async function validateAndPreprocessInput(
       history: sanitizedHistory,
       uuid: sanitizedUuid,
       clientRequestId: sanitizedClientRequestId,
+      metricsId: sanitizedMetricsId,
       filterExplicitness,
     },
     displayQuestion,
@@ -923,6 +932,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
   const sourceCount = sanitizedInput.sourceCount || 4;
   const clientIP = getClientIp(req);
   const clientRequestId = sanitizedInput.clientRequestId;
+  const metricsId = sanitizedInput.metricsId;
 
   const chatRequestLock = await spans.measure("lock", () =>
     acquireChatRequestLock(siteConfig.siteId || "unknown", clientRequestId)
@@ -1039,6 +1049,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
         sendData({
           siteId: siteConfig.siteId,
           requestId: spans.requestId,
+          ...(metricsId ? { metricsId } : {}),
           ...(clientRequestId ? { clientRequestId } : {}),
         });
         if (isE2eMockChatEnabled()) {
@@ -1327,6 +1338,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
         // Log comprehensive performance metrics
         await logPerformanceMetrics(timingMetrics, performanceContext, {
           requestId: spans.requestId,
+          metricsId: metricsId || null,
           clientRequestId: clientRequestId || null,
           questionHash,
         });
@@ -1361,7 +1373,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
 async function logPerformanceMetrics(
   metrics: TimingMetrics,
   context: ModelPerformanceRecordContext,
-  ids: { requestId: string; clientRequestId: string | null; questionHash: string }
+  ids: { requestId: string; metricsId: string | null; clientRequestId: string | null; questionHash: string }
 ) {
   try {
     const performanceTracker = new ModelPerformanceTracker();
@@ -1413,6 +1425,7 @@ async function logPerformanceMetrics(
         reasoningTokens: timings.reasoningTokens,
       },
       requestId: ids.requestId,
+      metricsId: ids.metricsId,
       clientRequestId: ids.clientRequestId,
       questionHash: ids.questionHash,
       isBlobTurn: metrics.isBlobTurn === true,
