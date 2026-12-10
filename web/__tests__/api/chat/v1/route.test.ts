@@ -1135,7 +1135,8 @@ describe("Retry Mechanism", () => {
 
     /**
      * End-to-end coverage of the streaming emit contract: pills are sent only after the
-     * answer document is saved, and never when the save fails.
+     * answer document is saved, and never when the save fails. The client stream stays
+     * open until docId and suggestions are sent.
      *
      * NextRequest.json() does not parse a constructed body in the jest/node env, so we
      * override req.json() to feed the validated body directly to the handler.
@@ -1262,7 +1263,7 @@ describe("Retry Mechanism", () => {
       );
     }
 
-    test("closes the stream at done and saves the document after close", async () => {
+    test("keeps done before persist and still sends doc id before close", async () => {
       mockFirestoreAdd.mockResolvedValueOnce({ id: "saved-doc-1" });
       mockChainWithSuggestions([{ id: "s1", text: "Go deeper?", type: "deeper" }]);
 
@@ -1272,11 +1273,13 @@ describe("Retry Mechanism", () => {
       const events = await collectSseObjects(response);
       const tokenIndex = events.findIndex((e) => e.token === "Test response");
       const doneIndex = events.findIndex((e) => e.done === true);
+      const docIdIndex = events.findIndex((e) => e.docId === "saved-doc-1");
+      const suggestionsIndex = events.findIndex((e) => Array.isArray(e.suggestions));
 
       expect(tokenIndex).toBeGreaterThanOrEqual(0);
       expect(doneIndex).toBeGreaterThan(tokenIndex);
-      expect(events.some((e) => "docId" in e)).toBe(false);
-      expect(events.some((e) => "suggestions" in e)).toBe(false);
+      expect(docIdIndex).toBeGreaterThan(doneIndex);
+      expect(suggestionsIndex).toBeGreaterThan(docIdIndex);
       expect(mockFirestoreAdd).toHaveBeenCalled();
     });
 
@@ -1349,8 +1352,7 @@ describe("Retry Mechanism", () => {
 
     /**
      * Title generation starts in a parallel promise before the answer chain.
-     * makechain sends done: true, then route.ts closes the stream and saves after close.
-     * The browser ends loading on done. A hanging title must not delay done or stream close.
+     * makechain sends done: true before persist. A hanging title must not delay done.
      * ChatOpenAI still uses a 10s timeout in titleGeneration.ts.
      */
     test("slow title generation does not delay done or stream close", async () => {

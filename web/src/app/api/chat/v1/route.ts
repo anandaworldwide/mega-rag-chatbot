@@ -1212,48 +1212,69 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
           });
         }
 
-        persistAfterClose = async () => {
-          try {
-            if (sanitizedInput.temporarySession) {
-              await suggestionsPromise;
-              return;
+        // Keep the stream open until docId and suggestions are sent. Do not wait
+        // for first byte: tokens and done already went to the client.
+        let savedDocIdForAfter: string | null = null;
+        try {
+          if (sanitizedInput.temporarySession) {
+            const suggestions = await suggestionsPromise;
+            if (suggestions.length > 0) {
+              sendData({ suggestions });
             }
+          } else {
             timingMetrics.documentSaveStart = Date.now();
             const finalConversationId = conversationId || sanitizedInput.convId || uuidv4();
             const titleScopeForPersistence = buildTitleScopeForPersistence(
               resolvedTitleScope.selection,
               sanitizedInput.titleScope
             );
-            const [savedDocId, suggestions] = await Promise.all([
-              saveOrUpdateDocument(
-                null,
-                displayQuestion,
-                fullResponse,
-                finalDocs,
-                sanitizedInput.collection || "whole_library",
-                sanitizedInput.mediaTypes,
-                sanitizedInput.selectedLibraries,
-                sourceCount,
-                titleScopeForPersistence,
-                sanitizedInput.history || [],
-                clientIP,
-                restatedQuestion,
-                persistUuid,
-                finalConversationId,
-                undefined,
-                model,
-                temperature,
-                abTestModel,
-                isLocationQuery
-              ),
-              suggestionsPromise,
-            ]);
+            const savePromise = saveOrUpdateDocument(
+              null,
+              displayQuestion,
+              fullResponse,
+              finalDocs,
+              sanitizedInput.collection || "whole_library",
+              sanitizedInput.mediaTypes,
+              sanitizedInput.selectedLibraries,
+              sourceCount,
+              titleScopeForPersistence,
+              sanitizedInput.history || [],
+              clientIP,
+              restatedQuestion,
+              persistUuid,
+              finalConversationId,
+              undefined,
+              model,
+              temperature,
+              abTestModel,
+              isLocationQuery
+            ).then((savedDocId) => {
+              if (savedDocId) {
+                sendData({ docId: savedDocId });
+              }
+              return savedDocId;
+            });
+            const [savedDocId, suggestions] = await Promise.all([savePromise, suggestionsPromise]);
+            savedDocIdForAfter = savedDocId;
             if (savedDocId && suggestions.length > 0) {
-              await patchDocumentSuggestions(savedDocId, suggestions).catch((patchError) => {
+              sendData({ suggestions });
+              void patchDocumentSuggestions(savedDocId, suggestions).catch((patchError) => {
                 console.error("Failed to patch suggestions onto saved document:", patchError);
               });
             }
-            if (savedDocId && persistUuid) {
+            timingMetrics.documentSaveComplete = Date.now();
+          }
+        } catch (saveError) {
+          timingMetrics.documentSaveComplete = Date.now();
+          console.error("Document save failed:", saveError);
+        }
+
+        persistAfterClose = async () => {
+          if (!savedDocIdForAfter) {
+            return;
+          }
+          try {
+            if (persistUuid) {
               try {
                 await Promise.race([
                   updateUserActivity(persistUuid, "chat-v1-api"),
@@ -1268,26 +1289,24 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
                 console.error("After-response activity tracking failed:", activityError);
               }
             }
-            if (savedDocId && conversationId && titleGenerationPromise) {
+            if (conversationId && titleGenerationPromise) {
               try {
                 const generatedTitle = await titleGenerationPromise;
                 if (generatedTitle && db) {
-                  const docRef = db.collection(getAnswersCollectionName()).doc(savedDocId);
+                  const docRef = db.collection(getAnswersCollectionName()).doc(savedDocIdForAfter);
                   await firestoreUpdate(
                     docRef,
                     { title: generatedTitle },
                     "title generation update",
-                    `docId: ${savedDocId}, title: ${generatedTitle}`
+                    `docId: ${savedDocIdForAfter}, title: ${generatedTitle}`
                   );
                 }
               } catch (titleUpdateError) {
-                console.error(`After-response title update failed for ${savedDocId}:`, titleUpdateError);
+                console.error(`After-response title update failed for ${savedDocIdForAfter}:`, titleUpdateError);
               }
             }
-            timingMetrics.documentSaveComplete = Date.now();
-          } catch (saveError) {
-            timingMetrics.documentSaveComplete = Date.now();
-            console.error("After-response save failed:", saveError);
+          } catch (afterError) {
+            console.error("After-response save work failed:", afterError);
           }
         };
       } catch (error: unknown) {
