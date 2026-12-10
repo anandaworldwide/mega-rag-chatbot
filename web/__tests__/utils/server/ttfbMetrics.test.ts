@@ -64,6 +64,7 @@ describe("ttfbMetrics", () => {
       question: "What is karma?",
       activeFiltersSummary: "Whole library",
     });
+    expect(human.indexOf("Today's date is")).toBeLessThan(human.indexOf("# Active Filters"));
     expect(human.indexOf("# Active Filters")).toBeLessThan(human.indexOf("# Context"));
     expect(human).toContain("doc text");
     expect(human).toContain("Question: What is karma?");
@@ -156,6 +157,8 @@ describe("ttfbMetrics", () => {
     expect(payload.clientRequestId).toBe("423e4567-e89b-42d3-a456-426614174000");
     expect(payload.questionHash).toBe("aaaaaaaaaaaa");
     expect(payload.source).toBe("server");
+    expect(payload.hedgeFired).toBe(false);
+    expect(payload.hedgeWinner).toBe("primary");
     expect(payload.authMs).toBe(12);
     expect(JSON.stringify(payload)).not.toContain("What is karma");
   });

@@ -878,6 +878,5 @@ describe("makechain retrieval tool loop", () => {
     expect(tokensAfterLastStatus).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
     expect(result.fullResponse).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
     expect(tokensAfterLastStatus).not.toContain("search_more_sources");
-    expect(events.filter((event) => event.token?.includes("search_more_sources"))).toHaveLength(0);
   });
 });

@@ -1181,7 +1181,7 @@ describe("Retry Mechanism", () => {
 
     /**
      * Read SSE events until predicate is true, then optionally drain until the stream closes.
-     * Used to prove done, docId, and suggestions arrive while a hanging title promise is still unresolved.
+     * Used to prove done arrives and the stream closes while a hanging title promise is still unresolved.
      */
     async function readSseUntil(
       response: Response,
@@ -1262,7 +1262,7 @@ describe("Retry Mechanism", () => {
       );
     }
 
-    test("emits docId before suggestions once the document is saved", async () => {
+    test("closes the stream at done and saves the document after close", async () => {
       mockFirestoreAdd.mockResolvedValueOnce({ id: "saved-doc-1" });
       mockChainWithSuggestions([{ id: "s1", text: "Go deeper?", type: "deeper" }]);
 
@@ -1270,13 +1270,14 @@ describe("Retry Mechanism", () => {
       expect(response.status).toBe(200);
 
       const events = await collectSseObjects(response);
-      const docIdIndex = events.findIndex((e) => typeof e.docId === "string");
-      const suggestionsIndex = events.findIndex((e) => Array.isArray(e.suggestions));
+      const tokenIndex = events.findIndex((e) => e.token === "Test response");
+      const doneIndex = events.findIndex((e) => e.done === true);
 
-      expect(docIdIndex).toBeGreaterThanOrEqual(0);
-      expect(events[docIdIndex].docId).toBe("saved-doc-1");
-      expect(suggestionsIndex).toBeGreaterThan(docIdIndex);
-      expect(events[suggestionsIndex].suggestions).toHaveLength(1);
+      expect(tokenIndex).toBeGreaterThanOrEqual(0);
+      expect(doneIndex).toBeGreaterThan(tokenIndex);
+      expect(events.some((e) => "docId" in e)).toBe(false);
+      expect(events.some((e) => "suggestions" in e)).toBe(false);
+      expect(mockFirestoreAdd).toHaveBeenCalled();
     });
 
     test("does not emit suggestions when the document save fails", async () => {
@@ -1348,12 +1349,11 @@ describe("Retry Mechanism", () => {
 
     /**
      * Title generation starts in a parallel promise before the answer chain.
-     * makechain sends done: true before route.ts saves the answer and emits suggestions.
-     * route.ts then awaits the title only to write Firestore (and keeps the stream open).
-     * The browser ends loading on done. A hanging title must not delay done, docId, or suggestions.
+     * makechain sends done: true, then route.ts closes the stream and saves after close.
+     * The browser ends loading on done. A hanging title must not delay done or stream close.
      * ChatOpenAI still uses a 10s timeout in titleGeneration.ts.
      */
-    test("slow title generation does not delay done, docId, or suggestions", async () => {
+    test("slow title generation does not delay done or stream close", async () => {
       mockSiteConfig.requireLogin = true;
       (global as { __TEST_JWT_PAYLOAD__?: unknown }).__TEST_JWT_PAYLOAD__ = {
         client: "web",
@@ -1404,25 +1404,17 @@ describe("Retry Mechanism", () => {
       expect(response.status).toBe(200);
 
       const { events, reader } = await readSseUntil(response, (seen) => {
-        const hasDone = seen.some((event) => event.done === true);
-        const hasDocId = seen.some((event) => event.docId === "saved-doc-title-latency");
-        const hasSuggestions = seen.some((event) => Array.isArray(event.suggestions) && event.suggestions.length > 0);
-        return hasDone && hasDocId && hasSuggestions;
+        return seen.some((event) => event.done === true);
       });
 
       const tokenIndex = events.findIndex((event) => event.token === "Answer token");
       const doneIndex = events.findIndex((event) => event.done === true);
-      const docIdIndex = events.findIndex((event) => event.docId === "saved-doc-title-latency");
-      const suggestionsIndex = events.findIndex(
-        (event) => Array.isArray(event.suggestions) && event.suggestions.length > 0
-      );
 
       expect(generateTitle).toHaveBeenCalled();
       expect(tokenIndex).toBeGreaterThanOrEqual(0);
       expect(doneIndex).toBeGreaterThan(tokenIndex);
-      expect(docIdIndex).toBeGreaterThan(doneIndex);
-      expect(suggestionsIndex).toBeGreaterThan(docIdIndex);
-      expect(events[suggestionsIndex].suggestions).toHaveLength(1);
+      expect(events.some((event) => "docId" in event)).toBe(false);
+      expect(events.some((event) => "suggestions" in event)).toBe(false);
       expect(titleResolved).toBe(false);
       expect(events.some((event) => typeof event.title === "string")).toBe(false);
 

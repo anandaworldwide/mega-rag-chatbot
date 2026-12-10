@@ -41,9 +41,69 @@ import {
 } from "@/utils/server/ttfbMetrics";
 import { markSpanEnd, markSpanStart } from "@/utils/server/requestSpanRecorder";
 import { computeStreamRate } from "@/utils/server/streamRate";
+import { consumeHedgedStream, type HedgeDecision } from "@/utils/server/firstTokenHedge";
+import { runWithQueryEmbeddingCache } from "@/utils/server/queryEmbedding";
 
 /** Fast OpenAI model used for geo tool selection + formatting when the primary model is Anthropic. */
 export const GEO_FAST_MODEL = "gpt-4.1-mini";
+
+function recordHedgeDecision(timingMetrics: Record<string, unknown> | undefined, decision: HedgeDecision): void {
+  if (!timingMetrics) {
+    return;
+  }
+  timingMetrics.hedgeFired = decision.hedgeFired;
+  timingMetrics.hedgeWinner = decision.hedgeWinner;
+}
+
+function tokenHandlersFromConfig(config: { callbacks?: unknown } | undefined): Array<(token: string) => unknown> {
+  const callbacks = config?.callbacks;
+  if (!callbacks) {
+    return [];
+  }
+  const handlers: Array<{ handleLLMNewToken?: (token: string) => unknown }> = [];
+  if (Array.isArray(callbacks)) {
+    handlers.push(...(callbacks as typeof handlers));
+  } else if (typeof callbacks === "object" && callbacks !== null) {
+    const manager = callbacks as {
+      handlers?: typeof handlers;
+      inheritableHandlers?: typeof handlers;
+    };
+    handlers.push(...(manager.handlers ?? []), ...(manager.inheritableHandlers ?? []));
+  }
+  return handlers
+    .filter((handler) => typeof handler.handleLLMNewToken === "function")
+    .map((handler) => (token: string) => handler.handleLLMNewToken!(token));
+}
+
+async function streamHedgedAnswer(
+  model: {
+    stream: (
+      messages: unknown,
+      options?: { signal?: AbortSignal }
+    ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
+  },
+  messages: unknown,
+  timingMetrics: Record<string, unknown> | undefined,
+  onChunk: (chunk: unknown) => void | Promise<void>
+): Promise<unknown> {
+  let assembled: { concat?: (chunk: unknown) => unknown } | null = null;
+  const decision = await consumeHedgedStream({
+    startStream: (signal) => {
+      const started = model.stream(messages, { signal });
+      return (async function* consumeModelStream() {
+        const iterable = await started;
+        yield* iterable;
+      })();
+    },
+    extractText: (chunk) => extractStreamedTextDelta(chunk) || "",
+    onChunk: async (chunk) => {
+      assembled = assembled?.concat ? (assembled.concat(chunk) as typeof assembled) : (chunk as typeof assembled);
+      await onChunk(chunk);
+    },
+  });
+  recordHedgeDecision(timingMetrics, decision);
+  return assembled;
+}
 
 const GEO_ANSWER_SYSTEM_PROMPT =
   "You are answering a location/geo question about Ananda meditation centers and related locations. " +
@@ -1405,7 +1465,24 @@ Error details: ${errorString}`,
       markSpanStart(timingMetrics, "answerModelWait");
       return promptValue;
     },
-    answerModel,
+    RunnableLambda.from(async (promptValue: unknown, config?: { callbacks?: unknown }) => {
+      const streamModel = answerModel as unknown as {
+        stream: (
+          messages: unknown,
+          options?: { signal?: AbortSignal }
+        ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
+      };
+      const handlers = tokenHandlersFromConfig(config);
+      return streamHedgedAnswer(streamModel, promptValue, timingMetrics, async (chunk) => {
+        const text = extractStreamedTextDelta(chunk);
+        if (!text) {
+          return;
+        }
+        for (const handler of handlers) {
+          await handler(text);
+        }
+      });
+    }),
   ]);
 
   // Chain to prepare input for generationChain and combine its output with sourceDocuments
@@ -1834,7 +1911,7 @@ export async function setupAndExecuteLanguageModelChain(
   const pastMessages = convertChatHistory(history);
 
   try {
-    return await runWithLlmCapacityRetry({
+    return await runWithQueryEmbeddingCache(() => runWithLlmCapacityRetry({
       model: modelName,
       provider: inferProviderFromModel(modelName),
       siteId: siteConfig?.siteId || process.env.SITE_ID,
@@ -2184,13 +2261,22 @@ export async function setupAndExecuteLanguageModelChain(
           ];
           let recoveryResponse: any = null;
           let recoveryBuffered = "";
-          const recoveryStream = await answerOnlyModel.stream(recoveryMessages);
-          for await (const chunk of recoveryStream) {
-            recoveryResponse = recoveryResponse ? recoveryResponse.concat(chunk) : chunk;
-            const text = extractStreamedTextDelta(chunk);
-            if (!text) continue;
-            recoveryBuffered += text;
-          }
+          recoveryResponse = await streamHedgedAnswer(
+            answerOnlyModel as unknown as {
+              stream: (
+                messages: unknown,
+                options?: { signal?: AbortSignal }
+              ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
+            },
+            recoveryMessages,
+            timingMetrics,
+            async (chunk) => {
+              const text = extractStreamedTextDelta(chunk);
+              if (text) {
+                recoveryBuffered += text;
+              }
+            }
+          );
           if (!recoveryResponse) {
             recoveryResponse = await answerOnlyModel.invoke(recoveryMessages);
             const fallbackText =
@@ -2203,19 +2289,11 @@ export async function setupAndExecuteLanguageModelChain(
           }
           // Never stream a leaked tool call. emitGuardedRetrievalAnswer replaces leftovers.
           const visibleRecovery = techniqueRefusalFilter.consumeComplete(recoveryBuffered);
-          fullResponse = visibleRecovery;
-          tokensStreamed = visibleRecovery.length;
           if (visibleRecovery && !isIncompleteRetrievalAnswer(visibleRecovery)) {
-            firstTokenTime = Date.now();
-            firstByteTime = Date.now();
-            streamingDeadline.touchStreamingActivity();
-            sendData({
-              token: visibleRecovery,
-              timing: {
-                firstTokenGenerated: firstTokenTime,
-                ttfb: firstByteTime && startTime ? firstByteTime - startTime : undefined,
-              },
-            });
+            emitVisibleAnswerToken(visibleRecovery);
+          } else {
+            fullResponse = visibleRecovery;
+            tokensStreamed = visibleRecovery.length;
           }
           currentResponse = recoveryResponse;
           result.answer = recoveryResponse;
@@ -2455,29 +2533,20 @@ export async function setupAndExecuteLanguageModelChain(
               ...allToolMessages,
             ];
 
-            // Buffer every retrieval follow-up stream so "Trying a tighter search…" never hits the client.
-            const bufferRetrievalFollowUp = isRetrievalRound;
-
-            const flushBufferedAnswer = (text: string) => {
-              if (!text) return;
-              emitVisibleAnswerToken(text);
-            };
-
             let toolResponse: any = null;
-            const stream = await nextModel.stream(messages);
-            let bufferedAnswer = "";
-            for await (const chunk of stream) {
-              toolResponse = toolResponse ? toolResponse.concat(chunk) : chunk;
-              const text = extractStreamedTextDelta(chunk);
-              if (!text) {
-                continue;
+            toolResponse = await streamHedgedAnswer(
+              nextModel as unknown as {
+                stream: (messages: unknown, options?: { signal?: AbortSignal }) => AsyncIterable<unknown>;
+              },
+              messages,
+              timingMetrics,
+              async (chunk) => {
+                const text = extractStreamedTextDelta(chunk);
+                if (text) {
+                  emitVisibleAnswerToken(text);
+                }
               }
-              if (bufferRetrievalFollowUp) {
-                bufferedAnswer += text;
-                continue;
-              }
-              flushBufferedAnswer(text);
-            }
+            );
 
             if (!toolResponse) {
               toolResponse = await nextModel.invoke(messages);
@@ -2485,33 +2554,27 @@ export async function setupAndExecuteLanguageModelChain(
                 typeof toolResponse?.content === "string"
                   ? toolResponse.content
                   : extractStreamedTextDelta(toolResponse);
-              if (fallbackText) {
-                if (bufferRetrievalFollowUp) {
-                  if (!bufferedAnswer) {
-                    bufferedAnswer = fallbackText;
-                  }
-                } else if (!fullResponse) {
-                  flushBufferedAnswer(fallbackText);
-                }
+              if (fallbackText && !fullResponse) {
+                emitVisibleAnswerToken(fallbackText);
               }
             }
 
             currentResponse = toolResponse;
             pendingToolCalls = extractGeoToolCalls(currentResponse);
 
-            if (bufferRetrievalFollowUp) {
+            if (isRetrievalRound) {
               const hasFurtherRetrievalCalls = pendingToolCalls.some((call) => isRetrievalToolName(call.name));
               if (hasFurtherRetrievalCalls && allowMoreRetrievalTools) {
                 continue;
               }
-              const usableAnswer = stripLeadingRetrievalNarration(bufferedAnswer);
+              const usableAnswer = stripLeadingRetrievalNarration(fullResponse);
               if (
                 hasFurtherRetrievalCalls ||
                 isIncompleteRetrievalAnswer(usableAnswer) ||
                 isForcedRetryAnswerTooThin(usableAnswer)
               ) {
                 console.warn(
-                  `⚠️ Discarding incomplete post-retrieval answer (${bufferedAnswer.length} chars); forcing answer-only recovery`
+                  `⚠️ Discarding incomplete post-retrieval answer (${fullResponse.length} chars); forcing answer-only recovery`
                 );
                 await forceRetrievalAnswerOnly(
                   hasFurtherRetrievalCalls
@@ -2520,7 +2583,6 @@ export async function setupAndExecuteLanguageModelChain(
                 );
                 break;
               }
-              flushBufferedAnswer(usableAnswer);
             }
 
             console.log(`✅ Tool response received for iteration ${iteration}`);
@@ -2693,7 +2755,7 @@ export async function setupAndExecuteLanguageModelChain(
         isLocationQuery,
       };
       },
-    });
+    }));
   } catch (error) {
     if (tokensStreamed > 0) {
       console.error("Operation failed after streaming began. Cannot retry without corrupting response.");

@@ -1,0 +1,52 @@
+/** @jest-environment node */
+
+import { scheduleAfterResponse, setAfterResponseSchedulerForTests } from "@/utils/server/afterResponse";
+
+describe("scheduleAfterResponse", () => {
+  afterEach(() => {
+    setAfterResponseSchedulerForTests(null);
+  });
+
+  test("closes the stream before save runs", async () => {
+    const order: string[] = [];
+    let scheduled: (() => Promise<void>) | null = null;
+    setAfterResponseSchedulerForTests((task) => {
+      scheduled = task;
+    });
+
+    order.push("done");
+    scheduleAfterResponse(async () => {
+      order.push("save");
+    });
+    order.push("close");
+
+    expect(order).toEqual(["done", "close"]);
+    expect(scheduled).toBeTruthy();
+    await scheduled!();
+    expect(order).toEqual(["done", "close", "save"]);
+  });
+
+  test("logs save errors and does not throw to the caller", async () => {
+    const errors: unknown[] = [];
+    const originalError = console.error;
+    console.error = (...args: unknown[]) => {
+      errors.push(args);
+    };
+    let pending: Promise<void> | undefined;
+    try {
+      setAfterResponseSchedulerForTests((task) => {
+        pending = task();
+      });
+      expect(() => {
+        scheduleAfterResponse(async () => {
+          throw new Error("save failed");
+        });
+      }).not.toThrow();
+      await pending;
+      expect(String(errors[0])).toContain("After-response task failed");
+      expect((errors[0] as unknown[])[1]).toEqual(expect.objectContaining({ message: "save failed" }));
+    } finally {
+      console.error = originalError;
+    }
+  });
+});
