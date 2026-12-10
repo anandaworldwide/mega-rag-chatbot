@@ -7,7 +7,18 @@ import {
 } from "@/utils/server/queryEmbedding";
 import { hasLocationIntentAsync, initializeLocationIntentDetector } from "@/utils/server/locationIntentDetector";
 import { similaritySearchWithRelevance } from "@/utils/server/retrievalRelevance";
+import { OpenAIEmbeddings } from "@langchain/openai";
 import fs from "fs";
+
+const mockEmbeddingCreate = jest.fn().mockResolvedValue({ data: [{ embedding: [0.11, 0.22, 0.33] }] });
+
+jest.mock("openai", () => ({
+  OpenAI: jest.fn().mockImplementation(() => ({
+    embeddings: {
+      create: (...args: unknown[]) => mockEmbeddingCreate(...args),
+    },
+  })),
+}));
 
 jest.mock("fs", () => ({
   readFileSync: jest.fn(),
@@ -19,6 +30,7 @@ const mockFs = fs as jest.Mocked<typeof fs>;
 describe("single query embedding", () => {
   afterEach(() => {
     setQueryEmbedderForTests(null);
+    mockEmbeddingCreate.mockClear();
   });
 
   test("location intent and retrieval reuse one embed of the same query", async () => {
@@ -55,5 +67,37 @@ describe("single query embedding", () => {
 
     expect(embed).toHaveBeenCalledTimes(1);
     expect(vectorSearch).toHaveBeenCalledTimes(1);
+  });
+
+  test("a question with line breaks matches OpenAIEmbeddings input and dimensions", async () => {
+    process.env.OPENAI_API_KEY = "test-api-key";
+    process.env.OPENAI_EMBEDDINGS_MODEL = "text-embedding-3-large";
+    process.env.OPENAI_EMBEDDINGS_DIMENSION = "8";
+    const query = "Where is the nearest\nmeditation center?";
+
+    await runWithQueryEmbeddingCache(async () => {
+      await embedQueryText(query);
+    });
+    const sharedParams = mockEmbeddingCreate.mock.calls[0]?.[0] as {
+      input?: string;
+      dimensions?: number;
+      model?: string;
+    };
+
+    mockEmbeddingCreate.mockClear();
+    const retrievalEmbedder = new OpenAIEmbeddings({
+      model: process.env.OPENAI_EMBEDDINGS_MODEL,
+    });
+    await retrievalEmbedder.embedQuery(query);
+    const langchainParams = mockEmbeddingCreate.mock.calls[0]?.[0] as {
+      input?: string;
+      dimensions?: number;
+      model?: string;
+    };
+
+    expect(sharedParams.input).toBe(langchainParams.input);
+    expect(sharedParams.input).toBe("Where is the nearest meditation center?");
+    expect(sharedParams.dimensions).toBe(langchainParams.dimensions);
+    expect(sharedParams.model).toBe(langchainParams.model);
   });
 });

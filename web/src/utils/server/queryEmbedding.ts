@@ -28,18 +28,20 @@ function getOpenAiClient(): OpenAI {
   return openaiClient;
 }
 
+function normalizeQueryForEmbedding(query: string): string {
+  return query.replace(/\n/g, " ");
+}
+
 async function defaultEmbedQuery(query: string): Promise<number[]> {
   const model = process.env.OPENAI_EMBEDDINGS_MODEL;
   if (!model) {
     throw new Error("OPENAI_EMBEDDINGS_MODEL environment variable is required for query embeddings");
   }
-  const dimensionsStr = process.env.OPENAI_EMBEDDINGS_DIMENSION;
-  const dimensions = dimensionsStr ? parseInt(dimensionsStr, 10) : undefined;
-  const response = await getOpenAiClient().embeddings.create({
+  const params: { model: string; input: string } = {
     model,
-    input: query,
-    ...(dimensions ? { dimensions } : {}),
-  });
+    input: normalizeQueryForEmbedding(query),
+  };
+  const response = await getOpenAiClient().embeddings.create(params);
   return response.data[0].embedding;
 }
 
@@ -57,17 +59,18 @@ export function hasQueryEmbeddingCache(): boolean {
 }
 
 export function getCachedQueryEmbedding(query: string): Promise<number[]> | undefined {
-  return embeddingStore.getStore()?.cache.get(query);
+  return embeddingStore.getStore()?.cache.get(normalizeQueryForEmbedding(query));
 }
 
 /** Embed `query` once per request-scoped cache. */
 export async function embedQueryText(query: string): Promise<number[]> {
+  const normalized = normalizeQueryForEmbedding(query);
   const ctx = embeddingStore.getStore();
   const embed = ctx?.embed ?? embedderOverride ?? defaultEmbedQuery;
-  if (ctx?.cache.has(query)) {
-    return ctx.cache.get(query) as Promise<number[]>;
+  if (ctx?.cache.has(normalized)) {
+    return ctx.cache.get(normalized) as Promise<number[]>;
   }
-  const pending = embed(query);
-  ctx?.cache.set(query, pending);
+  const pending = embed(normalized);
+  ctx?.cache.set(normalized, pending);
   return pending;
 }
