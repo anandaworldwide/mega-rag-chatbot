@@ -26,6 +26,8 @@ import {
   isRunTogetherNarrationText,
   parseCompleteListFlag,
   stripLeadingRetrievalNarration,
+  classifyRetrievalFollowUpPrefix,
+  RETRIEVAL_FOLLOW_UP_HOLD_LIMIT,
   shouldAllowAnotherRetrievalRound,
   shouldSkipFurtherRetrievalAfterExpansion,
   finalizeRetrievalUserAnswer,
@@ -583,6 +585,14 @@ describe("retrievalTools", () => {
           "What does the search_more_sources tool do in Luca, and when does it use get_adjacent_chunks?"
         )
       ).toBe(false);
+    });
+
+    it("releases a German follow-up prefix and holds a tool-call start", () => {
+      expect(classifyRetrievalFollowUpPrefix("Das Buch erklaert die Uebung.")).toBe("release");
+      expect(classifyRetrievalFollowUpPrefix("search_more_sources")).toBe("hold");
+      expect(classifyRetrievalFollowUpPrefix('search_more_sources({ query: "x", k: 8 })')).toBe("tool");
+      expect(classifyRetrievalFollowUpPrefix('{"query": "Was hat Meister gesagt?", "k": 8}')).toBe("tool");
+      expect(RETRIEVAL_FOLLOW_UP_HOLD_LIMIT).toBe(80);
     });
 
     it("treats a TypeScript search_more_sources call as incomplete", () => {

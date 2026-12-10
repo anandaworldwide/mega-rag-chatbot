@@ -30,6 +30,9 @@ const LOOKING_RAW = `${LOOKING_PREFIX}${LOOKING_LEFTOVER}`;
 
 let mockFollowUpContent = FINAL_ANSWER;
 let mockFollowUpContentQueue: string[] = [];
+let mockFollowUpChunks: string[] | null = null;
+let mockFollowUpChunkDelayMs = 0;
+let mockFollowUpStreamDone = false;
 let mockFirstPassInvoke: jest.Mock;
 let mockFollowUpToolCallArgs: string | null = null;
 let mockFollowUpInvocations = 0;
@@ -42,16 +45,23 @@ function mockNextFollowUpContent(): string {
 }
 
 function mockChatOpenAIStream(content: string) {
-  let sent = false;
+  const chunks = mockFollowUpChunks && mockFollowUpChunks.length > 0 ? mockFollowUpChunks : [content];
+  let index = 0;
+  mockFollowUpStreamDone = false;
   return {
     [Symbol.asyncIterator]() {
       return this;
     },
     async next() {
-      if (!sent) {
-        sent = true;
-        return { value: { content }, done: false };
+      if (index < chunks.length) {
+        if (index > 0 && mockFollowUpChunkDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, mockFollowUpChunkDelayMs));
+        }
+        const value = { content: chunks[index] };
+        index += 1;
+        return { value, done: false };
       }
+      mockFollowUpStreamDone = true;
       return { done: true, value: undefined };
     },
   };
@@ -187,11 +197,12 @@ function collectedAnswer(events: StreamingResponseData[]): string {
 
 async function runLoop(
   question = "Give me some stories from Autobiography of a Yogi",
-  options?: { omitPineconeIndex?: boolean }
+  options?: { omitPineconeIndex?: boolean; onEvent?: (data: StreamingResponseData) => void }
 ) {
   const events: StreamingResponseData[] = [];
   const sendData = (data: StreamingResponseData) => {
     events.push(data);
+    options?.onEvent?.(data);
   };
   const retriever = {
     vectorStore: {
@@ -312,6 +323,9 @@ describe("makechain retrieval tool loop", () => {
     process.env.SITE_ID = "default";
     mockFollowUpContent = FINAL_ANSWER;
     mockFollowUpContentQueue = [];
+    mockFollowUpChunks = null;
+    mockFollowUpChunkDelayMs = 0;
+    mockFollowUpStreamDone = false;
     mockFollowUpToolCallArgs = null;
     mockFollowUpInvocations = 0;
     stubFirstPass(
@@ -862,6 +876,35 @@ describe("makechain retrieval tool loop", () => {
     expect(collectedAnswer(events)).toBe(FINAL_ANSWER);
     expect(result.fullResponse).toBe(FINAL_ANSWER);
     expect(collectedAnswer(events)).not.toContain('"query"');
+  });
+
+  it("streams a delayed follow-up answer before the retrieval stream ends", async () => {
+    const words = FORTY_WORD_REAL_ANSWER.split(/(\s+)/).filter((part) => part.length > 0);
+    mockFollowUpChunks = words;
+    mockFollowUpChunkDelayMs = 8;
+    (executeRetrievalTool as jest.Mock).mockResolvedValue({
+      ok: true,
+      documents: [fetchedDoc],
+      content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+    });
+
+    let sawRetrievalStatus = false;
+    let firstAnswerTokenWhileStreamOpen = false;
+    const { result, events } = await runLoop(undefined, {
+      onEvent: (event) => {
+        if (event.status === "retrieving_more_sources") {
+          sawRetrievalStatus = true;
+          return;
+        }
+        if (sawRetrievalStatus && event.token && !firstAnswerTokenWhileStreamOpen) {
+          firstAnswerTokenWhileStreamOpen = mockFollowUpStreamDone === false;
+        }
+      },
+    });
+
+    expect(firstAnswerTokenWhileStreamOpen).toBe(true);
+    expect(collectedAnswer(events)).toBe(FORTY_WORD_REAL_ANSWER);
+    expect(result.fullResponse).toBe(FORTY_WORD_REAL_ANSWER);
   });
 
   it("replaces a leaked recovery tool call with the fallback note", async () => {

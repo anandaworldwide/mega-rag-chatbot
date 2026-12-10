@@ -160,6 +160,7 @@ import {
   executeRetrievalTool,
   finalizeRetrievalUserAnswer,
   getRetrievalToolGuidance,
+  classifyRetrievalFollowUpPrefix,
   isForcedRetryAnswerTooThin,
   isIncompleteRetrievalAnswer,
   isRetrievalToolName,
@@ -2562,7 +2563,31 @@ export async function setupAndExecuteLanguageModelChain(
             const bufferRetrievalFollowUp = isRetrievalRound;
 
             let toolResponse: any = null;
-            let bufferedAnswer = "";
+            let followUpHold = "";
+            let followUpReleased = false;
+            const ingestFollowUpText = (text: string) => {
+              if (!bufferRetrievalFollowUp) {
+                emitVisibleAnswerToken(text);
+                return;
+              }
+              if (followUpReleased) {
+                emitVisibleAnswerToken(text);
+                return;
+              }
+              followUpHold += text;
+              const decision = classifyRetrievalFollowUpPrefix(followUpHold);
+              if (decision === "tool") {
+                return;
+              }
+              if (decision === "release") {
+                followUpReleased = true;
+                const usable = stripLeadingRetrievalNarration(followUpHold);
+                followUpHold = "";
+                if (usable) {
+                  emitVisibleAnswerToken(usable);
+                }
+              }
+            };
             toolResponse = await streamHedgedAnswer(
               nextModel as unknown as {
                 stream: (messages: unknown, options?: { signal?: AbortSignal }) => AsyncIterable<unknown>;
@@ -2571,14 +2596,9 @@ export async function setupAndExecuteLanguageModelChain(
               timingMetrics,
               async (chunk) => {
                 const text = extractStreamedTextDelta(chunk);
-                if (!text) {
-                  return;
+                if (text) {
+                  ingestFollowUpText(text);
                 }
-                if (bufferRetrievalFollowUp) {
-                  bufferedAnswer += text;
-                  return;
-                }
-                emitVisibleAnswerToken(text);
               }
             );
 
@@ -2590,8 +2610,8 @@ export async function setupAndExecuteLanguageModelChain(
                   : extractStreamedTextDelta(toolResponse);
               if (fallbackText) {
                 if (bufferRetrievalFollowUp) {
-                  if (!bufferedAnswer) {
-                    bufferedAnswer = fallbackText;
+                  if (!followUpHold && !followUpReleased) {
+                    ingestFollowUpText(fallbackText);
                   }
                 } else if (!fullResponse) {
                   emitVisibleAnswerToken(fallbackText);
@@ -2607,24 +2627,27 @@ export async function setupAndExecuteLanguageModelChain(
               if (hasFurtherRetrievalCalls && allowMoreRetrievalTools) {
                 continue;
               }
-              const usableAnswer = stripLeadingRetrievalNarration(bufferedAnswer);
-              if (
-                hasFurtherRetrievalCalls ||
-                isIncompleteRetrievalAnswer(usableAnswer) ||
-                isForcedRetryAnswerTooThin(usableAnswer)
-              ) {
-                console.warn(
-                  `⚠️ Discarding incomplete post-retrieval answer (${bufferedAnswer.length} chars); forcing answer-only recovery`
-                );
-                await forceRetrievalAnswerOnly(
-                  hasFurtherRetrievalCalls
-                    ? "answer-only turn still requested tools"
-                    : "incomplete/leaked tool answer after expansion"
-                );
-                break;
-              }
-              if (usableAnswer) {
-                emitVisibleAnswerToken(usableAnswer);
+              // If usable text already reached the client, do not discard it or emit it twice.
+              if (!followUpReleased) {
+                const usableAnswer = stripLeadingRetrievalNarration(followUpHold);
+                if (
+                  hasFurtherRetrievalCalls ||
+                  isIncompleteRetrievalAnswer(usableAnswer) ||
+                  isForcedRetryAnswerTooThin(usableAnswer)
+                ) {
+                  console.warn(
+                    `⚠️ Discarding incomplete post-retrieval answer (${followUpHold.length} chars); forcing answer-only recovery`
+                  );
+                  await forceRetrievalAnswerOnly(
+                    hasFurtherRetrievalCalls
+                      ? "answer-only turn still requested tools"
+                      : "incomplete/leaked tool answer after expansion"
+                  );
+                  break;
+                }
+                if (usableAnswer) {
+                  emitVisibleAnswerToken(usableAnswer);
+                }
               }
             }
 
