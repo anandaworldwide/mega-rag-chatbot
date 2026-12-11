@@ -753,6 +753,70 @@ function couldStillBecomeListMarker(line: string): boolean {
   return i === line.length;
 }
 
+/**
+ * True when the line is still a run of markdown prefixes with no body.
+ * Walks every marker, the same as MARKDOWN_LINE_PREFIX on flag off.
+ */
+function isIncompleteFirstPassPrefix(line: string): boolean {
+  let i = 0;
+  const length = line.length;
+  const skipSpaces = (): void => {
+    while (i < length && (line[i] === " " || line[i] === "\t")) {
+      i += 1;
+    }
+  };
+  skipSpaces();
+  while (i < length && line[i] === ">") {
+    i += 1;
+    skipSpaces();
+  }
+  if (i === length) {
+    return true;
+  }
+  while (i < length) {
+    const ch = line[i];
+    if (ch === "-" || ch === "*" || ch === "+") {
+      i += 1;
+      if (i === length) {
+        return true;
+      }
+      if (line[i] !== " " && line[i] !== "\t") {
+        return false;
+      }
+      skipSpaces();
+      if (i === length) {
+        return true;
+      }
+      continue;
+    }
+    if (ch >= "0" && ch <= "9") {
+      while (i < length && line[i] >= "0" && line[i] <= "9") {
+        i += 1;
+      }
+      if (i === length) {
+        return true;
+      }
+      if (line[i] !== "." && line[i] !== ")") {
+        return false;
+      }
+      i += 1;
+      if (i === length) {
+        return true;
+      }
+      if (line[i] !== " " && line[i] !== "\t") {
+        return false;
+      }
+      skipSpaces();
+      if (i === length) {
+        return true;
+      }
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 function isIncompleteMarkdownPrefix(line: string): boolean {
   let i = 0;
   while (i < line.length && (line[i] === " " || line[i] === "\t")) {
@@ -818,13 +882,23 @@ export function shouldHoldFirstPassOpenLine(line: string, atEnd: boolean): boole
   if (atEnd) {
     return false;
   }
-  if (isIncompleteMarkdownPrefix(line) || couldStillBecomeListMarker(line)) {
+  if (isIncompleteFirstPassPrefix(line) || couldStillBecomeListMarker(line)) {
+    if (line.length > FIRST_PASS_NO_BREAK_CHAR_LIMIT) {
+      return false;
+    }
     return true;
   }
   if (!couldBeAttributionLine(line)) {
     return false;
   }
   return !attributionLineCleanupSettled(line);
+}
+
+let firstPassLineStripForTest: ((line: string) => string) | null = null;
+
+/** Test seam. Production callers leave this unset. */
+export function setFirstPassLineStripForTest(fn: ((line: string) => string) | null): void {
+  firstPassLineStripForTest = fn;
 }
 
 /**
@@ -848,7 +922,6 @@ export class FirstPassCleanupHold {
   private lineFree = false;
   private bodyCopied = 0;
   private failOpen = false;
-  private armPrefixMismatch = false;
 
   rawText(): string {
     return this.raw;
@@ -856,11 +929,6 @@ export class FirstPassCleanupHold {
 
   emittedText(): string {
     return this.emitted;
-  }
-
-  /** Test helper. The next line cleanup fails the prefix check. */
-  armPrefixMismatchForTest(): void {
-    this.armPrefixMismatch = true;
   }
 
   push(chunk: string): string {
@@ -953,10 +1021,9 @@ export class FirstPassCleanupHold {
   }
 
   private peelNarration(): void {
-    const remaining = this.raw.slice(this.remainingStart);
-    const stripped = stripLeadingRetrievalNarration(remaining);
-    if (remaining.endsWith(stripped)) {
-      this.remainingStart += remaining.length - stripped.length;
+    const stripped = stripLeadingRetrievalNarration(this.raw);
+    if (this.raw.endsWith(stripped)) {
+      this.remainingStart = this.raw.length - stripped.length;
     }
     this.resetOpenScan();
   }
@@ -1005,8 +1072,9 @@ export class FirstPassCleanupHold {
     if (shouldHoldFirstPassOpenLine(this.lineRaw, atEnd)) {
       return "";
     }
-    const cleaned = this.armPrefixMismatch ? "\n" : stripQuotedTitlesFromAttributionLines(this.lineRaw);
-    this.armPrefixMismatch = false;
+    const cleaned = firstPassLineStripForTest
+      ? firstPassLineStripForTest(this.lineRaw)
+      : stripQuotedTitlesFromAttributionLines(this.lineRaw);
     if (!cleaned.startsWith(this.lineEmitted)) {
       console.warn("⚠️ First-pass cleanup hold prefix check failed. Keep the sent text.");
       this.failOpen = true;

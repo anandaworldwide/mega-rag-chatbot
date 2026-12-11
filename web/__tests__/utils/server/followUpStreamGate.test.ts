@@ -8,6 +8,7 @@ import {
   containsConfirmedToolShapedText,
   countFollowUpWords,
   namesFromToolDefinitions,
+  setFirstPassLineStripForTest,
   shouldHoldFirstPassOpenLine,
   trimmedStartsWithFullHoldShape,
 } from "@/utils/server/followUpStreamGate";
@@ -701,18 +702,56 @@ describe("FirstPassCleanupHold", () => {
     expect(emitted).toContain("# Practice");
   });
 
+  const DOUBLE_MARKER_FORMS = ["- - ", "1. - ", "+ - ", "* * ", "- 1. "] as const;
+
+  test.each(DOUBLE_MARKER_FORMS.flatMap((prefix) => [1, 3, 0].map((size) => [prefix, size] as const)))(
+    "item e: double marker %j at chunk size %s strips quotes",
+    (prefix, size) => {
+      const text = `${headedAnswer(40)}\n${prefix}— "The Quiet Path", A. Teacher\nNext paragraph here.`;
+      const chunks = size === 0 ? [text] : splitBySize(text, size);
+      const emitted = emitFirstPass(chunks);
+      const expected = stripQuotedTitlesFromAttributionLines(stripLeadingRetrievalNarration(text));
+      expect(emitted).toBe(expected);
+      expect(emitted).toContain(`${prefix}— The Quiet Path, A. Teacher`);
+      expect(emitted).not.toContain(`${prefix}— "The Quiet Path"`);
+      expect(emitted).toContain("Next paragraph here.");
+    }
+  );
+
+  const FIVE_NARRATION = [
+    "I'll pull stronger teaching passages.",
+    "Let me fetch more sources about this.",
+    "I'll search for more sources.",
+    "I'll gather richer sources for this question.",
+    "Let me retrieve more passages now.",
+    headedAnswer(40),
+  ].join(" ");
+
+  test.each([1, 3, FIVE_NARRATION.length])("item e: five narration sentences at chunk size %s", (size) => {
+    const emitted = emitFirstPass(splitBySize(FIVE_NARRATION, size));
+    const expected = stripQuotedTitlesFromAttributionLines(stripLeadingRetrievalNarration(FIVE_NARRATION));
+    expect(emitted).toBe(expected);
+    expect(emitted).not.toMatch(/^I'll pull/i);
+    expect(emitted).toMatch(/^Let me retrieve more passages now\./i);
+    expect(emitted).toContain("# Practice");
+  });
+
   test("item c: prefix check failure sends the rest of the text as is", () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
     const first = headedAnswer(40);
     const rest = "\nNext paragraph here.";
     const hold = new FirstPassCleanupHold();
     let emitted = "";
-    for (const ch of first) {
-      emitted += hold.push(ch);
+    try {
+      for (const ch of first) {
+        emitted += hold.push(ch);
+      }
+      setFirstPassLineStripForTest(() => "\n");
+      emitted += hold.push(rest);
+      emitted += hold.finish();
+    } finally {
+      setFirstPassLineStripForTest(null);
     }
-    hold.armPrefixMismatchForTest();
-    emitted += hold.push(rest);
-    emitted += hold.finish();
     expect(emitted).toBe(`${first}${rest}`);
     expect(emitted).toContain("Next paragraph here.");
     expect(warn).toHaveBeenCalledWith("⚠️ First-pass cleanup hold prefix check failed. Keep the sent text.");
@@ -722,13 +761,72 @@ describe("FirstPassCleanupHold", () => {
     warn.mockRestore();
   });
 
-  test("item c: fuzz hold vs flag-off cleanup, 2,000 cases, under 10 s", () => {
-    const prefixes = ["> ", "- ", "* ", "1. ", "\t", "  ", ""];
+  test("item g: 20,000-space line releases quickly and shown equals saved", () => {
+    const text = `${headedAnswer(40)}\n${" ".repeat(20000)}\nMore teaching follows.`;
+    const hold = new FirstPassCleanupHold();
+    const started = process.hrtime.bigint();
+    let emitted = "";
+    for (let i = 0; i < text.length; i += 1) {
+      emitted += hold.push(text[i]);
+    }
+    emitted += hold.finish();
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    expect(ms).toBeLessThan(100);
+    expect(emitted).toBe(text);
+    expect(emitted).toBe(hold.rawText());
+  });
+
+  test("item g: 20,000-digit line releases quickly and shown equals saved", () => {
+    const text = `${headedAnswer(40)}\n${"1".repeat(20000)}\nMore teaching follows.`;
+    const hold = new FirstPassCleanupHold();
+    const started = process.hrtime.bigint();
+    let emitted = "";
+    for (let i = 0; i < text.length; i += 1) {
+      emitted += hold.push(text[i]);
+    }
+    emitted += hold.finish();
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    expect(ms).toBeLessThan(100);
+    expect(emitted).toBe(text);
+    expect(emitted).toBe(hold.rawText());
+  });
+
+  test("item e: fuzz hold vs flag-off cleanup, 2,000 cases, under 10 s", () => {
+    const prefixes = [
+      "> ",
+      "- ",
+      "* ",
+      "1. ",
+      "\t",
+      "  ",
+      "",
+      "+ ",
+      "10. ",
+      "1) ",
+      "> > ",
+      "- - ",
+      "1. - ",
+      "+ - ",
+      "* * ",
+      "- 1. ",
+    ];
     const narrations = [
       "I'll pull stronger teaching passages.",
       "Let me fetch more sources about this.",
       "I'll search for more sources.",
+      "I'll gather richer sources for this question.",
+      "Let me retrieve more passages now.",
+      "I'll look for more articles on this.",
     ];
+    const quoteOpeners = ['"', "\u201c", "\u201e", "\u00ab", "'"];
+    const quoteClosers: Record<string, string> = {
+      '"': '"',
+      "\u201c": "\u201d",
+      "\u201e": "\u201d",
+      "\u00ab": "\u00bb",
+      "'": "'",
+    };
+    const tails = ["\nNext paragraph here.", "\nMore teaching follows.", "\nSee also the notes.", ""];
     const chunkSizes = [1, 3, 7, 0];
     let seed = 9790259;
     const rand = () => {
@@ -740,11 +838,18 @@ describe("FirstPassCleanupHold", () => {
     let cases = 0;
     for (let i = 0; i < 500; i += 1) {
       const prefix = prefixes[i % prefixes.length];
-      const narrCount = i % 4;
+      const narrCount = i % 7;
       const body = headedAnswer(30 + (i % 20));
       const narr = narrations.slice(0, narrCount).join(" ");
-      const dash = rand() > 0.4 ? `\n${prefix}— "The Quiet Path", A. Teacher` : "";
-      const tail = rand() > 0.3 ? "\nNext paragraph here." : "";
+      const open = quoteOpeners[i % quoteOpeners.length];
+      const close = quoteClosers[open];
+      const nl = i % 5 === 0 ? "\r\n" : "\n";
+      const dashCount = rand() > 0.4 ? 1 + Math.floor(rand() * 2) : 0;
+      let dash = "";
+      for (let d = 0; d < dashCount; d += 1) {
+        dash += `${nl}${prefix}— ${open}The Quiet Path${close}, A. Teacher`;
+      }
+      const tail = tails[Math.floor(rand() * tails.length)].replace(/\n/g, nl);
       const raw = `${narr ? `${narr} ` : ""}${body}${dash}${tail}`;
       const expected = stripQuotedTitlesFromAttributionLines(stripLeadingRetrievalNarration(raw));
       for (const size of chunkSizes) {
@@ -756,6 +861,7 @@ describe("FirstPassCleanupHold", () => {
       }
     }
     const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    console.log(`fuzz diffs=${diffs} cases=${cases} ms=${ms.toFixed(1)}`);
     expect(cases).toBeGreaterThanOrEqual(2000);
     expect(ms).toBeLessThan(10000);
     expect(diffs).toBe(0);
