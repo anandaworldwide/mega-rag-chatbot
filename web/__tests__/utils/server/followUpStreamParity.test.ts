@@ -112,6 +112,8 @@ let mockFollowUpChunks: string[] | null = null;
 let mockFollowUpChunkDelayMs = 0;
 let mockFollowUpStreamDone = false;
 let mockFollowUpThrowAfterIndex = -1;
+let mockFollowUpAbortAfterIndex = -1;
+let mockFollowUpFailOnInvocation = 0;
 let mockFirstPassInvoke: jest.Mock;
 let mockFollowUpToolCallArgs: string | null = null;
 let mockFollowUpToolCallText = "Fetching a complete list source.";
@@ -119,9 +121,25 @@ let mockFollowUpInvocations = 0;
 let mockFollowUpStreamStarted = false;
 let mockFollowUpInvokeAfterStream = 0;
 let mockFollowUpToolCallAfterChunks = false;
+type FollowUpStreamPlan = { content: string; chunks?: string[] };
+let mockFollowUpStreamPlan: FollowUpStreamPlan[] = [];
+let mockLastStreamContent = "";
 
-function mockChatOpenAIStream(content: string) {
-  const chunks = mockFollowUpChunks && mockFollowUpChunks.length > 0 ? mockFollowUpChunks : [content];
+function mockTakeFollowUpStreamPlan(): { content: string; chunks: string[] | undefined } {
+  if (mockFollowUpStreamPlan.length > 0) {
+    const plan = mockFollowUpStreamPlan.shift() as FollowUpStreamPlan;
+    return { content: plan.content, chunks: plan.chunks };
+  }
+  return { content: mockFollowUpContent, chunks: mockFollowUpChunks ?? undefined };
+}
+
+function mockChatOpenAIStream(content: string, chunksOverride?: string[]) {
+  const chunks =
+    chunksOverride && chunksOverride.length > 0
+      ? chunksOverride
+      : mockFollowUpChunks && mockFollowUpChunks.length > 0
+        ? mockFollowUpChunks
+        : [content];
   let index = 0;
   let sentFollowUpToolCall = false;
   mockFollowUpStreamDone = false;
@@ -130,8 +148,15 @@ function mockChatOpenAIStream(content: string) {
       return this;
     },
     async next() {
-      if (mockFollowUpThrowAfterIndex >= 0 && index === mockFollowUpThrowAfterIndex) {
+      const failThisStream =
+        mockFollowUpFailOnInvocation === 0 || mockFollowUpInvocations === mockFollowUpFailOnInvocation;
+      if (failThisStream && mockFollowUpThrowAfterIndex >= 0 && index === mockFollowUpThrowAfterIndex) {
         throw new Error("synthetic follow-up stream error");
+      }
+      if (failThisStream && mockFollowUpAbortAfterIndex >= 0 && index === mockFollowUpAbortAfterIndex) {
+        const abortError = new Error("aborted");
+        abortError.name = "AbortError";
+        throw abortError;
       }
       if (index < chunks.length) {
         if (index > 0 && mockFollowUpChunkDelayMs > 0) {
@@ -207,7 +232,7 @@ jest.mock("@/utils/server/llmProvider", () => ({
       if (mockFollowUpStreamStarted) {
         mockFollowUpInvokeAfterStream += 1;
       }
-      return Promise.resolve({ content: mockFollowUpContent });
+      return Promise.resolve({ content: mockLastStreamContent || mockFollowUpContent });
     }),
     stream: jest.fn().mockImplementation(() => {
       mockFollowUpStreamStarted = true;
@@ -215,7 +240,9 @@ jest.mock("@/utils/server/llmProvider", () => ({
       if (mockFollowUpToolCallArgs && mockFollowUpInvocations === 1) {
         return mockFollowUpToolCallStream(mockFollowUpToolCallArgs);
       }
-      return mockChatOpenAIStream(mockFollowUpContent);
+      const plan = mockTakeFollowUpStreamPlan();
+      mockLastStreamContent = plan.content;
+      return mockChatOpenAIStream(plan.content, plan.chunks);
     }),
     bindTools: jest.fn().mockReturnThis(),
     bind: jest.fn().mockReturnThis(),
@@ -306,6 +333,37 @@ function splitBySize(text: string, size: number): string[] {
     parts.push(text.slice(i, i + size));
   }
   return parts;
+}
+
+function planForcedTurn(followUp: string, forced: string, forcedChunks?: string[]): void {
+  mockFollowUpStreamPlan = [
+    { content: followUp },
+    { content: forced, chunks: forcedChunks && forcedChunks.length > 0 ? forcedChunks : [forced] },
+  ];
+}
+
+function statusAndTokenFrames(events: StreamingResponseData[]) {
+  const statusFrames = events.filter((event) => event.status === "retrieving_more_sources");
+  const firstStatus = events.findIndex((event) => event.status === "retrieving_more_sources");
+  const afterStatus = firstStatus >= 0 ? events.slice(firstStatus + 1) : events;
+  const tokenFrames = afterStatus.filter(
+    (event) => typeof event.token === "string" && event.token.length > 0 && !event.status
+  );
+  const replaceFrames = events.filter((event) => event.replace === true);
+  return { statusFrames, tokenFrames, replaceFrames };
+}
+
+function widgetJoinTokens(events: StreamingResponseData[]): string {
+  let text = "";
+  for (const event of events) {
+    if (event.replace === true) {
+      text = "";
+    }
+    if (event.token) {
+      text += event.token;
+    }
+  }
+  return text;
 }
 
 function assertNoWideToolShape(events: StreamingResponseData[]) {
@@ -470,6 +528,25 @@ async function runLoop(
   return { result, events };
 }
 
+function stubFirstPassTextOnly(content: string, chunks?: string[]) {
+  mockFirstPassInvoke = jest.fn().mockImplementation(async (_input, invokeOptions) => {
+    const onToken = invokeOptions?.callbacks?.[0]?.handleLLMNewToken;
+    if (typeof onToken === "function") {
+      const parts = chunks && chunks.length > 0 ? chunks : [content];
+      for (const part of parts) {
+        onToken(part);
+      }
+    }
+    return {
+      answer: {
+        content,
+      },
+      sourceDocuments: [initialDoc],
+      question: "How do I keep a steady home practice?",
+    };
+  });
+}
+
 function stubFirstPass() {
   const argsJson = '{"query":"home practice notes","k":8}';
   mockFirstPassInvoke = jest.fn().mockImplementation(async (_input, invokeOptions) => {
@@ -530,12 +607,16 @@ describe("follow-up stream parity", () => {
     mockFollowUpChunkDelayMs = 0;
     mockFollowUpStreamDone = false;
     mockFollowUpThrowAfterIndex = -1;
+    mockFollowUpAbortAfterIndex = -1;
+    mockFollowUpFailOnInvocation = 0;
     mockFollowUpToolCallArgs = null;
     mockFollowUpToolCallText = "Fetching a complete list source.";
     mockFollowUpInvocations = 0;
     mockFollowUpStreamStarted = false;
     mockFollowUpInvokeAfterStream = 0;
     mockFollowUpToolCallAfterChunks = false;
+    mockFollowUpStreamPlan = [];
+    mockLastStreamContent = "";
     stubFirstPass();
     (executeRetrievalTool as jest.Mock).mockReset();
     (executeRetrievalTool as jest.Mock).mockResolvedValue({
@@ -1125,6 +1206,509 @@ describe("follow-up stream parity", () => {
       const off = await runLoop();
       expect(normalizeEvents(off.events)).toEqual(recorded.events);
       expect(off.result.fullResponse).toBe(recorded.fullResponse);
+    });
+  });
+
+  describe("forced answer-only stream gate", () => {
+    const TRAP_THIRD_ANSWER = "# Trap\nThis trap answer must not appear if a second forced turn is skipped.";
+    const LATE_TOOL = '\nsearch_more_sources({ query: "more practice notes", k: 8 })';
+
+    function assertForcedZeroLeak(events: StreamingResponseData[], saved: string) {
+      assertZ1Z2(events, saved);
+      assertNoWideToolShape(events);
+      expect(followUpVisible(events).text).toBe(saved);
+      const { statusFrames, replaceFrames } = statusAndTokenFrames(events);
+      expect(statusFrames).toHaveLength(1);
+      expect(replaceFrames).toHaveLength(0);
+    }
+
+    test.each([1, 3, 20])(
+      "A: clean forced answer streams at chunk size %s with 2+ tokens, 1 status, no replace",
+      async (size) => {
+        planForcedTurn(THIN_UNDER_60, CLEAN_LONG_ANSWER, splitBySize(CLEAN_LONG_ANSWER, size));
+        const { result, events } = await runLoop({ streamFollowUp: true });
+        const { statusFrames, tokenFrames, replaceFrames } = statusAndTokenFrames(events);
+        expect(tokenFrames.length).toBeGreaterThanOrEqual(2);
+        expect(statusFrames).toHaveLength(1);
+        expect(replaceFrames).toHaveLength(0);
+        expect(result.fullResponse).toBe(CLEAN_LONG_ANSWER);
+        expect(followUpVisible(events).text).toBe(CLEAN_LONG_ANSWER);
+        assertForcedZeroLeak(events, result.fullResponse);
+        expect(mockFollowUpInvocations).toBe(2);
+      }
+    );
+
+    test("B: tool-shaped text after release appends the fallback note with no new status", async () => {
+      const leaked = `${CLEAN_LONG_ANSWER}${LATE_TOOL}`;
+      planForcedTurn(THIN_UNDER_60, leaked, [CLEAN_LONG_ANSWER, LATE_TOOL]);
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      const { statusFrames, replaceFrames } = statusAndTokenFrames(events);
+      expect(statusFrames).toHaveLength(1);
+      expect(replaceFrames).toHaveLength(0);
+      expect(result.fullResponse).toContain(CLEAN_LONG_ANSWER);
+      expect(result.fullResponse).toContain(`\n\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+      expect(result.fullResponse).not.toContain("search_more_sources");
+      expect(followUpVisible(events).text).toBe(result.fullResponse);
+      expect(followUpVisible(events).text).not.toContain("search_more_sources");
+      assertNoWideToolShape(events);
+      assertNoVisibleProseRemoved(events);
+    });
+
+    test("C: an answer under 80 words stays a one-shot send", async () => {
+      expect(countFollowUpWords(SHORT_UNDER_80)).toBeLessThan(FOLLOW_UP_STREAM_PREFIX_WORD_COUNT);
+      planForcedTurn(THIN_UNDER_60, SHORT_UNDER_80, splitBySize(SHORT_UNDER_80, 3));
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      const { statusFrames, tokenFrames, replaceFrames } = statusAndTokenFrames(events);
+      expect(statusFrames).toHaveLength(1);
+      expect(tokenFrames).toHaveLength(1);
+      expect(tokenFrames[0].token).toBe(SHORT_UNDER_80);
+      expect(replaceFrames).toHaveLength(0);
+      expect(result.fullResponse).toBe(SHORT_UNDER_80);
+      expect(followUpVisible(events).text).toBe(SHORT_UNDER_80);
+    });
+
+    test("D: released text skips the thin first retry", async () => {
+      mockFollowUpStreamPlan = [
+        { content: THIN_UNDER_60 },
+        { content: CLEAN_LONG_ANSWER, chunks: splitBySize(CLEAN_LONG_ANSWER, 20) },
+        { content: TRAP_THIRD_ANSWER },
+      ];
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      expect(mockFollowUpInvocations).toBe(2);
+      expect(result.fullResponse).toBe(CLEAN_LONG_ANSWER);
+      expect(result.fullResponse).not.toContain("Trap");
+      expect(followUpVisible(events).text).toBe(CLEAN_LONG_ANSWER);
+      assertForcedZeroLeak(events, result.fullResponse);
+    });
+
+    test("E: flag off frames and saved answer stay byte-equal to the current hold", async () => {
+      const cases: Array<{
+        name: string;
+        forced: string;
+        chunks?: string[];
+        narration?: boolean;
+      }> = [
+        { name: "clean long", forced: CLEAN_LONG_ANSWER, chunks: splitBySize(CLEAN_LONG_ANSWER, 20) },
+        { name: "short under 80", forced: SHORT_UNDER_80 },
+        { name: "late tool", forced: `${CLEAN_LONG_ANSWER}${LATE_TOOL}`, chunks: [CLEAN_LONG_ANSWER, LATE_TOOL] },
+        { name: "narration", forced: CLEAN_LONG_ANSWER, narration: true },
+      ];
+      const recordedPath = path.resolve(__dirname, "fixtures/forcedAnswerFlagOff.json");
+      const captured: Array<{
+        name: string;
+        events: ReturnType<typeof normalizeEvents>;
+        fullResponse: string;
+      }> = [];
+      for (const fixture of cases) {
+        mockFollowUpInvocations = 0;
+        mockFollowUpStreamStarted = false;
+        stubFirstPass();
+        if (fixture.narration) {
+          stubFirstPassTextOnly(NARRATION_ONLY);
+          mockFollowUpStreamPlan = [{ content: fixture.forced, chunks: fixture.chunks }];
+        } else {
+          mockFollowUpStreamPlan = [
+            { content: THIN_UNDER_60 },
+            { content: fixture.forced, chunks: fixture.chunks },
+          ];
+        }
+        const off = await runLoop({ streamFollowUp: false });
+        captured.push({
+          name: fixture.name,
+          events: normalizeEvents(off.events),
+          fullResponse: off.result.fullResponse,
+        });
+      }
+      if (process.env.WRITE_FORCED_FLAG_OFF_FIXTURE === "1") {
+        fs.mkdirSync(path.dirname(recordedPath), { recursive: true });
+        fs.writeFileSync(recordedPath, `${JSON.stringify(captured, null, 2)}\n`);
+        return;
+      }
+      const recorded = JSON.parse(fs.readFileSync(recordedPath, "utf8")) as typeof captured;
+      expect(captured).toEqual(recorded);
+    });
+
+    test("F: the narration path sends the status once", async () => {
+      stubFirstPassTextOnly(NARRATION_ONLY);
+      mockFollowUpStreamPlan = [
+        { content: CLEAN_LONG_ANSWER, chunks: splitBySize(CLEAN_LONG_ANSWER, 20) },
+      ];
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      const { statusFrames, tokenFrames, replaceFrames } = statusAndTokenFrames(events);
+      expect(statusFrames).toHaveLength(1);
+      expect(tokenFrames.length).toBeGreaterThanOrEqual(2);
+      expect(replaceFrames).toHaveLength(0);
+      expect(result.fullResponse).toBe(CLEAN_LONG_ANSWER);
+      expect(followUpVisible(events).text).toBe(CLEAN_LONG_ANSWER);
+      expect(executeRetrievalTool).not.toHaveBeenCalled();
+    });
+
+    test("G: an answer over 8,000 characters finishes in under 1 s", async () => {
+      const extra = `\n${teachingWords(1600)}`;
+      const longAnswer = `${CLEAN_LONG_ANSWER}${extra}`;
+      expect(longAnswer.length).toBeGreaterThan(8000);
+      planForcedTurn(THIN_UNDER_60, longAnswer, splitBySize(longAnswer, 20));
+      const started = process.hrtime.bigint();
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      const ms = Number(process.hrtime.bigint() - started) / 1e6;
+      expect(ms).toBeLessThan(1000);
+      expect(result.fullResponse).toContain(CLEAN_LONG_ANSWER);
+      expect(result.fullResponse.length).toBeGreaterThan(8000);
+      expect(followUpVisible(events).text).toBe(result.fullResponse);
+      const { statusFrames, replaceFrames } = statusAndTokenFrames(events);
+      expect(statusFrames).toHaveLength(1);
+      expect(replaceFrames).toHaveLength(0);
+    });
+
+    test.each([
+      {
+        name: "quoted karma and docs link",
+        quoted: '"karma":',
+        link: "<https://example.com/docs>",
+        prose: "Sit with a calm breath and keep the lesson steady.",
+      },
+      {
+        name: "quoted effort and notes link",
+        quoted: '"effort":',
+        link: "<https://example.com/notes>",
+        prose: "Students walk the quiet path each morning before study.",
+      },
+      {
+        name: "quoted breath and guide link",
+        quoted: '"breath":',
+        link: "<https://example.com/guide>",
+        prose: "The daily practice taught a simple and honest pace.",
+      },
+    ])("H: synthetic $name streams quoted colon and angle link", async ({ quoted, link, prose }) => {
+      const answer = `${headedAnswer(90)}\nThe word ${quoted} a daily habit. See ${link} for notes. ${prose}`;
+      planForcedTurn(THIN_UNDER_60, answer, splitBySize(answer, 3));
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      expect(result.fullResponse).toContain(quoted);
+      expect(result.fullResponse).toContain(link);
+      expect(result.fullResponse).toContain(prose);
+      expect(followUpVisible(events).text).toBe(result.fullResponse);
+      expect(containsConfirmedToolShapedText(result.fullResponse)).toBe(false);
+      const { statusFrames, replaceFrames } = statusAndTokenFrames(events);
+      expect(statusFrames).toHaveLength(1);
+      expect(replaceFrames).toHaveLength(0);
+      expect(result.fullResponse).not.toContain(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+      assertZ1Z2(events, result.fullResponse);
+    });
+
+    test("replaceVisibleAnswer never runs after visible text on every flag-on path", async () => {
+      const source = fs.readFileSync(path.resolve(__dirname, "../../../src/utils/server/makechain.ts"), "utf8");
+      const fnStart = source.indexOf("const replaceVisibleAnswer =");
+      expect(fnStart).toBeGreaterThan(-1);
+      const fnEnd = source.indexOf("\n      };", fnStart);
+      const fnBody = source.slice(fnStart, fnEnd);
+      expect(fnBody).toContain("streamFollowUp && followUpVisibleReleased");
+      expect(fnBody).toContain("replaceVisibleAnswer must not run after answer text is visible");
+      expect(source).toContain("const skipFollowUpReplace = streamFollowUp && followUpVisibleReleased");
+      expect(source).toContain("if (streamFollowUp && followUpVisibleReleased)");
+
+      const paths: Array<{ name: string; setup: () => void }> = [
+        {
+          name: "forced clean stream",
+          setup: () => planForcedTurn(THIN_UNDER_60, CLEAN_LONG_ANSWER, splitBySize(CLEAN_LONG_ANSWER, 20)),
+        },
+        {
+          name: "forced late leak",
+          setup: () =>
+            planForcedTurn(THIN_UNDER_60, `${CLEAN_LONG_ANSWER}${LATE_TOOL}`, [CLEAN_LONG_ANSWER, LATE_TOOL]),
+        },
+        {
+          name: "forced one-shot",
+          setup: () => planForcedTurn(THIN_UNDER_60, SHORT_UNDER_80),
+        },
+        {
+          name: "narration stream",
+          setup: () => {
+            stubFirstPassTextOnly(NARRATION_ONLY);
+            mockFollowUpStreamPlan = [{ content: CLEAN_LONG_ANSWER, chunks: splitBySize(CLEAN_LONG_ANSWER, 20) }];
+          },
+        },
+        {
+          name: "main follow-up stream",
+          setup: () => {
+            mockFollowUpContent = CLEAN_LONG_ANSWER;
+            mockFollowUpChunks = splitBySize(CLEAN_LONG_ANSWER, 20);
+          },
+        },
+        {
+          name: "forced error after release",
+          setup: () => {
+            planForcedTurn(THIN_UNDER_60, CLEAN_LONG_ANSWER, [CLEAN_LONG_ANSWER, " extra closing line."]);
+            mockFollowUpThrowAfterIndex = 1;
+            mockFollowUpFailOnInvocation = 2;
+          },
+        },
+        {
+          name: "forced abort after release",
+          setup: () => {
+            planForcedTurn(THIN_UNDER_60, CLEAN_LONG_ANSWER, [CLEAN_LONG_ANSWER, " extra closing line."]);
+            mockFollowUpAbortAfterIndex = 1;
+            mockFollowUpFailOnInvocation = 2;
+          },
+        },
+        {
+          name: "forced empty stream",
+          setup: () => planForcedTurn(THIN_UNDER_60, "", []),
+        },
+        {
+          name: "forced thin stream",
+          setup: () => planForcedTurn(THIN_UNDER_60, THIN_UNDER_60),
+        },
+        {
+          name: "normal first-pass turn",
+          setup: () => {
+            stubFirstPassTextOnly(CLEAN_LONG_ANSWER, splitBySize(CLEAN_LONG_ANSWER, 20));
+            mockFollowUpStreamPlan = [];
+          },
+        },
+      ];
+
+      for (const pathCase of paths) {
+        mockFollowUpInvocations = 0;
+        mockFollowUpStreamStarted = false;
+        mockFollowUpInvokeAfterStream = 0;
+        mockFollowUpThrowAfterIndex = -1;
+        mockFollowUpAbortAfterIndex = -1;
+        mockFollowUpFailOnInvocation = 0;
+        mockFollowUpStreamPlan = [];
+        mockFollowUpChunks = null;
+        stubFirstPass();
+        pathCase.setup();
+        const { result, events } = await runLoop({ streamFollowUp: true });
+        const widgetAfterStatus = (() => {
+          const firstStatus = events.findIndex((event) => event.status === "retrieving_more_sources");
+          return widgetJoinTokens(firstStatus >= 0 ? events.slice(firstStatus) : events);
+        })();
+        expect(widgetAfterStatus).toBe(result.fullResponse);
+        expect(events.some((event) => event.replace === true)).toBe(false);
+        let visible = false;
+        for (const event of events) {
+          if (event.status === "retrieving_more_sources") {
+            visible = false;
+            continue;
+          }
+          if (event.token) {
+            visible = true;
+          }
+          if (visible && event.replace === true) {
+            throw new Error(`${pathCase.name}: replace after visible answer text`);
+          }
+        }
+      }
+    });
+
+    async function runFirstPassCleanupParity(answer: string, size: number) {
+      stubFirstPassTextOnly(answer, splitBySize(answer, size));
+      mockFollowUpStreamPlan = [];
+      const off = await runLoop({ streamFollowUp: false });
+      mockFollowUpInvocations = 0;
+      mockFollowUpStreamStarted = false;
+      mockFollowUpInvokeAfterStream = 0;
+      stubFirstPassTextOnly(answer, splitBySize(answer, size));
+      mockFollowUpStreamPlan = [];
+      const on = await runLoop({ streamFollowUp: true });
+      expect(on.result.fullResponse).toBe(off.result.fullResponse);
+      expect(widgetJoinTokens(on.events)).toBe(off.result.fullResponse);
+      expect(on.events.some((event) => event.replace === true)).toBe(false);
+      expect(executeRetrievalTool).not.toHaveBeenCalled();
+      return { off, on };
+    }
+
+    test.each([1, 3, 20])(
+      "gap a: flag-on first-pass attribution cleanup matches flag off at chunk size %s",
+      async (size) => {
+        const { on } = await runFirstPassCleanupParity(ATTRIBUTION_ANSWER, size);
+        expect(on.result.fullResponse).toContain("— The Quiet Path with a guest host, 1/12/2011");
+        expect(on.result.fullResponse).not.toContain('— "The Quiet Path"');
+      }
+    );
+
+    test.each([1, 3, 20])(
+      "gap a: flag-on first-pass narration cleanup matches flag off at chunk size %s",
+      async (size) => {
+        const { on } = await runFirstPassCleanupParity(LEADING_NARRATION_ANSWER, size);
+        expect(on.result.fullResponse).not.toMatch(/^I'll pull/i);
+        expect(on.result.fullResponse).toContain("# Practice");
+      }
+    );
+
+    test("gap b: retry guard skips a thin first retry after visible text", async () => {
+      const source = fs.readFileSync(path.resolve(__dirname, "../../../src/utils/server/makechain.ts"), "utf8");
+      expect(source).toContain("if (streamFollowUp && followUpVisibleReleased) {\n            return;");
+      mockFollowUpStreamPlan = [
+        { content: THIN_UNDER_60 },
+        { content: CLEAN_LONG_ANSWER, chunks: splitBySize(CLEAN_LONG_ANSWER, 20) },
+        { content: TRAP_THIRD_ANSWER },
+      ];
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      expect(mockFollowUpInvocations).toBe(2);
+      expect(result.fullResponse).toBe(CLEAN_LONG_ANSWER);
+      expect(result.fullResponse).not.toContain("Trap");
+      expect(events.some((event) => event.replace === true)).toBe(false);
+      expect(widgetJoinTokens(events)).toBe(result.fullResponse);
+    });
+
+    test("gap e: forced stream error after release keeps sent text", async () => {
+      planForcedTurn(THIN_UNDER_60, CLEAN_LONG_ANSWER, [CLEAN_LONG_ANSWER, " extra closing line."]);
+      mockFollowUpThrowAfterIndex = 1;
+      mockFollowUpFailOnInvocation = 2;
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      expect(mockFollowUpInvokeAfterStream).toBe(0);
+      expect(result.fullResponse).toBe(CLEAN_LONG_ANSWER);
+      expect(widgetJoinTokens(events)).toBe(result.fullResponse);
+      expect(containsConfirmedToolShapedText(result.fullResponse)).toBe(false);
+      const { statusFrames, replaceFrames } = statusAndTokenFrames(events);
+      expect(statusFrames).toHaveLength(1);
+      expect(replaceFrames).toHaveLength(0);
+      assertNoVisibleProseRemoved(events);
+      assertNoWideToolShape(events);
+    });
+
+    const CHINESE_FULL_STOP =
+      "静坐是每日修行的安静道路学生以平稳的呼吸坐着并且保持诚实的步伐每天早晨都这样练习这是一条安静而坚定的道路需要诚实的努力和稳定的呼吸。";
+    const HINDI_DANDA =
+      "दैनिक अभ्यास एक शांत मार्ग है जो छात्रों को शांत श्वास के साथ बैठना सिखाता है और यह पाठ स्थिर प्रयास का अर्थ है यह मार्ग सुबह की सैर से पहले चलता है।";
+    const NO_PERIOD_PROSE = teachingWords(40);
+    const LONG_DASH_PARAGRAPH = `— ${teachingWords(80)}`;
+
+    test.each([1, 3, 20])("item b: Chinese with only 。 streams before end at chunk size %s", async (size) => {
+      expect(CHINESE_FULL_STOP.includes("。")).toBe(true);
+      expect(CHINESE_FULL_STOP.includes(".")).toBe(false);
+      const { off, on } = await runFirstPassCleanupParity(CHINESE_FULL_STOP, size);
+      expect(on.result.fullResponse).toBe(off.result.fullResponse);
+      expect(widgetJoinTokens(on.events)).toBe(on.result.fullResponse);
+      const { tokenFrames, replaceFrames } = statusAndTokenFrames(on.events);
+      expect(replaceFrames).toHaveLength(0);
+      expect(tokenFrames.length).toBeGreaterThan(1);
+    });
+
+    test.each([1, 3, 20])("item b: Hindi with only । streams before end at chunk size %s", async (size) => {
+      expect(HINDI_DANDA.includes("।")).toBe(true);
+      expect(HINDI_DANDA.includes(".")).toBe(false);
+      const { off, on } = await runFirstPassCleanupParity(HINDI_DANDA, size);
+      expect(on.result.fullResponse).toBe(off.result.fullResponse);
+      expect(widgetJoinTokens(on.events)).toBe(on.result.fullResponse);
+      const { tokenFrames, replaceFrames } = statusAndTokenFrames(on.events);
+      expect(replaceFrames).toHaveLength(0);
+      expect(tokenFrames.length).toBeGreaterThan(1);
+    });
+
+    test.each([1, 3, 20])("item b: text with no period streams before end at chunk size %s", async (size) => {
+      expect(NO_PERIOD_PROSE.includes(".")).toBe(false);
+      const { off, on } = await runFirstPassCleanupParity(NO_PERIOD_PROSE, size);
+      expect(on.result.fullResponse).toBe(off.result.fullResponse);
+      expect(widgetJoinTokens(on.events)).toBe(on.result.fullResponse);
+      const { tokenFrames, replaceFrames } = statusAndTokenFrames(on.events);
+      expect(replaceFrames).toHaveLength(0);
+      expect(tokenFrames.length).toBeGreaterThan(1);
+    });
+
+    test.each([1, 3, 20])("item b: long dash paragraph with no line break streams before end at chunk size %s", async (size) => {
+      expect(LONG_DASH_PARAGRAPH.includes("\n")).toBe(false);
+      const { off, on } = await runFirstPassCleanupParity(LONG_DASH_PARAGRAPH, size);
+      expect(on.result.fullResponse).toBe(off.result.fullResponse);
+      expect(widgetJoinTokens(on.events)).toBe(on.result.fullResponse);
+      const { tokenFrames, replaceFrames } = statusAndTokenFrames(on.events);
+      expect(replaceFrames).toHaveLength(0);
+      expect(tokenFrames.length).toBeGreaterThan(1);
+    });
+
+    test.each(
+      ["> ", "- ", "* ", "1. ", "\t", "  "].flatMap((prefix) => [1, 3].map((size) => [prefix, size] as const))
+    )("item a: prefixed dash line %j at chunk size %s keeps later text", async (prefix, size) => {
+      const text = `${headedAnswer(40)}\n${prefix}— "The Quiet Path", A. Teacher\nNext paragraph here.`;
+      const { off, on } = await runFirstPassCleanupParity(text, size);
+      expect(on.result.fullResponse).toBe(off.result.fullResponse);
+      expect(on.result.fullResponse).toContain(`${prefix}— The Quiet Path, A. Teacher`);
+      expect(on.result.fullResponse).not.toContain(`${prefix}— "The Quiet Path"`);
+      expect(on.result.fullResponse).toContain("Next paragraph here.");
+      expect(widgetJoinTokens(on.events)).toBe(on.result.fullResponse);
+    });
+
+    test.each([1, 3, 0])("item b: two narration sentences match flag off at chunk size %s", async (size) => {
+      const text = `I'll pull stronger teaching passages. Let me fetch more sources about this. ${headedAnswer(40)}`;
+      const chunk = size === 0 ? text.length : size;
+      const { off, on } = await runFirstPassCleanupParity(text, chunk);
+      expect(on.result.fullResponse).toBe(off.result.fullResponse);
+      expect(on.result.fullResponse).not.toMatch(/^I'll pull/i);
+      expect(on.result.fullResponse).not.toMatch(/^Let me fetch/i);
+      expect(on.result.fullResponse).toContain("# Practice");
+    });
+
+    test("item c: attribution line then more text at chunk sizes 1 and 3", async () => {
+      const text = `${headedAnswer(40)}\n— "The Quiet Path" with a guest host, 1/12/2011\nMore teaching follows.\n`;
+      for (const size of [1, 3]) {
+        const { on } = await runFirstPassCleanupParity(text, size);
+        expect(on.result.fullResponse).toContain("— The Quiet Path with a guest host, 1/12/2011");
+        expect(on.result.fullResponse).not.toContain('— "The Quiet Path"');
+        expect(on.result.fullResponse).toContain("More teaching follows.");
+        expect(widgetJoinTokens(on.events)).toBe(on.result.fullResponse);
+      }
+    });
+
+    test("first-pass error while text is in the hold shows nothing and does not save", async () => {
+      stubFirstPassTextOnly("I'll pull stronger sources");
+      mockFirstPassInvoke = jest.fn().mockImplementation(async (_input, invokeOptions) => {
+        const onToken = invokeOptions?.callbacks?.[0]?.handleLLMNewToken;
+        if (typeof onToken === "function") {
+          onToken("I'll pull stronger sources");
+        }
+        throw new Error("synthetic first-pass stream error");
+      });
+      const events: StreamingResponseData[] = [];
+      await expect(
+        runLoop({
+          streamFollowUp: true,
+          onEvent: (event) => {
+            events.push(event);
+          },
+        })
+      ).rejects.toThrow("synthetic first-pass stream error");
+      expect(widgetJoinTokens(events)).toBe("");
+      expect(events.some((event) => event.replace === true)).toBe(false);
+    });
+
+    test("first-pass abort while text is in the hold shows nothing and does not save", async () => {
+      const abortError = new Error("aborted");
+      abortError.name = "AbortError";
+      mockFirstPassInvoke = jest.fn().mockImplementation(async (_input, invokeOptions) => {
+        const onToken = invokeOptions?.callbacks?.[0]?.handleLLMNewToken;
+        if (typeof onToken === "function") {
+          onToken("I'll pull stronger sources");
+        }
+        throw abortError;
+      });
+      const events: StreamingResponseData[] = [];
+      await expect(
+        runLoop({
+          streamFollowUp: true,
+          onEvent: (event) => {
+            events.push(event);
+          },
+        })
+      ).rejects.toMatchObject({ name: "AbortError" });
+      expect(widgetJoinTokens(events)).toBe("");
+      expect(events.some((event) => event.replace === true)).toBe(false);
+    });
+
+    test("gap e: forced stream abort after release keeps sent text", async () => {
+      planForcedTurn(THIN_UNDER_60, CLEAN_LONG_ANSWER, [CLEAN_LONG_ANSWER, " extra closing line."]);
+      mockFollowUpAbortAfterIndex = 1;
+      mockFollowUpFailOnInvocation = 2;
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      expect(mockFollowUpInvokeAfterStream).toBe(0);
+      expect(result.fullResponse).toBe(CLEAN_LONG_ANSWER);
+      expect(widgetJoinTokens(events)).toBe(result.fullResponse);
+      expect(containsConfirmedToolShapedText(result.fullResponse)).toBe(false);
+      const { statusFrames, replaceFrames } = statusAndTokenFrames(events);
+      expect(statusFrames).toHaveLength(1);
+      expect(replaceFrames).toHaveLength(0);
+      assertNoVisibleProseRemoved(events);
+      assertNoWideToolShape(events);
     });
   });
 });

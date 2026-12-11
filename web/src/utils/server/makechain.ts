@@ -145,7 +145,11 @@ import { Readable } from "stream";
 import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { initializeLocationIntentDetector, hasLocationIntentAsync } from "@/utils/server/locationIntentDetector";
 import { TechniqueRefusalStreamFilter } from "@/utils/server/techniqueRefusal";
-import { FollowUpStreamGate, namesFromToolDefinitions } from "@/utils/server/followUpStreamGate";
+import {
+  FirstPassCleanupHold,
+  FollowUpStreamGate,
+  namesFromToolDefinitions,
+} from "@/utils/server/followUpStreamGate";
 import { PineconeStore } from "@langchain/pinecone";
 import { TypedSuggestion } from "@/types/Suggestion";
 import { v4 as uuidv4 } from "uuid";
@@ -2058,6 +2062,12 @@ export async function setupAndExecuteLanguageModelChain(
         text: string,
         extra?: { status?: StreamingResponseData["status"]; timing?: StreamingResponseData["timing"] }
       ) => {
+        if (streamFollowUp && followUpVisibleReleased) {
+          if (process.env.NODE_ENV !== "production") {
+            throw new Error("replaceVisibleAnswer must not run after answer text is visible");
+          }
+          return;
+        }
         const visible = techniqueRefusalFilter.consumeComplete(text);
         sendData({
           ...(extra?.status ? { status: extra.status } : {}),
@@ -2074,6 +2084,37 @@ export async function setupAndExecuteLanguageModelChain(
       let tokenBuffer = "";
       let markerChecked = false;
       let _suppressSources = false; // Prefixed with _ to indicate intentionally unused (actual suppression via sendData)
+      const firstPassCleanupHold = streamFollowUp ? new FirstPassCleanupHold() : null;
+      let firstPassHoldActive = Boolean(firstPassCleanupHold);
+
+      const emitFirstPassVisible = (text: string) => {
+        if (!text) {
+          return;
+        }
+        if (!firstPassCleanupHold || !firstPassHoldActive) {
+          emitVisibleAnswerToken(text);
+          return;
+        }
+        const slice = firstPassCleanupHold.push(text);
+        if (slice) {
+          emitVisibleAnswerToken(slice);
+        }
+      };
+
+      const discardFirstPassHold = () => {
+        firstPassHoldActive = false;
+      };
+
+      const finishFirstPassHold = () => {
+        if (!firstPassCleanupHold || !firstPassHoldActive) {
+          return;
+        }
+        firstPassHoldActive = false;
+        const slice = firstPassCleanupHold.finish();
+        if (slice) {
+          emitVisibleAnswerToken(slice);
+        }
+      };
 
       const chainPromise = chain.invoke(
         {
@@ -2111,7 +2152,7 @@ export async function setupAndExecuteLanguageModelChain(
 
                     // Now flush the buffer
                     if (tokenBuffer.length > 0) {
-                      emitVisibleAnswerToken(tokenBuffer);
+                      emitFirstPassVisible(tokenBuffer);
                     }
                     tokenBuffer = "";
                   }
@@ -2119,7 +2160,7 @@ export async function setupAndExecuteLanguageModelChain(
                 }
 
                 // Normal token streaming (after marker check)
-                emitVisibleAnswerToken(token);
+                emitFirstPassVisible(token);
               },
               async handleToolStart(tool: any, input: string) {
                 streamingDeadline.touchStreamingActivity();
@@ -2158,11 +2199,22 @@ export async function setupAndExecuteLanguageModelChain(
       const retrievalToolsEnabled = shouldBindRetrievalTools(siteConfig, modelName, isAnthropicModel);
       // Plain-text "I'll search…" with no tool_calls never entered this loop, so the leak became the answer.
       // Strip a glued narration prefix first so a real answer is not treated as incomplete.
-      const firstPassWithoutNarration = stripLeadingRetrievalNarration(fullResponse);
+      // Flag-on first-pass tokens sit in the cleanup hold until narration and attribution
+      // lines are stable. Classify from that raw text, not from the still-empty emit buffer.
+      const firstPassRawForClass =
+        firstPassCleanupHold && firstPassCleanupHold.rawText()
+          ? firstPassCleanupHold.rawText()
+          : fullResponse;
+      const firstPassWithoutNarration = stripLeadingRetrievalNarration(firstPassRawForClass);
       const firstPassIsSearchNarration =
         retrievalToolsEnabled &&
         (isIncompleteRetrievalAnswer(firstPassWithoutNarration) ||
-          isStrippedRemainderTooThin(fullResponse, firstPassWithoutNarration));
+          isStrippedRemainderTooThin(firstPassRawForClass, firstPassWithoutNarration));
+      if (pendingToolCalls.length > 0 || firstPassIsSearchNarration) {
+        discardFirstPassHold();
+      } else {
+        finishFirstPassHold();
+      }
       let retrievalRoundHappened = false;
       if (pendingToolCalls.length > 0 || firstPassIsSearchNarration) {
         markSpanStart(timingMetrics, "retrievalTool");
@@ -2197,6 +2249,10 @@ export async function setupAndExecuteLanguageModelChain(
         let retrievalAnswerForced = false;
         let retrievalFetchFailed = false;
         let retrievalRoundLimitHit = false;
+        /** True after the retrieval round sends retrieving_more_sources. */
+        let retrievalStatusSent = false;
+        /** True after a forced-turn gate releases answer text. */
+        let forcedAnswerStreamReleased = false;
         /** Last retrieval follow-up buffer. Stream mode uses this at the full-hold end. */
         let lastRetrievalFollowUpBuffer = "";
         const quoteRoleSiteId = siteConfig?.siteId || process.env.SITE_ID || "";
@@ -2274,7 +2330,14 @@ export async function setupAndExecuteLanguageModelChain(
           console.warn(`⚠️ Forcing retrieval answer-only turn (${reason})`);
           retrievalAnswerForced = true;
           tokenBuffer = "";
-          sendData({ status: "retrieving_more_sources" });
+          const keepVisibleAnswer =
+            streamFollowUp &&
+            followUpVisibleReleased &&
+            (forcedAnswerStreamReleased || retrievalRoundHappened);
+          if (!(streamFollowUp && (retrievalStatusSent || keepVisibleAnswer))) {
+            sendData({ status: "retrieving_more_sources" });
+            retrievalStatusSent = true;
+          }
           const siteTemplate = await getFullTemplate(siteConfig?.siteId || "ananda-public");
           const activeFiltersSummary = appendQuoteRoleGuidance(
             buildActiveFiltersSummaryForGeneration(
@@ -2300,12 +2363,14 @@ export async function setupAndExecuteLanguageModelChain(
             ...(serviceTier ? { serviceTier } : {}),
           });
           answerModelUsed = modelName;
-          techniqueRefusalFilter.reset();
-          fullResponse = "";
-          tokensStreamed = 0;
-          followUpVisibleReleased = false;
-          firstTokenTime = null;
-          firstByteTime = null;
+          if (!keepVisibleAnswer) {
+            techniqueRefusalFilter.reset();
+            fullResponse = "";
+            tokensStreamed = 0;
+            followUpVisibleReleased = false;
+            firstTokenTime = null;
+            firstByteTime = null;
+          }
           if (timingMetrics) {
             timingMetrics.answerModelStart = Date.now();
           }
@@ -2317,43 +2382,91 @@ export async function setupAndExecuteLanguageModelChain(
           ];
           let recoveryResponse: any = null;
           let recoveryBuffered = "";
-          recoveryResponse = await streamHedgedAnswer(
-            answerOnlyModel as unknown as {
-              stream: (
-                messages: unknown,
-                options?: { signal?: AbortSignal }
-              ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
-            },
-            recoveryMessages,
-            timingMetrics,
-            async (chunk) => {
-              const text = extractStreamedTextDelta(chunk);
-              if (text) {
-                recoveryBuffered += text;
+          const forcedGate = streamFollowUp
+            ? new FollowUpStreamGate(namesFromToolDefinitions([...geoTools, ...RETRIEVAL_TOOL_DEFINITIONS]))
+            : null;
+          const emitForcedSlice = (text: string) => {
+            if (!text) {
+              return;
+            }
+            recoveryBuffered += text;
+            if (forcedGate) {
+              const slice = forcedGate.push(text);
+              if (slice) {
+                emitVisibleAnswerToken(slice);
               }
             }
-          );
-          if (!recoveryResponse) {
+          };
+          let forcedStreamFailedAfterRelease = false;
+          try {
+            recoveryResponse = await streamHedgedAnswer(
+              answerOnlyModel as unknown as {
+                stream: (
+                  messages: unknown,
+                  options?: { signal?: AbortSignal }
+                ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
+              },
+              recoveryMessages,
+              timingMetrics,
+              async (chunk) => {
+                const text = extractStreamedTextDelta(chunk);
+                if (!text) {
+                  return;
+                }
+                if (forcedGate) {
+                  emitForcedSlice(text);
+                } else {
+                  recoveryBuffered += text;
+                }
+              }
+            );
+          } catch (error) {
+            if (!forcedGate?.hasReleased()) {
+              throw error;
+            }
+            forcedStreamFailedAfterRelease = true;
+            console.warn("⚠️ Forced answer stream error after prefix release. Keep the sent text.");
+          }
+          if (!recoveryResponse && !forcedStreamFailedAfterRelease) {
             recoveryResponse = await answerOnlyModel.invoke(recoveryMessages);
             const fallbackText =
               typeof recoveryResponse?.content === "string"
                 ? recoveryResponse.content
                 : extractStreamedTextDelta(recoveryResponse);
             if (fallbackText && !recoveryBuffered) {
-              recoveryBuffered = fallbackText;
+              if (forcedGate) {
+                emitForcedSlice(fallbackText);
+              } else {
+                recoveryBuffered = fallbackText;
+              }
             }
           }
-          // Never stream a leaked tool call. emitGuardedRetrievalAnswer replaces leftovers.
-          const visibleRecovery = techniqueRefusalFilter.consumeComplete(recoveryBuffered);
-          if (streamFollowUp) {
-            // Do not emit yet. emitGuardedRetrievalAnswer sends the finalized text once.
-            fullResponse = visibleRecovery;
-            tokensStreamed = visibleRecovery.length;
-          } else if (visibleRecovery && !isIncompleteRetrievalAnswer(visibleRecovery)) {
-            emitVisibleAnswerToken(visibleRecovery);
+          if (forcedGate) {
+            const end = forcedGate.finish();
+            if (end.emit) {
+              emitVisibleAnswerToken(end.emit);
+            }
+            if (end.leakStopped && forcedGate.hasReleased()) {
+              emitVisibleAnswerToken(`\n\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+            }
+            if (end.usedFullHoldEnd) {
+              // Do not emit yet. emitGuardedRetrievalAnswer sends the finalized text once.
+              const visibleRecovery = techniqueRefusalFilter.consumeComplete(recoveryBuffered);
+              fullResponse = visibleRecovery;
+              tokensStreamed = visibleRecovery.length;
+            }
+            if (forcedGate.hasReleased()) {
+              forcedAnswerStreamReleased = true;
+            }
           } else {
-            fullResponse = visibleRecovery;
-            tokensStreamed = visibleRecovery.length;
+            // Never stream a leaked tool call. emitGuardedRetrievalAnswer replaces leftovers.
+            const visibleRecovery = techniqueRefusalFilter.consumeComplete(recoveryBuffered);
+            if (visibleRecovery && !isIncompleteRetrievalAnswer(visibleRecovery)) {
+              emitVisibleAnswerToken(visibleRecovery);
+            } else {
+              fullResponse = visibleRecovery;
+              tokensStreamed = visibleRecovery.length;
+            }
           }
           currentResponse = recoveryResponse;
           result.answer = recoveryResponse;
@@ -2363,6 +2476,9 @@ export async function setupAndExecuteLanguageModelChain(
         /** One extra answer-only turn when the first forced retry is still thin. No third pass. */
         const forceRetrievalAnswerOnly = async (reason: string) => {
           await runForcedAnswerOnlyTurn(reason);
+          if (streamFollowUp && followUpVisibleReleased) {
+            return;
+          }
           const stripped = stripLeadingRetrievalNarration(fullResponse);
           if (isIncompleteRetrievalAnswer(stripped) || isForcedRetryAnswerTooThin(stripped)) {
             await runForcedAnswerOnlyTurn(`${reason}; thin first retry`);
@@ -2416,6 +2532,7 @@ export async function setupAndExecuteLanguageModelChain(
               retrievalIterations++;
               retrievalRoundHappened = true;
               sendData({ status: "retrieving_more_sources" });
+              retrievalStatusSent = true;
             } else if (iteration >= maxGeoIterations) {
               console.warn(`⚠️ Tool execution loop reached max iterations (${maxGeoIterations})`);
               break;
@@ -2815,18 +2932,19 @@ export async function setupAndExecuteLanguageModelChain(
           console.log("🔇 Sources suppressed - AI indicated answer came from system prompt only");
         }
         if (tokenBuffer.length > 0) {
-          emitVisibleAnswerToken(tokenBuffer);
+          emitFirstPassVisible(tokenBuffer);
         }
         tokenBuffer = "";
         markerChecked = true;
       }
+      finishFirstPassHold();
 
       flushTechniqueRefusalHoldback();
 
       // Drop pre-tool / mid-tool status sentences so they are not shown or saved.
       // If the leftover text is still only narration, replace it. Do not save it.
       // Stream mode: never replace after a follow-up token was sent (Z2).
-      const skipFollowUpReplace = streamFollowUp && retrievalRoundHappened && followUpVisibleReleased;
+      const skipFollowUpReplace = streamFollowUp && followUpVisibleReleased;
       if (!skipFollowUpReplace) {
         const cleanedAnswer = stripLeadingRetrievalNarration(fullResponse);
         const strippedThenThin = isStrippedRemainderTooThin(fullResponse, cleanedAnswer);

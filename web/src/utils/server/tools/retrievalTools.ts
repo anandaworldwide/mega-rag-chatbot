@@ -164,6 +164,12 @@ export type FinalizeRetrievalUserAnswerResult = {
  */
 export const FORCED_RETRY_THIN_WORD_LIMIT = 60;
 
+/** Same bound as isLeadingRetrievalNarrationSentence. */
+export const LEADING_NARRATION_WORD_LIMIT = 20;
+
+/** Same numeric bound when the open sentence has no whitespace. */
+export const FIRST_PASS_NO_BREAK_CHAR_LIMIT = LEADING_NARRATION_WORD_LIMIT;
+
 function countWords(text: string): number {
   return text.split(/\s+/).filter(Boolean).length;
 }
@@ -258,12 +264,58 @@ export function finalizeRetrievalUserAnswer(
  * After whitespace, a digit or hyphen can start a list. A digit right after the period
  * is not a boundary, so "3.5 million" stays in one sentence.
  */
-function splitFirstSentence(text: string): { lead: string; rest: string } | null {
-  const match = text.match(/^([\s\S]*?[.?!…]+)(?=[A-Z"“*_#`>[]|[\s]+[A-Z"“*_#`>[0-9-])/);
-  if (!match) {
-    return null;
+function isSentenceEndMark(ch: string): boolean {
+  return ch === "." || ch === "?" || ch === "!" || ch === "…";
+}
+
+function isSentenceLookaheadChar(ch: string, afterSpace: boolean): boolean {
+  if (ch >= "A" && ch <= "Z") {
+    return true;
   }
-  return { lead: match[1], rest: text.slice(match[1].length) };
+  if (ch === '"' || ch === "“" || ch === "*" || ch === "_" || ch === "#" || ch === "`" || ch === ">" || ch === "[") {
+    return true;
+  }
+  return afterSpace && ((ch >= "0" && ch <= "9") || ch === "-");
+}
+
+function hasSentenceLookahead(text: string, index: number): boolean {
+  if (index >= text.length) {
+    return false;
+  }
+  const ch = text[index];
+  if (isSentenceLookaheadChar(ch, false)) {
+    return true;
+  }
+  if (!/\s/.test(ch)) {
+    return false;
+  }
+  let j = index + 1;
+  while (j < text.length && /\s/.test(text[j])) {
+    j += 1;
+  }
+  if (j >= text.length) {
+    return false;
+  }
+  return isSentenceLookaheadChar(text[j], true);
+}
+
+function splitFirstSentence(text: string): { lead: string; rest: string } | null {
+  let i = 0;
+  while (i < text.length) {
+    if (!isSentenceEndMark(text[i])) {
+      i += 1;
+      continue;
+    }
+    let j = i + 1;
+    while (j < text.length && isSentenceEndMark(text[j])) {
+      j += 1;
+    }
+    if (hasSentenceLookahead(text, j)) {
+      return { lead: text.slice(0, j), rest: text.slice(j) };
+    }
+    i = j;
+  }
+  return null;
 }
 
 function firstSentenceOrAll(text: string): string {
@@ -566,12 +618,12 @@ function hasLeadingNarrationObject(sentence: string): boolean {
   );
 }
 
-function isLeadingRetrievalNarrationSentence(sentence: string): boolean {
+export function isLeadingRetrievalNarrationSentence(sentence: string): boolean {
   const trimmed = sentence.trim();
   if (!trimmed) {
     return false;
   }
-  if (countWords(trimmed) > 20) {
+  if (countWords(trimmed) > LEADING_NARRATION_WORD_LIMIT) {
     return false;
   }
   if (!LEADING_NARRATION_OPENER.test(trimmed)) {
@@ -602,6 +654,34 @@ export function stripLeadingRetrievalNarration(text: string): string {
     remaining = next;
   }
   return remaining;
+}
+
+/**
+ * First-pass stream prefix after stripLeadingRetrievalNarration, when that
+ * result cannot change as more tokens arrive.
+ * Return null to hold: the first sentence is still open, or the text is still
+ * only a first narration sentence that a real answer can follow.
+ */
+export function firstPassNarrationStableText(raw: string, atEnd: boolean): string | null {
+  const stripped = stripLeadingRetrievalNarration(raw);
+  if (atEnd) {
+    return stripped;
+  }
+  const split = splitFirstSentence(stripped);
+  if (!split) {
+    const words = countWords(stripped);
+    if (words > LEADING_NARRATION_WORD_LIMIT) {
+      return stripped;
+    }
+    if (!/\s/.test(stripped) && stripped.length > FIRST_PASS_NO_BREAK_CHAR_LIMIT) {
+      return stripped;
+    }
+    return null;
+  }
+  if (isLeadingRetrievalNarrationSentence(split.lead) && !split.rest.trim()) {
+    return null;
+  }
+  return stripped;
 }
 
 /** Fill site-template placeholders used by the normal RAG answer path. */

@@ -11,9 +11,16 @@
  *     After a late leak, append a safe end as new text.
  */
 
-import { isQuoteAttributionLine, stripQuotedTitlesFromAttributionLines } from "@/utils/server/quoteAttribution";
+import {
+  attributionLineCleanupSettled,
+  isQuoteAttributionLine,
+  stripQuotedTitlesFromAttributionLines,
+} from "@/utils/server/quoteAttribution";
 import { TOOL_DEFINITIONS } from "@/utils/server/tools";
 import {
+  FIRST_PASS_NO_BREAK_CHAR_LIMIT,
+  LEADING_NARRATION_WORD_LIMIT,
+  firstPassNarrationStableText,
   isForcedRetryAnswerTooThin,
   isIncompleteRetrievalAnswer,
   RETRIEVAL_TOOL_DEFINITIONS,
@@ -723,6 +730,93 @@ export function longestToolTriggerPrefixHold(buffer: string): { emit: string; ho
   return longestHold(buffer, DEFAULT_PATTERNS);
 }
 
+function couldStillBecomeListMarker(line: string): boolean {
+  let i = 0;
+  while (i < line.length && (line[i] === " " || line[i] === "\t")) {
+    i += 1;
+  }
+  while (i < line.length && line[i] === ">") {
+    i += 1;
+    if (i < line.length && (line[i] === " " || line[i] === "\t")) {
+      i += 1;
+    }
+    while (i < line.length && (line[i] === " " || line[i] === "\t")) {
+      i += 1;
+    }
+  }
+  if (i >= line.length || line[i] < "0" || line[i] > "9") {
+    return false;
+  }
+  while (i < line.length && line[i] >= "0" && line[i] <= "9") {
+    i += 1;
+  }
+  return i === line.length;
+}
+
+/**
+ * True when the line is still a run of markdown prefixes with no body.
+ * Walks every marker, the same as MARKDOWN_LINE_PREFIX on flag off.
+ */
+function isIncompleteFirstPassPrefix(line: string): boolean {
+  let i = 0;
+  const length = line.length;
+  const skipSpaces = (): void => {
+    while (i < length && (line[i] === " " || line[i] === "\t")) {
+      i += 1;
+    }
+  };
+  skipSpaces();
+  while (i < length && line[i] === ">") {
+    i += 1;
+    skipSpaces();
+  }
+  if (i === length) {
+    return true;
+  }
+  while (i < length) {
+    const ch = line[i];
+    if (ch === "-" || ch === "*" || ch === "+") {
+      i += 1;
+      if (i === length) {
+        return true;
+      }
+      if (line[i] !== " " && line[i] !== "\t") {
+        return false;
+      }
+      skipSpaces();
+      if (i === length) {
+        return true;
+      }
+      continue;
+    }
+    if (ch >= "0" && ch <= "9") {
+      while (i < length && line[i] >= "0" && line[i] <= "9") {
+        i += 1;
+      }
+      if (i === length) {
+        return true;
+      }
+      if (line[i] !== "." && line[i] !== ")") {
+        return false;
+      }
+      i += 1;
+      if (i === length) {
+        return true;
+      }
+      if (line[i] !== " " && line[i] !== "\t") {
+        return false;
+      }
+      skipSpaces();
+      if (i === length) {
+        return true;
+      }
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 function isIncompleteMarkdownPrefix(line: string): boolean {
   let i = 0;
   while (i < line.length && (line[i] === " " || line[i] === "\t")) {
@@ -768,6 +862,273 @@ export function couldBeAttributionLine(line: string): boolean {
     return true;
   }
   return false;
+}
+
+function isSentenceEndMarkChar(ch: string): boolean {
+  return ch === "." || ch === "?" || ch === "!" || ch === "…";
+}
+
+function isLookaheadChar(ch: string, afterSpace: boolean): boolean {
+  if ((ch >= "A" && ch <= "Z") || ch === '"' || ch === "“" || ch === "*" || ch === "_" || ch === "#" || ch === "`" || ch === ">" || ch === "[") {
+    return true;
+  }
+  return afterSpace && ((ch >= "0" && ch <= "9") || ch === "-");
+}
+
+/**
+ * Hold a first-pass open line when quote-title cleanup can still change it.
+ */
+export function shouldHoldFirstPassOpenLine(line: string, atEnd: boolean): boolean {
+  if (atEnd) {
+    return false;
+  }
+  if (isIncompleteFirstPassPrefix(line) || couldStillBecomeListMarker(line)) {
+    if (line.length > FIRST_PASS_NO_BREAK_CHAR_LIMIT) {
+      return false;
+    }
+    return true;
+  }
+  if (!couldBeAttributionLine(line)) {
+    return false;
+  }
+  return !attributionLineCleanupSettled(line);
+}
+
+let firstPassLineStripForTest: ((line: string) => string) | null = null;
+
+/** Test seam. Production callers leave this unset. */
+export function setFirstPassLineStripForTest(fn: ((line: string) => string) | null): void {
+  firstPassLineStripForTest = fn;
+}
+
+/**
+ * First-pass hold for the two flag-off end cleanups.
+ * Each push reads only the new chunk. It does not rescan a stable prefix.
+ */
+export class FirstPassCleanupHold {
+  private raw = "";
+  private emitted = "";
+  private remainingStart = 0;
+  private narrationResolved = false;
+  private bodyStart = 0;
+  private openWordCount = 0;
+  private inWord = false;
+  private openHasSpace = false;
+  private endRunStart = -1;
+  private pendingLeadEnd = -1;
+  private markAt = 0;
+  private lineRaw = "";
+  private lineEmitted = "";
+  private lineFree = false;
+  private bodyCopied = 0;
+  private failOpen = false;
+
+  rawText(): string {
+    return this.raw;
+  }
+
+  emittedText(): string {
+    return this.emitted;
+  }
+
+  push(chunk: string): string {
+    if (!chunk) {
+      return "";
+    }
+    this.raw += chunk;
+    return this.flush(false);
+  }
+
+  finish(): string {
+    return this.flush(true);
+  }
+
+  private feedCharCounts(ch: string): void {
+    if (/\s/.test(ch)) {
+      this.openHasSpace = true;
+      this.inWord = false;
+    } else if (!this.inWord) {
+      this.inWord = true;
+      this.openWordCount += 1;
+    }
+  }
+
+  private lookaheadAt(index: number): boolean {
+    if (index >= this.raw.length) {
+      return false;
+    }
+    const ch = this.raw[index];
+    if (isLookaheadChar(ch, false)) {
+      return true;
+    }
+    if (!/\s/.test(ch)) {
+      return false;
+    }
+    let j = index + 1;
+    while (j < this.raw.length && /\s/.test(this.raw[j])) {
+      j += 1;
+    }
+    if (j >= this.raw.length) {
+      return false;
+    }
+    return isLookaheadChar(this.raw[j], true);
+  }
+
+  private takeCompletedLeadEnd(): number {
+    while (this.markAt < this.raw.length) {
+      const i = this.markAt;
+      const ch = this.raw[i];
+      if (i >= this.remainingStart) {
+        this.feedCharCounts(ch);
+      }
+      this.markAt += 1;
+      if (this.pendingLeadEnd >= 0) {
+        if (this.lookaheadAt(this.pendingLeadEnd)) {
+          const end = this.pendingLeadEnd;
+          this.pendingLeadEnd = -1;
+          this.endRunStart = -1;
+          return end;
+        }
+        if (!/\s/.test(this.raw[this.pendingLeadEnd])) {
+          this.pendingLeadEnd = -1;
+        }
+      }
+      if (isSentenceEndMarkChar(ch)) {
+        if (this.endRunStart < 0) {
+          this.endRunStart = i;
+        }
+        continue;
+      }
+      if (this.endRunStart >= 0) {
+        this.pendingLeadEnd = i;
+        this.endRunStart = -1;
+        if (this.lookaheadAt(this.pendingLeadEnd)) {
+          const end = this.pendingLeadEnd;
+          this.pendingLeadEnd = -1;
+          return end;
+        }
+      }
+    }
+    return -1;
+  }
+
+  private resetOpenScan(): void {
+    this.openWordCount = 0;
+    this.inWord = false;
+    this.openHasSpace = false;
+    this.endRunStart = -1;
+    this.pendingLeadEnd = -1;
+  }
+
+  private peelNarration(): void {
+    const stripped = stripLeadingRetrievalNarration(this.raw);
+    if (this.raw.endsWith(stripped)) {
+      this.remainingStart = this.raw.length - stripped.length;
+    }
+    this.resetOpenScan();
+  }
+
+  private resolveBody(): void {
+    this.peelNarration();
+    this.bodyStart = this.remainingStart;
+    this.narrationResolved = true;
+  }
+
+  private tryResolveNarration(atEnd: boolean): void {
+    if (this.narrationResolved) {
+      return;
+    }
+    const leadEnd = this.takeCompletedLeadEnd();
+    if (leadEnd >= 0) {
+      this.peelNarration();
+      const leftover = this.raw.slice(this.remainingStart);
+      if (firstPassNarrationStableText(leftover, atEnd) !== null) {
+        this.resolveBody();
+      }
+      return;
+    }
+    if (this.openWordCount > LEADING_NARRATION_WORD_LIMIT) {
+      this.resolveBody();
+      return;
+    }
+    const openLen = this.raw.length - this.remainingStart;
+    if (!this.openHasSpace && openLen > FIRST_PASS_NO_BREAK_CHAR_LIMIT) {
+      this.resolveBody();
+      return;
+    }
+    if (atEnd) {
+      this.resolveBody();
+    }
+  }
+
+  private emitLineClean(atEnd: boolean): string {
+    if (this.failOpen) {
+      const slice = this.lineRaw.slice(this.lineEmitted.length);
+      this.lineEmitted = this.lineRaw;
+      this.emitted += slice;
+      this.lineFree = true;
+      return slice;
+    }
+    if (shouldHoldFirstPassOpenLine(this.lineRaw, atEnd)) {
+      return "";
+    }
+    const cleaned = firstPassLineStripForTest
+      ? firstPassLineStripForTest(this.lineRaw)
+      : stripQuotedTitlesFromAttributionLines(this.lineRaw);
+    if (!cleaned.startsWith(this.lineEmitted)) {
+      console.warn("⚠️ First-pass cleanup hold prefix check failed. Keep the sent text.");
+      this.failOpen = true;
+      const slice = this.lineRaw.slice(this.lineEmitted.length);
+      this.lineEmitted = this.lineRaw;
+      this.emitted += slice;
+      this.lineFree = true;
+      return slice;
+    }
+    const slice = cleaned.slice(this.lineEmitted.length);
+    this.lineEmitted = cleaned;
+    this.emitted += slice;
+    this.lineFree = !shouldHoldFirstPassOpenLine(this.lineRaw, false);
+    return slice;
+  }
+
+  private releaseBody(atEnd: boolean): string {
+    const incoming = this.raw.slice(this.bodyStart + this.bodyCopied);
+    this.bodyCopied += incoming.length;
+    let out = "";
+    for (let i = 0; i < incoming.length; i += 1) {
+      const ch = incoming[i];
+      if (this.failOpen || (this.lineFree && ch !== "\n")) {
+        this.lineRaw += ch;
+        this.lineEmitted += ch;
+        this.emitted += ch;
+        out += ch;
+        continue;
+      }
+      this.lineRaw += ch;
+      if (ch === "\n") {
+        out += this.emitLineClean(true);
+        this.lineRaw = "";
+        this.lineEmitted = "";
+        this.lineFree = false;
+        continue;
+      }
+      if (!this.lineFree) {
+        out += this.emitLineClean(atEnd && i === incoming.length - 1);
+      }
+    }
+    if (atEnd && this.lineRaw) {
+      out += this.emitLineClean(true);
+    }
+    return out;
+  }
+
+  private flush(atEnd: boolean): string {
+    this.tryResolveNarration(atEnd);
+    if (!this.narrationResolved) {
+      return "";
+    }
+    return this.releaseBody(atEnd);
+  }
 }
 
 export type FollowUpStreamFinish = {
