@@ -43,6 +43,7 @@ import {
   ROUTER_MEASURE_RATE_LIMIT_MAX,
   ROUTER_MEASURE_RATE_LIMIT_NAME,
   ROUTER_MEASURE_RATE_LIMIT_WINDOW_MS,
+  ROUTER_MEASURE_SUCCESSOR_MODEL,
   ROUTER_MEASURE_TEXT_MAX_CHARS,
 } from "@/utils/server/routerMeasure";
 
@@ -266,6 +267,7 @@ describe("/api/router-measure", () => {
     expect(response.status).toBe(200);
     expect(data.parseOk).toBe(false);
     expect(data.model).toBe(ROUTER_MEASURE_MODEL);
+    expect(data.promptVersion).toBe("v1");
     expect(typeof data.latencyMs).toBe("number");
     expect(data.router).toEqual({ rawLength: raw.length });
     expect(JSON.stringify(data)).not.toContain(raw);
@@ -346,5 +348,110 @@ describe("/api/router-measure", () => {
       errorSpy.mockRestore();
       infoSpy.mockRestore();
     }
+  });
+
+  it("uses promptVersion v1 and returns it", async () => {
+    const req = createMockRequest({
+      authorization: `Bearer ${signToken()}`,
+      body: { current: "hello", priorUser: null, priorAnswer: null, promptVersion: "v1" },
+    });
+
+    const response = await POST(req);
+    const data = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(data.promptVersion).toBe("v1");
+    expect(data.model).toBe(ROUTER_MEASURE_MODEL);
+    expect(mockInvoke).toHaveBeenCalledWith(expect.any(String), {
+      promptVersion: "v1",
+      model: ROUTER_MEASURE_MODEL,
+    });
+  });
+
+  it("uses promptVersion v2 and returns it", async () => {
+    const req = createMockRequest({
+      authorization: `Bearer ${signToken()}`,
+      body: { current: "hello", priorUser: null, priorAnswer: null, promptVersion: "v2" },
+    });
+
+    const response = await POST(req);
+    const data = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(data.promptVersion).toBe("v2");
+    expect(data.model).toBe(ROUTER_MEASURE_MODEL);
+    expect(mockInvoke).toHaveBeenCalledWith(expect.any(String), {
+      promptVersion: "v2",
+      model: ROUTER_MEASURE_MODEL,
+    });
+  });
+
+  it("defaults promptVersion to v1 and model to gpt-4.1-mini", async () => {
+    const req = createMockRequest({
+      authorization: `Bearer ${signToken()}`,
+      body: { current: "hello", priorUser: null, priorAnswer: null },
+    });
+
+    const response = await POST(req);
+    const data = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(data.promptVersion).toBe("v1");
+    expect(data.model).toBe(ROUTER_MEASURE_MODEL);
+    expect(mockInvoke).toHaveBeenCalledWith(expect.any(String), {
+      promptVersion: "v1",
+      model: ROUTER_MEASURE_MODEL,
+    });
+  });
+
+  it("accepts gpt-6-luna from the model allowlist", async () => {
+    const req = createMockRequest({
+      authorization: `Bearer ${signToken()}`,
+      body: {
+        current: "hello",
+        priorUser: null,
+        priorAnswer: null,
+        model: ROUTER_MEASURE_SUCCESSOR_MODEL,
+      },
+    });
+
+    const response = await POST(req);
+    const data = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(data.model).toBe(ROUTER_MEASURE_SUCCESSOR_MODEL);
+    expect(data.promptVersion).toBe("v1");
+    expect(mockInvoke).toHaveBeenCalledWith(expect.any(String), {
+      promptVersion: "v1",
+      model: ROUTER_MEASURE_SUCCESSOR_MODEL,
+    });
+  });
+
+  it("returns 400 for a model outside the allowlist", async () => {
+    const req = createMockRequest({
+      authorization: `Bearer ${signToken()}`,
+      body: { current: "hello", priorUser: null, priorAnswer: null, model: "gpt-5-mini" },
+    });
+
+    const response = await POST(req);
+    const data = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(data.error).toContain("allowlist");
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it("returns 400 for an unknown promptVersion", async () => {
+    const req = createMockRequest({
+      authorization: `Bearer ${signToken()}`,
+      body: { current: "hello", priorUser: null, priorAnswer: null, promptVersion: "v3" },
+    });
+
+    const response = await POST(req);
+    const data = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(data.error).toContain("promptVersion");
+    expect(mockInvoke).not.toHaveBeenCalled();
   });
 });

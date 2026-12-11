@@ -13,7 +13,6 @@ import * as corsMiddleware from "@/utils/server/corsMiddleware";
 import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
 import { getClientIp } from "@/utils/server/ipUtils";
 import {
-  ROUTER_MEASURE_MODEL,
   ROUTER_MEASURE_RATE_LIMIT_MAX,
   ROUTER_MEASURE_RATE_LIMIT_NAME,
   ROUTER_MEASURE_RATE_LIMIT_WINDOW_MS,
@@ -22,6 +21,8 @@ import {
   buildRouterMeasureUserMessage,
   invokeRouterMeasureModel,
   parseRouterMeasureModelText,
+  resolveRouterMeasureModel,
+  resolveRouterMeasurePromptVersion,
 } from "@/utils/server/routerMeasure";
 
 export const runtime = "nodejs";
@@ -125,6 +126,16 @@ async function handleRouterMeasure(req: NextRequest, _context: unknown, _token: 
     return jsonResponse(req, { error: `priorUser exceeds maximum length of ${ROUTER_MEASURE_TEXT_MAX_CHARS} characters` }, 400);
   }
 
+  const promptVersion = resolveRouterMeasurePromptVersion(record.promptVersion);
+  if (promptVersion === "invalid") {
+    return jsonResponse(req, { error: "promptVersion must be v1 or v2" }, 400);
+  }
+
+  const modelId = resolveRouterMeasureModel(record.model);
+  if (modelId === "invalid") {
+    return jsonResponse(req, { error: "model is not in the allowlist" }, 400);
+  }
+
   const userMessage = buildRouterMeasureUserMessage({
     current: record.current,
     priorUser,
@@ -134,7 +145,7 @@ async function handleRouterMeasure(req: NextRequest, _context: unknown, _token: 
   const startedAt = Date.now();
   let rawText: string;
   try {
-    rawText = await invokeRouterMeasureModel(userMessage);
+    rawText = await invokeRouterMeasureModel(userMessage, { promptVersion, model: modelId });
   } catch (error) {
     const errorName = error instanceof Error ? error.name : "unknown";
     console.error("[router-measure] model call failed", { errorName });
@@ -164,7 +175,8 @@ async function handleRouterMeasure(req: NextRequest, _context: unknown, _token: 
         router: { rawLength: parsed.rawLength },
         parseOk: false,
         latencyMs,
-        model: ROUTER_MEASURE_MODEL,
+        model: modelId,
+        promptVersion,
       },
       200
     );
@@ -176,7 +188,8 @@ async function handleRouterMeasure(req: NextRequest, _context: unknown, _token: 
       router: parsed.router,
       parseOk: true,
       latencyMs,
-      model: ROUTER_MEASURE_MODEL,
+      model: modelId,
+      promptVersion,
     },
     200
   );
