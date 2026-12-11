@@ -48,6 +48,41 @@ if (typeof window !== "undefined") {
   window.aichatbotBuildErrorEmailPayload = buildErrorEmailPayload;
 }
 
+/**
+ * Apply one SSE answer frame to the widget buffer.
+ * A frame with replace=true sets the text to the token. It does not append.
+ * Unknown status and unknown fields are ignored.
+ * Zero-leak rule: use replace only when the client has no visible answer prose yet.
+ */
+function applyWidgetAnswerFrame(accumulatedResponse, jsonData) {
+  var next = typeof accumulatedResponse === "string" ? accumulatedResponse : "";
+  if (jsonData && jsonData.replace === true) {
+    next = "";
+  }
+  if (jsonData && jsonData.token) {
+    next += jsonData.token;
+  }
+  return next;
+}
+
+/**
+ * Apply one SSE answer frame and render markdown once.
+ * Do not render twice for a replace+token frame.
+ */
+function renderWidgetAnswerFrame(accumulatedResponse, jsonData, renderMarkdown) {
+  var next = applyWidgetAnswerFrame(accumulatedResponse, jsonData);
+  var html = null;
+  if (jsonData && jsonData.token && typeof renderMarkdown === "function") {
+    html = renderMarkdown(next);
+  }
+  return { accumulatedResponse: next, html: html };
+}
+
+if (typeof window !== "undefined") {
+  window.aichatbotApplyWidgetAnswerFrame = applyWidgetAnswerFrame;
+  window.aichatbotRenderWidgetAnswerFrame = renderWidgetAnswerFrame;
+}
+
 function initChatbot() {
   // A JS-delay optimizer (e.g. FlyingPress) can replay this script; never
   // initialize twice or we'd build duplicate UI and event listeners.
@@ -1319,8 +1354,8 @@ function initChatbot() {
         );
       }
 
-      function buildChatRequestBody(uuid) {
-        return JSON.stringify({
+      function buildChatRequestBody(uuid, options) {
+        const body = {
           question: message,
           clientRequestId,
           history: chatHistory
@@ -1340,7 +1375,11 @@ function initChatbot() {
           mediaTypes: mediaTypes,
           sourceCount: sourceCount,
           uuid: uuid,
-        });
+        };
+        if (options && options.streamFollowUp === true) {
+          body.streamFollowUp = true;
+        }
+        return JSON.stringify(body);
       }
 
       function sendChatRequest(uuid) {
@@ -1430,10 +1469,16 @@ function initChatbot() {
                   );
                 }
 
-                // Handle token updates
-                if (jsonData.token) {
-                  accumulatedResponse += jsonData.token;
+                // Handle token updates. replace=true sets the buffer. It does not append.
+                if (jsonData.replace === true || jsonData.token) {
+                  const frameResult = renderWidgetAnswerFrame(
+                    accumulatedResponse,
+                    jsonData,
+                    renderMarkdown
+                  );
+                  accumulatedResponse = frameResult.accumulatedResponse;
 
+                  if (jsonData.token) {
                   // Check if we have actual visible content (not just whitespace)
                   hasContent = accumulatedResponse.trim().length > 0;
 
@@ -1452,8 +1497,8 @@ function initChatbot() {
                     }
                   }
 
-                  // Render markdown for the accumulated response
-                  messageContent.innerHTML = renderMarkdown(accumulatedResponse);
+                  // Render markdown once for this frame
+                  messageContent.innerHTML = frameResult.html;
 
                   // Update the last history item with the current accumulated response
                   const lastItem = chatHistory[chatHistory.length - 1];
@@ -1465,6 +1510,7 @@ function initChatbot() {
                     // New object format { userMessage, botMessage, … }
                     lastItem.botMessage = accumulatedResponse;
                     if (lastItem.botMessage.length % 100 === 0) saveChatState();
+                  }
                   }
                 }
 
