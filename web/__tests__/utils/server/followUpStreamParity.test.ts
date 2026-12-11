@@ -4,6 +4,7 @@ import fs from "fs";
 import path from "path";
 import { consumeHedgedStream } from "@/utils/server/firstTokenHedge";
 import {
+  FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT,
   FOLLOW_UP_STREAM_PREFIX_WORD_COUNT,
   FollowUpStreamGate,
   containsConfirmedToolShapedText,
@@ -913,6 +914,67 @@ describe("follow-up stream parity", () => {
         expect(result.fullResponse).not.toMatch(WIDE_TOOL_SHAPE);
         expect(followUpVisible(events).text).toBe(result.fullResponse);
       }
+    });
+
+    test("after release, 8,000+ held prose that passes end checks is appended", async () => {
+      const extra = `\n${teachingWords(400)}`;
+      mockFollowUpChunks = [CLEAN_LONG_ANSWER, `{${" ".repeat(FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT)}${extra}`];
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      assertNoVisibleProseRemoved(events);
+      expect(result.fullResponse).toContain(CLEAN_LONG_ANSWER);
+      expect(result.fullResponse).toContain(extra.trim());
+      expect(result.fullResponse).not.toContain(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+      expect(followUpVisible(events).text).toBe(result.fullResponse);
+    });
+
+    test("after release, 8,000+ held tool-shaped text appends the flag-off fallback", async () => {
+      mockFollowUpChunks = [
+        CLEAN_LONG_ANSWER,
+        `{${" ".repeat(FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT)}"name": "search_more_sources"}`,
+      ];
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      assertNoWideToolShape(events);
+      assertNoVisibleProseRemoved(events);
+      expect(result.fullResponse).toContain(CLEAN_LONG_ANSWER);
+      expect(result.fullResponse).toContain(`\n\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+      expect(result.fullResponse).not.toContain("search_more_sources");
+      expect(followUpVisible(events).text).toBe(result.fullResponse);
+    });
+
+    test("single push larger than 8,000 with a hold after the limit then a tool call hides the marker", async () => {
+      const safe = `${teachingWords(200)}\n`;
+      const pad = "x".repeat(Math.max(0, FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT + 50 - safe.length));
+      mockFollowUpChunks = [CLEAN_LONG_ANSWER, `${safe}${pad}{"name": "search_more_sources"}`];
+      mockFollowUpToolCallAfterChunks = true;
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      const statusFrames = events.filter((event) => event.status === "retrieving_more_sources");
+      expect(statusFrames).toHaveLength(1);
+      assertNoWideToolShape(events);
+      assertNoVisibleProseRemoved(events);
+      expect(result.fullResponse).not.toContain("search_more_sources");
+      expect(events.some((event) => event.replace === true)).toBe(false);
+    });
+
+    test("single push larger than 8,000 with a hold after the limit then a normal end hides the marker", async () => {
+      const safe = `${teachingWords(200)}\n`;
+      const pad = "x".repeat(Math.max(0, FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT + 50 - safe.length));
+      mockFollowUpChunks = [CLEAN_LONG_ANSWER, `${safe}${pad}{"name": "search_more_sources"}`];
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      assertNoWideToolShape(events);
+      assertNoVisibleProseRemoved(events);
+      expect(result.fullResponse).toContain(CLEAN_LONG_ANSWER);
+      expect(result.fullResponse).not.toContain("search_more_sources");
+      expect(result.fullResponse).toContain(`\n\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+    });
+
+    test("single push larger than 8,000 with no marker keeps the full text at a normal end", async () => {
+      const extra = `${teachingWords(200)}\n${"y".repeat(FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT)}`;
+      mockFollowUpChunks = [CLEAN_LONG_ANSWER, extra];
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      assertNoVisibleProseRemoved(events);
+      expect(result.fullResponse).toContain(CLEAN_LONG_ANSWER);
+      expect(result.fullResponse).toContain(extra.slice(-20));
+      expect(result.fullResponse).not.toContain(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
     });
 
     test("d: tool calls after release end the loop with no second status and no replace", async () => {

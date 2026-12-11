@@ -496,4 +496,117 @@ describe("FollowUpStreamGate buffer edges", () => {
     expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
     expect(containsConfirmedToolShapedText(emitted)).toBe(false);
   }, 15000);
+
+  test("50,000 line breaks in 20-character pushes finish in under 1 s", () => {
+    const prefix = headedAnswer(80);
+    const { ms } = runTimedGate([prefix, ...splitBySize("\n".repeat(50000), 20)]);
+    expect(ms).toBeLessThan(1000);
+  }, 15000);
+
+  function mixedWhiteSpace(count: number): string {
+    const chars = [" ", "\t", "\n"];
+    let out = "";
+    for (let i = 0; i < count; i += 1) {
+      out += chars[i % 3];
+    }
+    return out;
+  }
+
+  const WS_MARKER_FORMS: Array<{ name: string; build: (ws: string) => string }> = [
+    { name: "brace then quote", build: (ws) => `{${ws}"query": "x"` },
+    { name: "bracket then brace", build: (ws) => `[${ws}{` },
+    { name: "key after comma", build: (ws) => `{ "a": 1,${ws}"query": "x"` },
+    { name: "quoted tool-call key then colon", build: (ws) => `"tool_calls"${ws}:` },
+    { name: "JSON-context key then colon", build: (ws) => `{ "query"${ws}:` },
+  ];
+
+  test.each(
+    WS_MARKER_FORMS.flatMap((form) =>
+      [53, 64, 80, 140].flatMap((count) =>
+        [1, 3, 0].flatMap((size) =>
+          [
+            { phase: "after", count, size, ...form },
+            { phase: "before", count, size, ...form },
+          ]
+        )
+      )
+    )
+  )("white space hole $name $phase release ws=$count chunk=$size", ({ name, build, phase, count, size }) => {
+    const ws = mixedWhiteSpace(count);
+    const leak = build(ws);
+    const chunks = size === 0 ? [leak] : splitBySize(leak, size);
+    const head = phase === "after" ? headedAnswer(80) : headedAnswer(79);
+    const { emitted, leakStopped } = emitThrough([head, ...chunks]);
+    expect(`${name} ${phase}`).toBe(`${name} ${phase}`);
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+    expect(containsConfirmedToolShapedText(emitted)).toBe(false);
+    if (phase === "after") {
+      expect(emitted).toContain("# Practice");
+      expect(leakStopped).toBe(true);
+    } else {
+      expect(emitted).not.toContain("tool_calls");
+      expect(emitted).not.toContain('"query"');
+    }
+  });
+
+  test("Hawk brace 64 spaces chunk 1 after release holds the marker", () => {
+    const leak = `{${" ".repeat(64)}"query": "x"`;
+    const { emitted, leakStopped } = emitThrough([headedAnswer(80), ...splitBySize(leak, 1)]);
+    expect(leakStopped).toBe(true);
+    expect(emitted).not.toContain("{");
+    expect(emitted).not.toContain('"query"');
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+  });
+
+  test("Hawk tool_calls 53 spaces chunk 1 after release holds the key", () => {
+    const leak = `"tool_calls"${" ".repeat(53)}:`;
+    const { emitted, leakStopped } = emitThrough([headedAnswer(80), ...splitBySize(leak, 1)]);
+    expect(leakStopped).toBe(true);
+    expect(emitted).not.toContain("tool_calls");
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+  });
+
+  test("after release, 8,000+ held prose that passes end checks is appended", () => {
+    const prefix = headedAnswer(80);
+    const extra = `\n${teachingWords(400)}`;
+    const held = `{${" ".repeat(FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT)}${extra}`;
+    const { emitted, leakStopped } = emitThrough([prefix, held]);
+    expect(leakStopped).toBe(false);
+    expect(emitted).toContain(prefix);
+    expect(emitted).toContain(extra.trim());
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+  });
+
+  test("after release, 8,000+ held tool-shaped text keeps 0 marker text", () => {
+    const prefix = headedAnswer(80);
+    const held = `{${" ".repeat(FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT)}"name": "search_more_sources"}`;
+    const { emitted, leakStopped } = emitThrough([prefix, held]);
+    expect(leakStopped).toBe(true);
+    expect(emitted).toContain("# Practice");
+    expect(emitted).not.toContain("search_more_sources");
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+    expect(containsConfirmedToolShapedText(emitted)).toBe(false);
+  });
+
+  test("single push larger than 8,000 with a hold after the limit hides the marker", () => {
+    const prefix = headedAnswer(80);
+    const safe = `${teachingWords(200)}\n`;
+    const pad = "x".repeat(Math.max(0, FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT + 50 - safe.length));
+    const body = `${safe}${pad}{"name": "search_more_sources"}`;
+    expect(body.length).toBeGreaterThan(FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT);
+    const { emitted, leakStopped } = emitThrough([prefix, body]);
+    expect(leakStopped).toBe(true);
+    expect(emitted).not.toContain("search_more_sources");
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+  });
+
+  test("single push larger than 8,000 with no marker keeps the full text at end", () => {
+    const prefix = headedAnswer(80);
+    const extra = `${teachingWords(200)}\n${"y".repeat(FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT)}`;
+    const { emitted, leakStopped } = emitThrough([prefix, extra]);
+    expect(leakStopped).toBe(false);
+    expect(emitted).toContain(prefix);
+    expect(emitted.endsWith("y".repeat(20))).toBe(true);
+    expect(emitted.length).toBe(prefix.length + extra.length);
+  });
 });

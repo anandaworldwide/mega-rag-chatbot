@@ -85,6 +85,90 @@ function skipSpaceBack(text: string, index: number): number {
   return i;
 }
 
+function quotedIdentOpenIndex(text: string, close: number): number {
+  if (!isQuoteChar(text[close])) {
+    return -1;
+  }
+  let j = close - 1;
+  if (j < 0 || !isIdentChar(text[j])) {
+    return -1;
+  }
+  while (j >= 0 && isIdentChar(text[j])) {
+    j -= 1;
+  }
+  if (j < 0 || !isQuoteChar(text[j]) || !isIdentStart(text[j + 1])) {
+    return -1;
+  }
+  return j;
+}
+
+function rewindOpenMarker(text: string, from: number): number {
+  let i = from;
+  if (i > text.length) {
+    i = text.length;
+  }
+  while (i > 0 && isSpaceChar(text[i - 1])) {
+    i -= 1;
+  }
+  if (i <= 0) {
+    return from;
+  }
+  const prev = text[i - 1];
+  if (prev === "{" || prev === "[" || prev === ",") {
+    return i - 1;
+  }
+  if (isQuoteChar(prev)) {
+    const start = quotedIdentOpenIndex(text, i - 1);
+    if (start !== -1) {
+      return start;
+    }
+  }
+  if (prev === ":") {
+    let j = i - 2;
+    while (j >= 0 && isSpaceChar(text[j])) {
+      j -= 1;
+    }
+    if (j >= 0 && isQuoteChar(text[j])) {
+      const start = quotedIdentOpenIndex(text, j);
+      if (start !== -1) {
+        return start;
+      }
+    }
+  }
+  return from;
+}
+
+function openMarkerTailLength(buffer: string): number {
+  if (!buffer) {
+    return 0;
+  }
+  let i = buffer.length - 1;
+  while (i >= 0 && isSpaceChar(buffer[i])) {
+    i -= 1;
+  }
+  let sawColon = false;
+  if (i >= 0 && buffer[i] === ":") {
+    sawColon = true;
+    i -= 1;
+    while (i >= 0 && isSpaceChar(buffer[i])) {
+      i -= 1;
+    }
+  }
+  if (i < 0) {
+    return 0;
+  }
+  if (!sawColon && (buffer[i] === "{" || buffer[i] === "[" || buffer[i] === ",")) {
+    return buffer.length - i;
+  }
+  if (isQuoteChar(buffer[i])) {
+    const start = quotedIdentOpenIndex(buffer, i);
+    if (start !== -1) {
+      return buffer.length - start;
+    }
+  }
+  return 0;
+}
+
 /**
  * Read function names from OpenAI-style tool definition objects.
  * Empty or unknown input yields an empty list.
@@ -617,6 +701,10 @@ function isHoldPrefix(suffix: string, patterns: ToolShapePatterns): boolean {
 }
 
 function longestHold(buffer: string, patterns: ToolShapePatterns): { emit: string; hold: string } {
+  const markerLen = openMarkerTailLength(buffer);
+  if (markerLen > 0) {
+    return { emit: buffer.slice(0, -markerLen), hold: buffer.slice(-markerLen) };
+  }
   const max = Math.min(buffer.length, patterns.maxHoldPrefix);
   for (let length = max; length > 0; length -= 1) {
     const suffix = buffer.slice(-length);
@@ -682,21 +770,6 @@ export function couldBeAttributionLine(line: string): boolean {
   return false;
 }
 
-function displayCandidate(raw: string, leakStopped: boolean, emitted: string): string {
-  if (leakStopped) {
-    return emitted;
-  }
-  const stripped = stripLeadingRetrievalNarration(raw);
-  const lastNewline = stripped.lastIndexOf("\n");
-  const complete = lastNewline === -1 ? "" : stripped.slice(0, lastNewline + 1);
-  const lastLine = lastNewline === -1 ? stripped : stripped.slice(lastNewline + 1);
-  const completeStripped = stripQuotedTitlesFromAttributionLines(complete);
-  if (couldBeAttributionLine(lastLine)) {
-    return completeStripped;
-  }
-  return completeStripped + stripQuotedTitlesFromAttributionLines(lastLine);
-}
-
 export type FollowUpStreamFinish = {
   emit: string;
   usedFullHoldEnd: boolean;
@@ -717,6 +790,10 @@ export class FollowUpStreamGate {
   private cachedRawHold = -1;
   private unsentHoldLocked = false;
   private unsentScannedTo = 0;
+  private displayReady = "";
+  private displayOpen = "";
+  private displayRawSeen = 0;
+  private displayInit = false;
   private readonly patterns: ToolShapePatterns;
 
   constructor(toolNames?: string[]) {
@@ -804,7 +881,7 @@ export class FollowUpStreamGate {
     }
     const overlap = this.patterns.maxHoldPrefix;
     const scanEnd = Math.min(this.raw.length, FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT);
-    const from = Math.max(0, this.rawScannedTo - overlap);
+    const from = rewindOpenMarker(this.raw, Math.max(0, this.rawScannedTo - overlap));
     if (from >= scanEnd) {
       return -1;
     }
@@ -833,21 +910,56 @@ export class FollowUpStreamGate {
     return true;
   }
 
+  private flushDisplayLines(): void {
+    let nl = this.displayOpen.indexOf("\n");
+    while (nl !== -1) {
+      const line = this.displayOpen.slice(0, nl + 1);
+      this.displayReady += stripQuotedTitlesFromAttributionLines(line);
+      this.displayOpen = this.displayOpen.slice(nl + 1);
+      nl = this.displayOpen.indexOf("\n");
+    }
+  }
+
+  private syncDisplay(): void {
+    if (!this.displayInit) {
+      this.displayOpen = stripLeadingRetrievalNarration(this.raw);
+      this.displayReady = "";
+      this.flushDisplayLines();
+      this.displayRawSeen = this.raw.length;
+      this.displayInit = true;
+      return;
+    }
+    if (this.displayRawSeen >= this.raw.length) {
+      return;
+    }
+    this.displayOpen += this.raw.slice(this.displayRawSeen);
+    this.displayRawSeen = this.raw.length;
+    this.flushDisplayLines();
+  }
+
+  private displayText(): string {
+    if (this.leakStopped) {
+      return this.emitted;
+    }
+    this.syncDisplay();
+    if (couldBeAttributionLine(this.displayOpen)) {
+      return this.displayReady;
+    }
+    return this.displayReady + stripQuotedTitlesFromAttributionLines(this.displayOpen);
+  }
+
   private releaseNextSlice(): string {
-    const candidate = displayCandidate(this.raw, this.leakStopped, this.emitted);
+    const candidate = this.displayText();
     if (!candidate.startsWith(this.emitted)) {
       return "";
     }
     const unsent = candidate.slice(this.emitted.length);
     if (this.unsentHoldLocked) {
-      if (unsent.length >= FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT) {
-        this.leakStopped = true;
-      }
       return "";
     }
     const overlap = this.patterns.maxHoldPrefix;
     const scanEnd = Math.min(unsent.length, FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT);
-    const from = Math.max(0, this.unsentScannedTo - overlap);
+    const from = rewindOpenMarker(unsent, Math.max(0, this.unsentScannedTo - overlap));
     const searchFrom = Math.min(from, scanEnd);
     const holdAt = findStreamHoldIndex(unsent, this.patterns, searchFrom, scanEnd);
     let confirmedAt = -1;
@@ -865,9 +977,6 @@ export class FollowUpStreamGate {
     }
     if (cut === 0) {
       this.unsentHoldLocked = true;
-      if (unsent.length >= FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT) {
-        this.leakStopped = true;
-      }
       return "";
     }
     if (unsent.length >= FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT && cut === -1) {
@@ -885,9 +994,6 @@ export class FollowUpStreamGate {
     } else {
       this.unsentHoldLocked = true;
       this.unsentScannedTo = 0;
-      if (unsent.length - emit.length >= FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT) {
-        this.leakStopped = true;
-      }
     }
     return emit;
   }
