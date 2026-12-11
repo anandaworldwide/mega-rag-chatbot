@@ -1,0 +1,187 @@
+/**
+ * Measure-only tool-decision router.
+ * This route does not change the chat answer path.
+ * Production returns 404 before any other work.
+ */
+
+import { NextRequest, NextResponse } from "next/server";
+import { withAppRouterJwtAuth } from "@/utils/server/appRouterJwtUtils";
+import type { JwtPayload } from "@/utils/server/jwtUtils";
+import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
+import * as corsMiddleware from "@/utils/server/corsMiddleware";
+import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
+import { getClientIp } from "@/utils/server/ipUtils";
+import { resolveQueryRateLimitMax } from "@/utils/server/queryRateLimit";
+import {
+  ROUTER_MEASURE_MODEL,
+  ROUTER_MEASURE_TEXT_MAX_CHARS,
+  buildRouterMeasureLogFields,
+  buildRouterMeasureUserMessage,
+  invokeRouterMeasureModel,
+  parseRouterMeasureModelText,
+} from "@/utils/server/routerMeasure";
+
+export const runtime = "nodejs";
+
+function isProductionEnv(): boolean {
+  return process.env.VERCEL_ENV === "production";
+}
+
+function productionNotFound(): NextResponse {
+  return NextResponse.json({ error: "Not found" }, { status: 404 });
+}
+
+function jsonResponse(req: NextRequest, body: object, status: number): NextResponse {
+  const siteConfig = loadSiteConfigSync();
+  const response = NextResponse.json(body, { status });
+  if (siteConfig) {
+    return corsMiddleware.addCorsHeaders(response, req, siteConfig);
+  }
+  return response;
+}
+
+function readOptionalText(value: unknown, field: string): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== "string") {
+    throw new Error(`${field} must be a string or null`);
+  }
+  return value;
+}
+
+export const OPTIONS = async (req: NextRequest) => {
+  if (isProductionEnv()) {
+    return productionNotFound();
+  }
+
+  const siteConfig = loadSiteConfigSync();
+  if (!siteConfig) {
+    return NextResponse.json({ error: "Failed to load site configuration" }, { status: 500 });
+  }
+
+  const response = new NextResponse(null, { status: 204 });
+  return corsMiddleware.addCorsHeaders(response, req, siteConfig);
+};
+
+async function handleRouterMeasure(req: NextRequest, _context: unknown, _token: JwtPayload) {
+  const siteConfig = loadSiteConfigSync();
+  if (!siteConfig) {
+    return NextResponse.json({ error: "Failed to load site configuration" }, { status: 500 });
+  }
+
+  const corsCheckResult = corsMiddleware.handleCors(req, siteConfig);
+  if (corsCheckResult) {
+    return corsCheckResult;
+  }
+
+  const isAllowed = await genericRateLimiter(
+    req,
+    null,
+    {
+      windowMs: 24 * 60 * 60 * 1000,
+      max: resolveQueryRateLimitMax(siteConfig.queriesPerUserPerDay),
+      name: "query",
+    },
+    getClientIp(req)
+  );
+  if (!isAllowed) {
+    return jsonResponse(req, { error: "Daily query limit reached. Please try again tomorrow." }, 429);
+  }
+
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return jsonResponse(req, { error: "Invalid JSON in request body" }, 400);
+  }
+
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return jsonResponse(req, { error: "Request body must be a JSON object" }, 400);
+  }
+
+  const record = body as Record<string, unknown>;
+  if (typeof record.current !== "string") {
+    return jsonResponse(req, { error: "current must be a string" }, 400);
+  }
+  if (record.current.length > ROUTER_MEASURE_TEXT_MAX_CHARS) {
+    return jsonResponse(req, { error: `current exceeds maximum length of ${ROUTER_MEASURE_TEXT_MAX_CHARS} characters` }, 400);
+  }
+
+  let priorUser: string | null;
+  let priorAnswer: string | null;
+  try {
+    priorUser = readOptionalText(record.priorUser, "priorUser");
+    priorAnswer = readOptionalText(record.priorAnswer, "priorAnswer");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Invalid input";
+    return jsonResponse(req, { error: message }, 400);
+  }
+
+  if (priorUser !== null && priorUser.length > ROUTER_MEASURE_TEXT_MAX_CHARS) {
+    return jsonResponse(req, { error: `priorUser exceeds maximum length of ${ROUTER_MEASURE_TEXT_MAX_CHARS} characters` }, 400);
+  }
+
+  const userMessage = buildRouterMeasureUserMessage({
+    current: record.current,
+    priorUser,
+    priorAnswer,
+  });
+
+  const startedAt = Date.now();
+  let rawText: string;
+  try {
+    rawText = await invokeRouterMeasureModel(userMessage);
+  } catch (error) {
+    const errorName = error instanceof Error ? error.name : "unknown";
+    console.error("[router-measure] model call failed", { errorName });
+    return jsonResponse(req, { error: "Router measure failed" }, 502);
+  }
+  const latencyMs = Date.now() - startedAt;
+
+  const parsed = parseRouterMeasureModelText(rawText);
+  const logFields = parsed.parseOk
+    ? buildRouterMeasureLogFields({
+        parseOk: true,
+        latencyMs,
+        router: parsed.router,
+      })
+    : buildRouterMeasureLogFields({
+        parseOk: false,
+        latencyMs,
+        router: null,
+        rawLength: parsed.rawLength,
+      });
+  console.info("[router-measure]", logFields);
+
+  if (!parsed.parseOk) {
+    return jsonResponse(
+      req,
+      {
+        router: { rawLength: parsed.rawLength },
+        parseOk: false,
+        latencyMs,
+        model: ROUTER_MEASURE_MODEL,
+      },
+      200
+    );
+  }
+
+  return jsonResponse(
+    req,
+    {
+      router: parsed.router,
+      parseOk: true,
+      latencyMs,
+      model: ROUTER_MEASURE_MODEL,
+    },
+    200
+  );
+}
+
+export const POST = async (req: NextRequest, context: unknown = {}) => {
+  if (isProductionEnv()) {
+    return productionNotFound();
+  }
+  return withAppRouterJwtAuth(handleRouterMeasure)(req, context);
+};
