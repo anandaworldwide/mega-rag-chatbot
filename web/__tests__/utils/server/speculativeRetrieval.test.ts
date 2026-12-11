@@ -34,12 +34,13 @@ describe("speculativeRetrieval helpers", () => {
     process.env.SPEC_RETRIEVAL_THRESHOLD = originalThreshold;
   });
 
-  test("mode defaults to off when the env var is unset or unknown", () => {
+  test("mode defaults to measure when the env var is unset or unknown", () => {
     delete process.env.SPEC_RETRIEVAL_MODE;
-    expect(resolveSpecRetrievalMode()).toBe("off");
-    expect(resolveSpecRetrievalMode("")).toBe("off");
-    expect(resolveSpecRetrievalMode("unknown")).toBe("off");
+    expect(resolveSpecRetrievalMode()).toBe("measure");
+    expect(resolveSpecRetrievalMode("")).toBe("measure");
+    expect(resolveSpecRetrievalMode("unknown")).toBe("measure");
     expect(resolveSpecRetrievalMode("ON")).toBe("on");
+    expect(resolveSpecRetrievalMode("off")).toBe("off");
     expect(resolveSpecRetrievalMode(" measure ")).toBe("measure");
   });
 

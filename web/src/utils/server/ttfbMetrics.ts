@@ -186,21 +186,21 @@ export function extractProviderUsage(message: unknown): TtfbProviderUsage {
   const usageMeta = (record.usage_metadata || {}) as Record<string, unknown>;
   const responseMeta = (record.response_metadata || {}) as Record<string, unknown>;
   const tokenUsage = (responseMeta.tokenUsage || responseMeta.usage || {}) as Record<string, unknown>;
-  const promptDetails = (tokenUsage.prompt_tokens_details || usageMeta.input_token_details || {}) as Record<
-    string,
-    unknown
-  >;
-  const outputDetails = (tokenUsage.completion_tokens_details || usageMeta.output_token_details || {}) as Record<
-    string,
-    unknown
-  >;
+  const promptDetails = (tokenUsage.prompt_tokens_details ||
+    usageMeta.input_token_details ||
+    {}) as Record<string, unknown>;
+  const outputDetails = (tokenUsage.completion_tokens_details ||
+    usageMeta.output_token_details ||
+    {}) as Record<string, unknown>;
 
   const num = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 
   return {
     promptTokens: num(usageMeta.input_tokens) || num(tokenUsage.promptTokens) || num(tokenUsage.prompt_tokens),
     cachedTokens:
-      num(promptDetails.cached_tokens) || num(promptDetails.cache_read) || num(usageMeta.cache_read_input_tokens),
+      num(promptDetails.cached_tokens) ||
+      num(promptDetails.cache_read) ||
+      num(usageMeta.cache_read_input_tokens),
     completionTokens:
       num(usageMeta.output_tokens) || num(tokenUsage.completionTokens) || num(tokenUsage.completion_tokens),
     reasoningTokens: num(outputDetails.reasoning_tokens) || num(usageMeta.reasoning_tokens),

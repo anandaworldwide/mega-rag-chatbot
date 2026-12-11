@@ -37,7 +37,8 @@ export function resolveSpecRetrievalMode(
   if (value === "on" || value === "measure" || value === "off") {
     return value;
   }
-  return "off";
+  // Temporary for preview tuning. The final commit sets the default to the tuned mode and threshold.
+  return "measure";
 }
 
 export function resolveSpecRetrievalThreshold(
@@ -176,23 +177,28 @@ async function settleSpeculative<T>(
   }
 }
 
-export async function resolveFollowUpRetrieval<T extends { documents: Document[] }>(params: {
+export type SpeculativeKeepDecision<T> = {
+  keptResult: T | null;
+  metrics: SpecRetrievalMetrics;
+  pendingMeasure: Promise<{ value: T | null; durationMs: number; failed: boolean }> | null;
+};
+
+export async function evaluateSpeculativeKeep<T extends { documents: Document[] }>(params: {
   mode: SpecRetrievalMode;
   threshold: number;
   speculative: Promise<T> | null;
   speculativeStartedAt: number | null;
   rawEmbedding: () => Promise<number[]>;
   rewriteEmbedding: () => Promise<number[]>;
-  runNormal: () => Promise<T>;
   timeoutMs?: number;
-}): Promise<{ result: T } & SpecRetrievalMetrics> {
+}): Promise<SpeculativeKeepDecision<T>> {
   const timeoutMs = params.timeoutMs ?? SPEC_RETRIEVAL_TIMEOUT_MS;
 
   if (params.mode === "off" || !params.speculative) {
-    const result = await params.runNormal();
     return {
-      result,
-      ...emptySpecRetrievalMetrics(params.mode === "off" ? "off" : "not_used"),
+      keptResult: null,
+      metrics: emptySpecRetrievalMetrics(params.mode === "off" ? "off" : "not_used"),
+      pendingMeasure: null,
     };
   }
 
@@ -205,19 +211,16 @@ export async function resolveFollowUpRetrieval<T extends { documents: Document[]
   const keepSpeculative = params.mode === "on" && specSimilarity != null && specSimilarity >= params.threshold;
 
   if (params.mode === "measure") {
-    const [specSettled, result] = await Promise.all([
-      settleSpeculative(params.speculative, startedAt, timeoutMs),
-      params.runNormal(),
-    ]);
-    const overlap =
-      specSettled.value && !specSettled.failed ? top4Overlap(specSettled.value.documents, result.documents) : null;
     return {
-      result,
-      specRetrieval: "measure",
-      specSimilarity,
-      specTop4Overlap: overlap ? overlap.fraction : null,
-      specTop4Equal: overlap ? overlap.equal : null,
-      specRetrievalMs: specSettled.durationMs,
+      keptResult: null,
+      metrics: {
+        specRetrieval: "measure",
+        specSimilarity,
+        specTop4Overlap: null,
+        specTop4Equal: null,
+        specRetrievalMs: null,
+      },
+      pendingMeasure: settleSpeculative(params.speculative, startedAt, timeoutMs),
     };
   }
 
@@ -225,34 +228,83 @@ export async function resolveFollowUpRetrieval<T extends { documents: Document[]
     const specSettled = await settleSpeculative(params.speculative, startedAt, timeoutMs);
     if (specSettled.value && !specSettled.failed) {
       return {
-        result: specSettled.value,
-        specRetrieval: "kept",
+        keptResult: specSettled.value,
+        metrics: {
+          specRetrieval: "kept",
+          specSimilarity,
+          specTop4Overlap: null,
+          specTop4Equal: null,
+          specRetrievalMs: specSettled.durationMs,
+        },
+        pendingMeasure: null,
+      };
+    }
+    return {
+      keptResult: null,
+      metrics: {
+        specRetrieval: "discarded",
         specSimilarity,
         specTop4Overlap: null,
         specTop4Equal: null,
         specRetrievalMs: specSettled.durationMs,
-      };
-    }
-    const result = await params.runNormal();
-    return {
-      result,
-      specRetrieval: "discarded",
-      specSimilarity,
-      specTop4Overlap: null,
-      specTop4Equal: null,
-      specRetrievalMs: specSettled.durationMs,
+      },
+      pendingMeasure: null,
     };
   }
 
   const specRetrievalMs = Date.now() - startedAt;
   void settleSpeculative(params.speculative, startedAt, timeoutMs);
-  const result = await params.runNormal();
   return {
-    result,
-    specRetrieval: "discarded",
-    specSimilarity,
-    specTop4Overlap: null,
-    specTop4Equal: null,
-    specRetrievalMs,
+    keptResult: null,
+    metrics: {
+      specRetrieval: "discarded",
+      specSimilarity,
+      specTop4Overlap: null,
+      specTop4Equal: null,
+      specRetrievalMs,
+    },
+    pendingMeasure: null,
   };
+}
+
+export async function resolveFollowUpRetrieval<T extends { documents: Document[] }>(params: {
+  mode: SpecRetrievalMode;
+  threshold: number;
+  speculative: Promise<T> | null;
+  speculativeStartedAt: number | null;
+  rawEmbedding: () => Promise<number[]>;
+  rewriteEmbedding: () => Promise<number[]>;
+  runNormal: () => Promise<T>;
+  timeoutMs?: number;
+}): Promise<{ result: T } & SpecRetrievalMetrics> {
+  const decision = await evaluateSpeculativeKeep({
+    mode: params.mode,
+    threshold: params.threshold,
+    speculative: params.speculative,
+    speculativeStartedAt: params.speculativeStartedAt,
+    rawEmbedding: params.rawEmbedding,
+    rewriteEmbedding: params.rewriteEmbedding,
+    timeoutMs: params.timeoutMs,
+  });
+
+  if (decision.keptResult) {
+    return { result: decision.keptResult, ...decision.metrics };
+  }
+
+  if (params.mode === "measure" && decision.pendingMeasure) {
+    const [specSettled, result] = await Promise.all([decision.pendingMeasure, params.runNormal()]);
+    const overlap =
+      specSettled.value && !specSettled.failed ? top4Overlap(specSettled.value.documents, result.documents) : null;
+    return {
+      result,
+      specRetrieval: "measure",
+      specSimilarity: decision.metrics.specSimilarity,
+      specTop4Overlap: overlap ? overlap.fraction : null,
+      specTop4Equal: overlap ? overlap.equal : null,
+      specRetrievalMs: specSettled.durationMs,
+    };
+  }
+
+  const result = await params.runNormal();
+  return { result, ...decision.metrics };
 }

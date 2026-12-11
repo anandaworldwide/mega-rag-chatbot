@@ -317,10 +317,7 @@ async function validateAndPreprocessInput(
   const titleScope: unknown = requestBody.titleScope;
   if (titleScope !== undefined && titleScope !== null) {
     if (!siteConfig.enableTitleScopeSelection) {
-      const response = NextResponse.json(
-        { error: "Title scope filtering is not enabled for this site" },
-        { status: 400 }
-      );
+      const response = NextResponse.json({ error: "Title scope filtering is not enabled for this site" }, { status: 400 });
       return corsMiddleware.addCorsHeaders(response, req, siteConfig);
     }
 
@@ -370,11 +367,7 @@ async function validateAndPreprocessInput(
   const rawFilterExplicitness = requestBody.filterExplicitness;
   let filterExplicitness: ChatRequestBody["filterExplicitness"];
   if (rawFilterExplicitness !== undefined) {
-    if (
-      typeof rawFilterExplicitness !== "object" ||
-      rawFilterExplicitness === null ||
-      Array.isArray(rawFilterExplicitness)
-    ) {
+    if (typeof rawFilterExplicitness !== "object" || rawFilterExplicitness === null || Array.isArray(rawFilterExplicitness)) {
       const response = NextResponse.json({ error: "filterExplicitness must be an object" }, { status: 400 });
       return corsMiddleware.addCorsHeaders(response, req, siteConfig);
     }
@@ -956,7 +949,9 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
   if (abAssignment) {
     effectiveModelName = abAssignment.model;
     abTestModel = abAssignment.abTestModel;
-    console.log(`Model A/B assignment: model=${effectiveModelName} convId=${sanitizedInput.convId || "new"}`);
+    console.log(
+      `Model A/B assignment: model=${effectiveModelName} convId=${sanitizedInput.convId || "new"}`
+    );
   }
 
   if (!uuidBundle.ok) {
@@ -1181,13 +1176,15 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
         timingMetrics.pineconeSetupComplete = Date.now();
 
         // --- Call the Encapsulated RAG Chain Function ---
-        const { retriever /*, documentPromise, resolveWithDocuments*/ } = await spans.measure("vectorStore", () =>
-          setupVectorStoreAndRetriever(
-            index,
-            filter,
-            sendData, // Pass sendData for internal progress updates
-            sourceCount
-          )
+        const { retriever /*, documentPromise, resolveWithDocuments*/ } = await spans.measure(
+          "vectorStore",
+          () =>
+            setupVectorStoreAndRetriever(
+              index,
+              filter,
+              sendData, // Pass sendData for internal progress updates
+              sourceCount
+            )
         );
         timingMetrics.vectorStoreSetupComplete = Date.now();
 
@@ -1444,8 +1441,7 @@ async function logPerformanceMetrics(
       pineconeSetupMs;
 
     // Calculate what's unaccounted for in TTFB
-    const accountedTTFB =
-      setupSpanMs + vectorStoreSetupMs + timings.chainExecution + timings.llmThinkTime + timings.tokenDelivery;
+    const accountedTTFB = setupSpanMs + vectorStoreSetupMs + timings.chainExecution + timings.llmThinkTime + timings.tokenDelivery;
     const unaccountedTTFB = timings.ttfb - accountedTTFB;
 
     const ttfbPayload = buildTtfbMetricsPayload({

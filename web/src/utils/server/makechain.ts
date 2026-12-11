@@ -45,9 +45,10 @@ import { consumeHedgedStream, HEDGE_FIRST_TOKEN_MS, type HedgeDecision } from "@
 import { embedQueryText, runWithQueryEmbeddingCache } from "@/utils/server/queryEmbedding";
 import {
   emptySpecRetrievalMetrics,
-  resolveFollowUpRetrieval,
+  evaluateSpeculativeKeep,
   resolveSpecRetrievalMode,
   resolveSpecRetrievalThreshold,
+  top4Overlap,
   writeSpecRetrievalMetrics,
   type SpeculativeHandle,
 } from "@/utils/server/speculativeRetrieval";
@@ -67,9 +68,7 @@ function recordHedgeDecision(timingMetrics: Record<string, unknown> | undefined,
  * Collect handleLLMNewToken once. LangChain stores the same handler on
  * `handlers` and `inheritableHandlers`; concatenating both doubled every token.
  */
-export function tokenHandlersFromConfig(
-  config: { callbacks?: unknown } | undefined
-): Array<(token: string) => unknown> {
+export function tokenHandlersFromConfig(config: { callbacks?: unknown } | undefined): Array<(token: string) => unknown> {
   const callbacks = config?.callbacks;
   if (!callbacks) {
     return [];
@@ -228,11 +227,15 @@ import {
   type RelevanceStats,
 } from "./retrievalRelevance";
 
-export function isAutoAuthorScopeActive(siteConfig?: AppSiteConfig | null, selectedCollectionKey?: string): boolean {
+export function isAutoAuthorScopeActive(
+  siteConfig?: AppSiteConfig | null,
+  selectedCollectionKey?: string
+): boolean {
   return siteConfig?.enableAutoAuthorScope === true && selectedCollectionKey === "auto";
 }
 
-const EXPLICIT_PLACE_CUE = /\b(?:near|nearby|nearest|closest|centers?|groups?|address(?:es)?)\b/i;
+const EXPLICIT_PLACE_CUE =
+  /\b(?:near|nearby|nearest|closest|centers?|groups?|address(?:es)?)\b/i;
 const IN_PLACE_CUE = /\bin\s+[A-Z][A-Za-z]+/;
 
 function hasExplicitPlaceCue(question: string): boolean {
@@ -243,7 +246,10 @@ function hasExplicitPlaceCue(question: string): boolean {
  * Skip geo when the question asks for content by a named author.
  * A place or topic word does not override that intent.
  */
-function shouldSkipGeoForAuthorContent(question: string | undefined, siteConfig?: AppSiteConfig | null): boolean {
+function shouldSkipGeoForAuthorContent(
+  question: string | undefined,
+  siteConfig?: AppSiteConfig | null
+): boolean {
   if (!question?.trim()) {
     return false;
   }
@@ -742,7 +748,10 @@ export const makeChain = async (
     }) as BaseLanguageModel;
 
     if (originalQuestion) {
-      englishRetrievalQuery = await resolveEnglishLocationAndFirstRetrievalQuery(rephraseModel, originalQuestion);
+      englishRetrievalQuery = await resolveEnglishLocationAndFirstRetrievalQuery(
+        rephraseModel,
+        originalQuestion
+      );
       usedEnglishRestatement = englishRetrievalQuery !== originalQuestion;
     }
 
@@ -981,7 +990,9 @@ Error details: ${errorString}`,
     // Stable system prefix (cacheable) + variable human suffix (context/history/question once).
     // Use raw messages so braces in the site prompt are not misread as template vars.
     const stableSystem = stripVariablePromptPlaceholders(templateWithReplacedVars);
-    cacheLayoutSystemBody = includeRetrievalToolGuidance ? `${stableSystem}\n\n${retrievalToolGuidance}` : stableSystem;
+    cacheLayoutSystemBody = includeRetrievalToolGuidance
+      ? `${stableSystem}\n\n${retrievalToolGuidance}`
+      : stableSystem;
     answerPrompt = RunnableLambda.from((input: PromptDataTypeLike) => [
       new SystemMessage(cacheLayoutSystemBody as string),
       new HumanMessage(
@@ -1048,324 +1059,328 @@ Error details: ${errorString}`,
       markSpanStart(timingMetrics, "retrieval");
       retrievalReturnedNoDocuments = false;
       try {
-        if (cachedRag?.documents) {
-          writeSpecRetrievalMetrics(
-            timingMetrics,
-            emptySpecRetrievalMetrics(specRetrievalMode === "off" ? "off" : "not_used")
-          );
-          if (timingMetrics) {
-            timingMetrics.retrievalMs = 0;
-          }
-          return cachedRag.documents;
+      if (cachedRag?.documents) {
+        writeSpecRetrievalMetrics(
+          timingMetrics,
+          emptySpecRetrievalMetrics(specRetrievalMode === "off" ? "off" : "not_used")
+        );
+        if (timingMetrics) {
+          timingMetrics.retrievalMs = 0;
         }
-        // Early return for location queries - skip Pinecone entirely for performance.
-        // Drafting still retrieves; it only skips the empty-retrieval lecture and named-author / geo binds.
-        if (isLocationQuery) {
-          writeSpecRetrievalMetrics(
-            timingMetrics,
-            emptySpecRetrievalMetrics(specRetrievalMode === "off" ? "off" : "not_used")
-          );
-          if (sendData) {
-            sendData({ sourceDocs: [], isLocationQuery: true });
-          }
-          if (timingMetrics) {
-            timingMetrics.retrievalMs = Date.now() - retrievalStart;
-          }
-          return [];
+        return cachedRag.documents;
+      }
+      // Early return for location queries - skip Pinecone entirely for performance.
+      // Drafting still retrieves; it only skips the empty-retrieval lecture and named-author / geo binds.
+      if (isLocationQuery) {
+        writeSpecRetrievalMetrics(
+          timingMetrics,
+          emptySpecRetrievalMetrics(specRetrievalMode === "off" ? "off" : "not_used")
+        );
+        if (sendData) {
+          sendData({ sourceDocs: [], isLocationQuery: true });
+        }
+        if (timingMetrics) {
+          timingMetrics.retrievalMs = Date.now() - retrievalStart;
+        }
+        return [];
+      }
+
+      const allDocuments: Document[] = [];
+      const minRetrievalScore = getEffectiveMinRetrievalScore(siteConfig, baseFilter);
+      let retrievalRelevance = emptyRelevanceStats();
+      let embeddingQuery = input.question;
+      const specHandle = speculativeHandle;
+      speculativeHandle = null;
+      const specDecision = await evaluateSpeculativeKeep({
+        mode: specRetrievalMode,
+        threshold: specRetrievalThreshold,
+        speculative: specHandle?.promise ?? null,
+        speculativeStartedAt: specHandle?.startedAt ?? null,
+        rawEmbedding: () => embedQueryText(specHandle?.query ?? input.question),
+        rewriteEmbedding: () => embedQueryText(input.question),
+      });
+      if (specDecision.keptResult) {
+        allDocuments.push(...specDecision.keptResult.documents);
+        retrievalRelevance = specDecision.keptResult.relevance;
+        refreshActiveFilterPromptData(
+          activeFilterPromptData,
+          siteConfig,
+          baseFilter,
+          selectedCollectionKey,
+          selectedLibraries,
+          selectedTitleScopeLabel
+        );
+        if (retrievalFilterCapture) {
+          retrievalFilterCapture.filter = buildRetrievalToolFilter(speculativeSearchFilter, includedLibraries);
+        }
+      }
+      if (!specDecision.keptResult) {
+      const quoteRole =
+        capturedQuoteRole ??
+        (await resolveQuoteRoleForSite(
+          siteId,
+          capturedUserUtterance || originalQuestion || input.question,
+          input.question
+        ));
+      capturedQuoteRole = quoteRole;
+      embeddingQuery = searchQueryForQuoteRole(quoteRole, input.question);
+      if (!temporarySession) {
+        console.log(`🔍 SEARCH QUERY: "${embeddingQuery}"`);
+      }
+      try {
+        refreshActiveFilterPromptData(
+          activeFilterPromptData,
+          siteConfig,
+          baseFilter,
+          selectedCollectionKey,
+          selectedLibraries,
+          selectedTitleScopeLabel
+        );
+        if (retrievalFilterCapture) {
+          retrievalFilterCapture.filter = undefined;
+          retrievalFilterCapture.inferredAuthor = undefined;
+          retrievalFilterCapture.broadenedFromAuthors = undefined;
+        }
+        // Only treat "auto" as a blend trigger when the site has opted in. Otherwise a stray
+        // collection="auto" from a non-auto site must fall back to whole_library, not blend.
+        let collectionMode: AuthorScopeMode;
+        if (useAutoAuthorScope) {
+          collectionMode = "auto";
+        } else if (selectedCollectionKey === "master_swami" || selectedCollectionKey === "whole_library") {
+          collectionMode = selectedCollectionKey;
+        } else {
+          collectionMode = "whole_library";
         }
 
-        const minRetrievalScore = getEffectiveMinRetrievalScore(siteConfig, baseFilter);
-        let embeddingQuery = input.question;
+        const authorScopeIndex = useAutoAuthorScope
+          ? await getAuthorScopeIndex(siteId)
+          : { canonicalAuthors: [], aliasIndex: {} };
 
-        const runMainRetrieval = async (): Promise<{ documents: Document[]; relevance: RelevanceStats }> => {
-          const allDocuments: Document[] = [];
-          let retrievalRelevance = emptyRelevanceStats();
-          const quoteRole =
-            capturedQuoteRole ??
-            (await resolveQuoteRoleForSite(
-              siteId,
-              capturedUserUtterance || originalQuestion || input.question,
-              input.question
-            ));
-          capturedQuoteRole = quoteRole;
-          embeddingQuery = searchQueryForQuoteRole(quoteRole, input.question);
-          if (!temporarySession) {
-            console.log(`🔍 SEARCH QUERY: "${embeddingQuery}"`);
+        const authorMatchQuestion = getAuthorMatchQuestion(
+          capturedUserUtterance || originalQuestion,
+          input.question
+        );
+        const scopeDescriptor = resolveAuthorScope({
+          question: authorMatchQuestion,
+          scopeHint: capturedAuthorScopeHint,
+          siteConfig,
+          collectionMode,
+          knownAuthors: authorScopeIndex.canonicalAuthors,
+          generatedAliasIndex: authorScopeIndex.aliasIndex,
+          skipNamedAuthor: isDraftingQuery,
+        });
+
+        if (scopeDescriptor.kind === "named") {
+          const namedAuthorLabel = scopeDescriptor.authors.join(", ");
+          refreshActiveFilterPromptData(
+            activeFilterPromptData,
+            siteConfig,
+            baseFilter,
+            selectedCollectionKey,
+            selectedLibraries,
+            selectedTitleScopeLabel,
+            namedAuthorLabel
+          );
+          if (retrievalFilterCapture) {
+            retrievalFilterCapture.inferredAuthor = namedAuthorLabel;
+            retrievalFilterCapture.broadenedFromAuthors = undefined;
           }
-          try {
-            refreshActiveFilterPromptData(
-              activeFilterPromptData,
-              siteConfig,
-              baseFilter,
+        }
+
+        if (useAutoAuthorScope && scopeDescriptor.kind !== "blend") {
+          logAuthorScopeDebug({
+            question: input.question,
+            authorMatchQuestion,
+            selectedCollectionKey,
+            collectionMode,
+            scopeHint: capturedAuthorScopeHint,
+            scopeDescriptor,
+            activeFilterPromptData,
+            authorIndexSize: {
+              authors: authorScopeIndex.canonicalAuthors.length,
+              aliases: Object.keys(authorScopeIndex.aliasIndex).length,
+            },
+          });
+        }
+
+        if (scopeDescriptor.kind === "blend") {
+          const libraryNames =
+            includedLibraries.length > 0 ? includedLibraries.map(libraryEntryName) : undefined;
+          if (retrievalFilterCapture) {
+            retrievalFilterCapture.filter = buildRetrievalToolFilter(baseFilter, includedLibraries);
+          }
+          const { documents: blendedDocs, debug: blendRetrievalDebug, relevance: blendRelevance } =
+            await retrieveWithAuthorScopeBlend(
+            retriever,
+            embeddingQuery,
+            sourceCount,
+            baseFilter,
+            scopeDescriptor.masterSwamiBoost,
+            libraryNames,
+            minRetrievalScore
+          );
+          retrievalRelevance = blendRelevance;
+          if (useAutoAuthorScope) {
+            logAuthorScopeDebug({
+              question: input.question,
+              authorMatchQuestion,
               selectedCollectionKey,
-              selectedLibraries,
-              selectedTitleScopeLabel
-            );
-            if (retrievalFilterCapture) {
-              retrievalFilterCapture.filter = undefined;
-              retrievalFilterCapture.inferredAuthor = undefined;
-              retrievalFilterCapture.broadenedFromAuthors = undefined;
-            }
-            // Only treat "auto" as a blend trigger when the site has opted in. Otherwise a stray
-            // collection="auto" from a non-auto site must fall back to whole_library, not blend.
-            let collectionMode: AuthorScopeMode;
-            if (useAutoAuthorScope) {
-              collectionMode = "auto";
-            } else if (selectedCollectionKey === "master_swami" || selectedCollectionKey === "whole_library") {
-              collectionMode = selectedCollectionKey;
-            } else {
-              collectionMode = "whole_library";
-            }
-
-            const authorScopeIndex = useAutoAuthorScope
-              ? await getAuthorScopeIndex(siteId)
-              : { canonicalAuthors: [], aliasIndex: {} };
-
-            const authorMatchQuestion = getAuthorMatchQuestion(
-              capturedUserUtterance || originalQuestion,
-              input.question
-            );
-            const scopeDescriptor = resolveAuthorScope({
-              question: authorMatchQuestion,
-              scopeHint: capturedAuthorScopeHint,
-              siteConfig,
               collectionMode,
-              knownAuthors: authorScopeIndex.canonicalAuthors,
-              generatedAliasIndex: authorScopeIndex.aliasIndex,
-              skipNamedAuthor: isDraftingQuery,
+              scopeHint: capturedAuthorScopeHint,
+              scopeDescriptor,
+              activeFilterPromptData,
+              blendRetrieval: blendRetrievalDebug,
+              authorIndexSize: {
+                authors: authorScopeIndex.canonicalAuthors.length,
+                aliases: Object.keys(authorScopeIndex.aliasIndex).length,
+              },
             });
-
-            if (scopeDescriptor.kind === "named") {
-              const namedAuthorLabel = scopeDescriptor.authors.join(", ");
-              refreshActiveFilterPromptData(
-                activeFilterPromptData,
-                siteConfig,
-                baseFilter,
-                selectedCollectionKey,
-                selectedLibraries,
-                selectedTitleScopeLabel,
-                namedAuthorLabel
-              );
-              if (retrievalFilterCapture) {
-                retrievalFilterCapture.inferredAuthor = namedAuthorLabel;
-                retrievalFilterCapture.broadenedFromAuthors = undefined;
-              }
-            }
-
-            if (useAutoAuthorScope && scopeDescriptor.kind !== "blend") {
-              logAuthorScopeDebug({
-                question: input.question,
-                authorMatchQuestion,
-                selectedCollectionKey,
-                collectionMode,
-                scopeHint: capturedAuthorScopeHint,
-                scopeDescriptor,
-                activeFilterPromptData,
-                authorIndexSize: {
-                  authors: authorScopeIndex.canonicalAuthors.length,
-                  aliases: Object.keys(authorScopeIndex.aliasIndex).length,
-                },
-              });
-            }
-
-            if (scopeDescriptor.kind === "blend") {
-              const libraryNames = includedLibraries.length > 0 ? includedLibraries.map(libraryEntryName) : undefined;
-              if (retrievalFilterCapture) {
-                retrievalFilterCapture.filter = buildRetrievalToolFilter(baseFilter, includedLibraries);
-              }
-              const {
-                documents: blendedDocs,
-                debug: blendRetrievalDebug,
-                relevance: blendRelevance,
-              } = await retrieveWithAuthorScopeBlend(
+          }
+          allDocuments.push(...blendedDocs);
+        } else if (scopeDescriptor.kind === "named") {
+          const namedFilter = buildNamedAuthorsFilter(scopeDescriptor.authors, baseFilter);
+          const {
+            documents: namedDocs,
+            relevance: namedRelevance,
+            droppedNamedAuthor,
+            searchFilter,
+          } = await retrieveWithNamedAuthorFallback(
+            (filter) =>
+              runStandardRetrieval(
                 retriever,
                 embeddingQuery,
                 sourceCount,
-                baseFilter,
-                scopeDescriptor.masterSwamiBoost,
-                libraryNames,
-                minRetrievalScore
-              );
-              retrievalRelevance = blendRelevance;
-              if (useAutoAuthorScope) {
-                logAuthorScopeDebug({
-                  question: input.question,
-                  authorMatchQuestion,
-                  selectedCollectionKey,
-                  collectionMode,
-                  scopeHint: capturedAuthorScopeHint,
-                  scopeDescriptor,
-                  activeFilterPromptData,
-                  blendRetrieval: blendRetrievalDebug,
-                  authorIndexSize: {
-                    authors: authorScopeIndex.canonicalAuthors.length,
-                    aliases: Object.keys(authorScopeIndex.aliasIndex).length,
-                  },
-                });
-              }
-              allDocuments.push(...blendedDocs);
-            } else if (scopeDescriptor.kind === "named") {
-              const namedFilter = buildNamedAuthorsFilter(scopeDescriptor.authors, baseFilter);
-              const {
-                documents: namedDocs,
-                relevance: namedRelevance,
-                droppedNamedAuthor,
-                searchFilter,
-              } = await retrieveWithNamedAuthorFallback(
-                (filter) =>
-                  runStandardRetrieval(
-                    retriever,
-                    embeddingQuery,
-                    sourceCount,
-                    filter,
-                    includedLibraries,
-                    minRetrievalScore
-                  ),
-                namedFilter,
-                {
-                  question: authorMatchQuestion,
-                  authors: scopeDescriptor.authors,
-                  sourceMode: scopeDescriptor.sourceMode,
-                }
-              );
-              // Preferred author focus: retry without that author when hits are empty or unusable.
-              // Strict "only by" / "only from" keeps the author filter.
-              // Attribute other authors only when the broader search returned sources.
-              if (droppedNamedAuthor) {
-                const hasBroaderSources = namedDocs.length > 0;
-                const inferredAuthorLabel = hasBroaderSources ? undefined : scopeDescriptor.authors.join(", ");
-                refreshActiveFilterPromptData(
-                  activeFilterPromptData,
-                  siteConfig,
-                  baseFilter,
-                  selectedCollectionKey,
-                  selectedLibraries,
-                  selectedTitleScopeLabel,
-                  inferredAuthorLabel,
-                  hasBroaderSources ? scopeDescriptor.authors : undefined
-                );
-                if (retrievalFilterCapture) {
-                  retrievalFilterCapture.inferredAuthor = inferredAuthorLabel;
-                  retrievalFilterCapture.broadenedFromAuthors = hasBroaderSources ? scopeDescriptor.authors : undefined;
-                }
-                console.warn(
-                  `[RAG] Named-author filter for "${scopeDescriptor.authors.join(", ")}" returned no usable documents; retried without that author focus.`
-                );
-              }
-              if (retrievalFilterCapture) {
-                retrievalFilterCapture.filter = buildRetrievalToolFilter(searchFilter, includedLibraries);
-              }
-              retrievalRelevance = namedRelevance;
-              allDocuments.push(...namedDocs);
-            } else {
-              let searchFilter = baseFilter;
-              if (scopeDescriptor.kind === "hard" && scopeDescriptor.collection === "master_swami") {
-                searchFilter = buildMasterSwamiFilter(baseFilter);
-              }
-              if (retrievalFilterCapture) {
-                retrievalFilterCapture.filter = buildRetrievalToolFilter(searchFilter, includedLibraries);
-              }
-
-              const { documents: docs, relevance: standardRelevance } = await runStandardRetrieval(
-                retriever,
-                embeddingQuery,
-                sourceCount,
-                searchFilter,
+                filter,
                 includedLibraries,
                 minRetrievalScore
-              );
-              retrievalRelevance = standardRelevance;
-              allDocuments.push(...docs);
+              ),
+            namedFilter,
+            {
+              question: authorMatchQuestion,
+              authors: scopeDescriptor.authors,
+              sourceMode: scopeDescriptor.sourceMode,
             }
-          } catch (err) {
-            console.error(`[RAG] Error retrieving documents: ${err}`);
-            throw err;
-          }
-          return { documents: allDocuments, relevance: retrievalRelevance };
-        };
-
-        let chosen: Awaited<
-          ReturnType<typeof resolveFollowUpRetrieval<{ documents: Document[]; relevance: RelevanceStats }>>
-        >;
-        if (specRetrievalMode === "off") {
-          chosen = { result: await runMainRetrieval(), ...emptySpecRetrievalMetrics("off") };
-        } else if (!speculativeHandle) {
-          chosen = { result: await runMainRetrieval(), ...emptySpecRetrievalMetrics("not_used") };
-        } else {
-          const handle = speculativeHandle;
-          chosen = await resolveFollowUpRetrieval({
-            mode: specRetrievalMode,
-            threshold: specRetrievalThreshold,
-            speculative: handle.promise,
-            speculativeStartedAt: handle.startedAt,
-            rawEmbedding: () => embedQueryText(handle.query),
-            rewriteEmbedding: () => embedQueryText(input.question),
-            runNormal: runMainRetrieval,
-          });
-          if (chosen.specRetrieval === "kept") {
+          );
+          // Preferred author focus: retry without that author when hits are empty or unusable.
+          // Strict "only by" / "only from" keeps the author filter.
+          // Attribute other authors only when the broader search returned sources.
+          if (droppedNamedAuthor) {
+            const hasBroaderSources = namedDocs.length > 0;
+            const inferredAuthorLabel = hasBroaderSources
+              ? undefined
+              : scopeDescriptor.authors.join(", ");
             refreshActiveFilterPromptData(
               activeFilterPromptData,
               siteConfig,
               baseFilter,
               selectedCollectionKey,
               selectedLibraries,
-              selectedTitleScopeLabel
+              selectedTitleScopeLabel,
+              inferredAuthorLabel,
+              hasBroaderSources ? scopeDescriptor.authors : undefined
             );
             if (retrievalFilterCapture) {
-              retrievalFilterCapture.filter = buildRetrievalToolFilter(speculativeSearchFilter, includedLibraries);
+              retrievalFilterCapture.inferredAuthor = inferredAuthorLabel;
+              retrievalFilterCapture.broadenedFromAuthors = hasBroaderSources
+                ? scopeDescriptor.authors
+                : undefined;
             }
+            console.warn(
+              `[RAG] Named-author filter for "${scopeDescriptor.authors.join(", ")}" returned no usable documents; retried without that author focus.`
+            );
           }
+          if (retrievalFilterCapture) {
+            retrievalFilterCapture.filter = buildRetrievalToolFilter(searchFilter, includedLibraries);
+          }
+          retrievalRelevance = namedRelevance;
+          allDocuments.push(...namedDocs);
+        } else {
+          let searchFilter = baseFilter;
+          if (scopeDescriptor.kind === "hard" && scopeDescriptor.collection === "master_swami") {
+            searchFilter = buildMasterSwamiFilter(baseFilter);
+          }
+          if (retrievalFilterCapture) {
+            retrievalFilterCapture.filter = buildRetrievalToolFilter(searchFilter, includedLibraries);
+          }
+
+          const { documents: docs, relevance: standardRelevance } = await runStandardRetrieval(
+            retriever,
+            embeddingQuery,
+            sourceCount,
+            searchFilter,
+            includedLibraries,
+            minRetrievalScore
+          );
+          retrievalRelevance = standardRelevance;
+          allDocuments.push(...docs);
         }
-        speculativeHandle = null;
-        writeSpecRetrievalMetrics(timingMetrics, chosen);
+      } catch (err) {
+        console.error(`[RAG] Error retrieving documents: ${err}`);
+        throw err;
+      }
+      }
 
-        const allDocuments = chosen.result.documents;
-        const retrievalRelevance = chosen.result.relevance;
+      if (specDecision.pendingMeasure) {
+        const specSettled = await specDecision.pendingMeasure;
+        const overlap =
+          specSettled.value && !specSettled.failed
+            ? top4Overlap(specSettled.value.documents, allDocuments)
+            : null;
+        writeSpecRetrievalMetrics(timingMetrics, {
+          specRetrieval: "measure",
+          specSimilarity: specDecision.metrics.specSimilarity,
+          specTop4Overlap: overlap ? overlap.fraction : null,
+          specTop4Equal: overlap ? overlap.equal : null,
+          specRetrievalMs: specSettled.durationMs,
+        });
+      } else {
+        writeSpecRetrievalMetrics(timingMetrics, specDecision.metrics);
+      }
 
-        // No retrieved documents: continue to generation with empty context so the system
-        // prompt can still answer (e.g. Ananda Wiki, Luca identity). Log for admin debugging.
-        if (allDocuments.length === 0) {
-          retrievalReturnedNoDocuments = true;
-          const reason = resolveNoSourcesReason(retrievalRelevance);
-          const warningMsg =
-            reason === "low_relevance"
-              ? `⚠️ NO SOURCES: All ${retrievalRelevance.rawHitCount} retrieved documents were below minRetrievalScore (${minRetrievalScore}) for question: "${embeddingQuery.substring(0, 100)}..."`
-              : `⚠️ NO SOURCES: No documents retrieved for question: "${embeddingQuery.substring(0, 100)}..."`;
-          console.warn(warningMsg);
-          if (reason === "low_relevance" && minRetrievalScore !== undefined) {
-            console.warn(formatRelevanceCutoffLog(minRetrievalScore, retrievalRelevance));
-          }
-          if (sendData) {
-            sendData({ sourceDocs: [] });
-          }
-          if (resolveDocs) {
-            resolveDocs([]);
-          }
-          if (timingMetrics) {
-            timingMetrics.retrievalMs = Date.now() - retrievalStart;
-          }
-          return allDocuments;
+      // No retrieved documents: continue to generation with empty context so the system
+      // prompt can still answer (e.g. Ananda Wiki, Luca identity). Log for admin debugging.
+      if (allDocuments.length === 0) {
+        retrievalReturnedNoDocuments = true;
+        const reason = resolveNoSourcesReason(retrievalRelevance);
+        const warningMsg =
+          reason === "low_relevance"
+            ? `⚠️ NO SOURCES: All ${retrievalRelevance.rawHitCount} retrieved documents were below minRetrievalScore (${minRetrievalScore}) for question: "${embeddingQuery.substring(0, 100)}..."`
+            : `⚠️ NO SOURCES: No documents retrieved for question: "${embeddingQuery.substring(0, 100)}..."`;
+        console.warn(warningMsg);
+        if (reason === "low_relevance" && minRetrievalScore !== undefined) {
+          console.warn(formatRelevanceCutoffLog(minRetrievalScore, retrievalRelevance));
         }
-
         if (sendData) {
-          try {
-            // Validate serialization before streaming so a bad document falls back cleanly
-            // to an empty source list instead of breaking the SSE stream. Route-level sendData
-            // also guards serialization.
-            JSON.stringify(allDocuments);
-            sendData({ sourceDocs: allDocuments });
-          } catch (serializationError) {
-            console.error("Failed to serialize source documents for streaming:", serializationError);
-            sendData({ sourceDocs: [] });
-          }
+          sendData({ sourceDocs: [] });
         }
         if (resolveDocs) {
-          resolveDocs(allDocuments);
+          resolveDocs([]);
         }
         if (timingMetrics) {
           timingMetrics.retrievalMs = Date.now() - retrievalStart;
         }
         return allDocuments;
+      }
+
+      if (sendData) {
+        try {
+          // Validate serialization before streaming so a bad document falls back cleanly
+          // to an empty source list instead of breaking the SSE stream. Route-level sendData
+          // also guards serialization.
+          JSON.stringify(allDocuments);
+          sendData({ sourceDocs: allDocuments });
+        } catch (serializationError) {
+          console.error("Failed to serialize source documents for streaming:", serializationError);
+          sendData({ sourceDocs: [] });
+        }
+      }
+      if (resolveDocs) {
+        resolveDocs(allDocuments);
+      }
+      if (timingMetrics) {
+        timingMetrics.retrievalMs = Date.now() - retrievalStart;
+      }
+      return allDocuments;
       } finally {
         markSpanEnd(timingMetrics, "retrieval");
       }
@@ -1600,11 +1615,16 @@ Error details: ${errorString}`,
     }) => ({
       context: input.retrievalOutput.combinedContent,
       chat_history: input.originalInput.chat_history,
-      question: usedEnglishRestatement && originalQuestion ? originalQuestion : input.originalInput.question,
+      question:
+        usedEnglishRestatement && originalQuestion
+          ? originalQuestion
+          : input.originalInput.question,
       activeFiltersSummary: appendQuoteRoleGuidance(
-        buildActiveFiltersSummaryForGeneration(activeFilterPromptData, retrievalReturnedNoDocuments, {
-          isDraftingQuery,
-        }),
+        buildActiveFiltersSummaryForGeneration(
+          activeFilterPromptData,
+          retrievalReturnedNoDocuments,
+          { isDraftingQuery }
+        ),
         capturedQuoteRole
       ),
       documents: input.retrievalOutput.documents, // Pass documents along
@@ -1774,22 +1794,22 @@ export async function generateFollowUpSuggestions(
 
   // Format conversation history for context
   const formattedHistory = conversationHistory
-    .slice(-6) // Last 6 messages (3 Q&A pairs) to avoid token limits
-    .map((msg) => {
-      const role = msg.role === "user" ? "User" : "AI";
-      return `${role}: ${msg.content}`;
-    })
-    .join("\n\n");
+      .slice(-6) // Last 6 messages (3 Q&A pairs) to avoid token limits
+      .map((msg) => {
+        const role = msg.role === "user" ? "User" : "AI";
+        return `${role}: ${msg.content}`;
+      })
+      .join("\n\n");
 
   // Format source metadata for context
   const sourceMetadata = sourceDocuments
-    .slice(0, 3) // Top 3 sources
-    .map((doc, idx) => {
-      const title = doc.metadata?.title || doc.metadata?.source || `Source ${idx + 1}`;
-      const section = doc.metadata?.section || "";
-      return section ? `${title} - ${section}` : title;
-    })
-    .join("\n");
+      .slice(0, 3) // Top 3 sources
+      .map((doc, idx) => {
+        const title = doc.metadata?.title || doc.metadata?.source || `Source ${idx + 1}`;
+        const section = doc.metadata?.section || "";
+        return section ? `${title} - ${section}` : title;
+      })
+      .join("\n");
 
   const truncatedResponse = aiResponse.length > 2500 ? `${aiResponse.substring(0, 2500)}...` : aiResponse;
   const historyContext = formattedHistory || "No previous conversation";
@@ -1814,11 +1834,9 @@ export async function generateFollowUpSuggestions(
   };
 
   const invokeSuggestion = (prompt: string) =>
-    suggestionModel
-      .invoke([{ role: "user", content: prompt }])
-      .then((response) =>
-        response.content && typeof response.content === "string" ? extractJsonArray(response.content) : []
-      );
+    suggestionModel.invoke([{ role: "user", content: prompt }]).then((response) =>
+      response.content && typeof response.content === "string" ? extractJsonArray(response.content) : []
+    );
 
   const invokeLane = async (prompt: string | null, type: "deeper" | "broader" | "apply"): Promise<string[]> => {
     if (!prompt) {
@@ -1846,7 +1864,9 @@ export async function generateFollowUpSuggestions(
 
   // Filter and dedupe suggestions (max 2 per category)
   const filteredDeeper = filterSuggestionsForDiversity(deeperSuggestions, [], 2, 0.6);
-  const filteredApply = includeApplyLane ? filterSuggestionsForDiversity(applySuggestions, filteredDeeper, 2, 0.6) : [];
+  const filteredApply = includeApplyLane
+    ? filterSuggestionsForDiversity(applySuggestions, filteredDeeper, 2, 0.6)
+    : [];
   const filteredBroader = filterSuggestionsForDiversity(
     broaderSuggestions,
     [...filteredDeeper, ...filteredApply],
@@ -2005,319 +2025,569 @@ export async function setupAndExecuteLanguageModelChain(
   const pastMessages = convertChatHistory(history);
 
   try {
-    return await runWithQueryEmbeddingCache(() =>
-      runWithLlmCapacityRetry({
-        model: modelName,
-        provider: inferProviderFromModel(modelName),
-        siteId: siteConfig?.siteId || process.env.SITE_ID,
-        getTokensStreamed: () => tokensStreamed,
-        execute: async ({ usePriorityTier }) => {
-          streamingDeadline.reset();
-          const serviceTier = usePriorityTier ? "priority" : undefined;
-          const chain = await makeChain(
-            retriever,
-            { model: modelName, temperature, ...(serviceTier ? { serviceTier } : {}) },
-            sourceCount,
-            filter,
-            trackStreamingData,
-            undefined,
-            { model: rephraseModelName, temperature: rephraseTemperature },
-            temporarySession,
-            geoTools,
-            request,
-            siteConfig,
-            sanitizedQuestion, // Pass original question for intent detection
-            selectedLibraries, // Pass selected libraries for filtering
-            selectedCollectionKey,
-            selectedTitleScopeLabel,
-            retrievalFilterCapture,
-            timingMetrics,
-            effectivePromptCacheKey,
-            cachedRag,
-            (ctx) => {
-              cachedRag = ctx;
+    return await runWithQueryEmbeddingCache(() => runWithLlmCapacityRetry({
+      model: modelName,
+      provider: inferProviderFromModel(modelName),
+      siteId: siteConfig?.siteId || process.env.SITE_ID,
+      getTokensStreamed: () => tokensStreamed,
+      execute: async ({ usePriorityTier }) => {
+      streamingDeadline.reset();
+      const serviceTier = usePriorityTier ? "priority" : undefined;
+      const chain = await makeChain(
+        retriever,
+        { model: modelName, temperature, ...(serviceTier ? { serviceTier } : {}) },
+        sourceCount,
+        filter,
+        trackStreamingData,
+        undefined,
+        { model: rephraseModelName, temperature: rephraseTemperature },
+        temporarySession,
+        geoTools,
+        request,
+        siteConfig,
+        sanitizedQuestion, // Pass original question for intent detection
+        selectedLibraries, // Pass selected libraries for filtering
+        selectedCollectionKey,
+        selectedTitleScopeLabel,
+        retrievalFilterCapture,
+        timingMetrics,
+        effectivePromptCacheKey,
+        cachedRag,
+        (ctx) => {
+          cachedRag = ctx;
+        }
+      );
+
+      let fullResponse = ""; // This will be populated by streaming tokens
+      let firstTokenTime: number | null = null;
+      let firstByteTime: number | null = null;
+      const techniqueRefusalFilter = new TechniqueRefusalStreamFilter(siteConfig?.siteId);
+
+      const emitVisibleAnswerToken = (text: string) => {
+        const visible = techniqueRefusalFilter.push(text);
+        if (!visible) {
+          return;
+        }
+        if (!firstTokenTime) {
+          firstTokenTime = Date.now();
+          firstByteTime = Date.now();
+          if (timingMetrics) {
+            if (typeof timingMetrics.firstTokenGenerated !== "number") {
+              timingMetrics.firstTokenGenerated = firstTokenTime;
             }
-          );
-
-          let fullResponse = ""; // This will be populated by streaming tokens
-          let firstTokenTime: number | null = null;
-          let firstByteTime: number | null = null;
-          const techniqueRefusalFilter = new TechniqueRefusalStreamFilter(siteConfig?.siteId);
-
-          const emitVisibleAnswerToken = (text: string) => {
-            const visible = techniqueRefusalFilter.push(text);
-            if (!visible) {
-              return;
+            if (typeof timingMetrics.answerModelStart === "number") {
+              timingMetrics.answerModelWaitMs = firstTokenTime - timingMetrics.answerModelStart;
             }
-            if (!firstTokenTime) {
-              firstTokenTime = Date.now();
-              firstByteTime = Date.now();
-              if (timingMetrics) {
-                if (typeof timingMetrics.firstTokenGenerated !== "number") {
-                  timingMetrics.firstTokenGenerated = firstTokenTime;
-                }
-                if (typeof timingMetrics.answerModelStart === "number") {
-                  timingMetrics.answerModelWaitMs = firstTokenTime - timingMetrics.answerModelStart;
-                }
-              }
-              markSpanEnd(timingMetrics, "answerModelWait");
-              streamingDeadline.touchStreamingActivity();
-              sendData({
-                token: visible,
-                timing: {
-                  firstTokenGenerated: firstTokenTime,
-                  ttfb: firstByteTime && startTime ? firstByteTime - startTime : undefined,
-                },
-              });
-            } else {
-              streamingDeadline.touchStreamingActivity();
-              sendData({ token: visible });
-            }
-            fullResponse += visible;
-            tokensStreamed += visible.length;
-          };
-
-          const flushTechniqueRefusalHoldback = () => {
-            const leftover = techniqueRefusalFilter.finish();
-            if (!leftover) {
-              return;
-            }
-            if (!firstTokenTime) {
-              firstTokenTime = Date.now();
-              firstByteTime = Date.now();
-              if (timingMetrics) {
-                if (typeof timingMetrics.firstTokenGenerated !== "number") {
-                  timingMetrics.firstTokenGenerated = firstTokenTime;
-                }
-                if (typeof timingMetrics.answerModelStart === "number") {
-                  timingMetrics.answerModelWaitMs = firstTokenTime - timingMetrics.answerModelStart;
-                }
-              }
-              markSpanEnd(timingMetrics, "answerModelWait");
-              streamingDeadline.touchStreamingActivity();
-              sendData({
-                token: leftover,
-                timing: {
-                  firstTokenGenerated: firstTokenTime,
-                  ttfb: firstByteTime && startTime ? firstByteTime - startTime : undefined,
-                },
-              });
-            } else {
-              streamingDeadline.touchStreamingActivity();
-              sendData({ token: leftover });
-            }
-            fullResponse += leftover;
-            tokensStreamed += leftover.length;
-          };
-
-          const replaceVisibleAnswer = (
-            text: string,
-            extra?: { status?: StreamingResponseData["status"]; timing?: StreamingResponseData["timing"] }
-          ) => {
-            const visible = techniqueRefusalFilter.consumeComplete(text);
-            sendData({
-              ...(extra?.status ? { status: extra.status } : {}),
-              token: visible,
-              ...(extra?.timing ? { timing: extra.timing } : {}),
-            });
-            fullResponse = visible;
-            tokensStreamed = visible.length;
-          };
-
-          // Buffer for detecting NO_SOURCES_USED marker at start of response
-          const NO_SOURCES_MARKER = "<<NO_SOURCES_USED>>";
-          let tokenBuffer = "";
-          let markerChecked = false;
-          let _suppressSources = false; // Prefixed with _ to indicate intentionally unused (actual suppression via sendData)
-
-          const chainPromise = chain.invoke(
-            {
-              question: sanitizedQuestion,
-              chat_history: pastMessages,
+          }
+          markSpanEnd(timingMetrics, "answerModelWait");
+          streamingDeadline.touchStreamingActivity();
+          sendData({
+            token: visible,
+            timing: {
+              firstTokenGenerated: firstTokenTime,
+              ttfb: firstByteTime && startTime ? firstByteTime - startTime : undefined,
             },
+          });
+        } else {
+          streamingDeadline.touchStreamingActivity();
+          sendData({ token: visible });
+        }
+        fullResponse += visible;
+        tokensStreamed += visible.length;
+      };
+
+      const flushTechniqueRefusalHoldback = () => {
+        const leftover = techniqueRefusalFilter.finish();
+        if (!leftover) {
+          return;
+        }
+        if (!firstTokenTime) {
+          firstTokenTime = Date.now();
+          firstByteTime = Date.now();
+          if (timingMetrics) {
+            if (typeof timingMetrics.firstTokenGenerated !== "number") {
+              timingMetrics.firstTokenGenerated = firstTokenTime;
+            }
+            if (typeof timingMetrics.answerModelStart === "number") {
+              timingMetrics.answerModelWaitMs = firstTokenTime - timingMetrics.answerModelStart;
+            }
+          }
+          markSpanEnd(timingMetrics, "answerModelWait");
+          streamingDeadline.touchStreamingActivity();
+          sendData({
+            token: leftover,
+            timing: {
+              firstTokenGenerated: firstTokenTime,
+              ttfb: firstByteTime && startTime ? firstByteTime - startTime : undefined,
+            },
+          });
+        } else {
+          streamingDeadline.touchStreamingActivity();
+          sendData({ token: leftover });
+        }
+        fullResponse += leftover;
+        tokensStreamed += leftover.length;
+      };
+
+      const replaceVisibleAnswer = (
+        text: string,
+        extra?: { status?: StreamingResponseData["status"]; timing?: StreamingResponseData["timing"] }
+      ) => {
+        const visible = techniqueRefusalFilter.consumeComplete(text);
+        sendData({
+          ...(extra?.status ? { status: extra.status } : {}),
+          token: visible,
+          ...(extra?.timing ? { timing: extra.timing } : {}),
+        });
+        fullResponse = visible;
+        tokensStreamed = visible.length;
+      };
+
+      // Buffer for detecting NO_SOURCES_USED marker at start of response
+      const NO_SOURCES_MARKER = "<<NO_SOURCES_USED>>";
+      let tokenBuffer = "";
+      let markerChecked = false;
+      let _suppressSources = false; // Prefixed with _ to indicate intentionally unused (actual suppression via sendData)
+
+      const chainPromise = chain.invoke(
+        {
+          question: sanitizedQuestion,
+          chat_history: pastMessages,
+        },
+        {
+          callbacks: [
             {
-              callbacks: [
-                {
-                  handleLLMNewToken(token: string) {
-                    // Buffer initial tokens to check for NO_SOURCES_USED marker
-                    if (!markerChecked) {
-                      tokenBuffer += token;
+              handleLLMNewToken(token: string) {
+                // Buffer initial tokens to check for NO_SOURCES_USED marker
+                if (!markerChecked) {
+                  tokenBuffer += token;
 
-                      // Once we have enough characters to check for marker (or clearly don't have it)
-                      // Note: We check trimmed buffer has content before using startsWith,
-                      // because "".startsWith("") is true, which would cause infinite buffering
-                      const trimmed = tokenBuffer.trim();
-                      if (
-                        tokenBuffer.length >= NO_SOURCES_MARKER.length ||
-                        (trimmed.length > 0 && !NO_SOURCES_MARKER.startsWith(trimmed))
-                      ) {
-                        markerChecked = true;
+                  // Once we have enough characters to check for marker (or clearly don't have it)
+                  // Note: We check trimmed buffer has content before using startsWith,
+                  // because "".startsWith("") is true, which would cause infinite buffering
+                  const trimmed = tokenBuffer.trim();
+                  if (
+                    tokenBuffer.length >= NO_SOURCES_MARKER.length ||
+                    (trimmed.length > 0 && !NO_SOURCES_MARKER.startsWith(trimmed))
+                  ) {
+                    markerChecked = true;
 
-                        // Check if buffer starts with the marker
-                        const trimmedBuffer = tokenBuffer.trimStart();
-                        if (trimmedBuffer.startsWith(NO_SOURCES_MARKER)) {
-                          _suppressSources = true;
-                          // Strip marker and any following newline from buffer
-                          tokenBuffer = trimmedBuffer.slice(NO_SOURCES_MARKER.length).replace(/^\n+/, "");
-                          // Send empty sources with suppressSources flag to indicate intentional suppression
-                          sendData({ sourceDocs: [], suppressSources: true });
-                          console.log("🔇 Sources suppressed - AI indicated answer came from system prompt only");
-                        }
-
-                        // Now flush the buffer
-                        if (tokenBuffer.length > 0) {
-                          emitVisibleAnswerToken(tokenBuffer);
-                        }
-                        tokenBuffer = "";
-                      }
-                      return; // Don't process further until marker check is complete
+                    // Check if buffer starts with the marker
+                    const trimmedBuffer = tokenBuffer.trimStart();
+                    if (trimmedBuffer.startsWith(NO_SOURCES_MARKER)) {
+                      _suppressSources = true;
+                      // Strip marker and any following newline from buffer
+                      tokenBuffer = trimmedBuffer.slice(NO_SOURCES_MARKER.length).replace(/^\n+/, "");
+                      // Send empty sources with suppressSources flag to indicate intentional suppression
+                      sendData({ sourceDocs: [], suppressSources: true });
+                      console.log("🔇 Sources suppressed - AI indicated answer came from system prompt only");
                     }
 
-                    // Normal token streaming (after marker check)
-                    emitVisibleAnswerToken(token);
-                  },
-                  async handleToolStart(tool: any, input: string) {
-                    streamingDeadline.touchStreamingActivity();
-                    console.log(`🔧 Tool called: ${tool.name} with input: ${JSON.stringify(input)}`);
-                  },
-                  async handleToolEnd(output: string) {
-                    streamingDeadline.touchStreamingActivity();
-                    console.log(`🔧 Tool output: ${output}`);
-                  },
-                  async handleToolError(error: Error) {
-                    streamingDeadline.touchStreamingActivity();
-                    console.error(`🔧 Tool error: ${error.message}`);
-                  },
-                } as Partial<BaseCallbackHandler>,
-              ],
+                    // Now flush the buffer
+                    if (tokenBuffer.length > 0) {
+                      emitVisibleAnswerToken(tokenBuffer);
+                    }
+                    tokenBuffer = "";
+                  }
+                  return; // Don't process further until marker check is complete
+                }
+
+                // Normal token streaming (after marker check)
+                emitVisibleAnswerToken(token);
+              },
+              async handleToolStart(tool: any, input: string) {
+                streamingDeadline.touchStreamingActivity();
+                console.log(`🔧 Tool called: ${tool.name} with input: ${JSON.stringify(input)}`);
+              },
+              async handleToolEnd(output: string) {
+                streamingDeadline.touchStreamingActivity();
+                console.log(`🔧 Tool output: ${output}`);
+              },
+              async handleToolError(error: Error) {
+                streamingDeadline.touchStreamingActivity();
+                console.error(`🔧 Tool error: ${error.message}`);
+              },
+            } as Partial<BaseCallbackHandler>,
+          ],
+        }
+      );
+
+      // The result from chain.invoke will now be an object { answer: AIMessageChunk, sourceDocuments: Document[], question: string }
+      const result = (await streamingDeadline.waitWithDeadline(() => chainPromise)) as {
+        answer: any; // AIMessageChunk object with content property
+        sourceDocuments: Document[];
+        question: string;
+      };
+
+      if (timingMetrics) {
+        // Tool counters only here — provider usage must come from the *final* answer turn
+        // (after geo/retrieval tool loops), not the initial tool-call response.
+        timingMetrics.toolRounds = timingMetrics.toolRounds ?? 0;
+        timingMetrics.retrievalToolMs = timingMetrics.retrievalToolMs ?? 0;
+        timingMetrics.completeListRequested = false;
+      }
+
+      // Handle tool calls with proper loop (OpenAI tool_calls + Anthropic tool_use / JSON fallback)
+      let pendingToolCalls = extractGeoToolCalls(result.answer);
+      const retrievalToolsEnabled = shouldBindRetrievalTools(siteConfig, modelName, isAnthropicModel);
+      // Plain-text "I'll search…" with no tool_calls never entered this loop, so the leak became the answer.
+      // Strip a glued narration prefix first so a real answer is not treated as incomplete.
+      const firstPassWithoutNarration = stripLeadingRetrievalNarration(fullResponse);
+      const firstPassIsSearchNarration =
+        retrievalToolsEnabled &&
+        (isIncompleteRetrievalAnswer(firstPassWithoutNarration) ||
+          isStrippedRemainderTooThin(fullResponse, firstPassWithoutNarration));
+      let retrievalRoundHappened = false;
+      if (pendingToolCalls.length > 0 || firstPassIsSearchNarration) {
+        markSpanStart(timingMetrics, "retrievalTool");
+        console.log("🔧 Starting tool execution loop");
+
+        const { executeTool } = await import("./tools");
+        const { ToolMessage, HumanMessage, AIMessage, SystemMessage } = await import("@langchain/core/messages");
+
+        let currentResponse = result.answer;
+        const allToolMessages: InstanceType<typeof ToolMessage>[] = [];
+        const maxGeoIterations = 5;
+        let iteration = 0;
+        let retrievalIterations = 0;
+
+        const originalSourceDocuments = Array.isArray(result.sourceDocuments) ? [...result.sourceDocuments] : [];
+        const retrievalActiveFilterPromptData = buildActiveFilterPromptData(
+          siteConfig,
+          filter,
+          selectedCollectionKey,
+          selectedLibraries,
+          selectedTitleScopeLabel,
+          retrievalFilterCapture.inferredAuthor,
+          retrievalFilterCapture.broadenedFromAuthors
+        );
+
+        let retrievalToolContext: RetrievalToolContext | null = null;
+        /** After a non-empty retrieval expansion, ignore further retrieval tool_calls (no second "Gathering..." flash). */
+        let retrievalExpansionSucceeded = false;
+        /** True after any search_more_sources call sets complete_list. */
+        let completeListRequested = false;
+        /** Prevent double answer-only recovery (buffer discard + end-of-loop safety net). */
+        let retrievalAnswerForced = false;
+        let retrievalFetchFailed = false;
+        let retrievalRoundLimitHit = false;
+        const quoteRoleSiteId = siteConfig?.siteId || process.env.SITE_ID || "";
+        const restatedQuestionForTools =
+          typeof result.question === "string" && result.question.trim()
+            ? result.question
+            : sanitizedQuestion;
+        // Classify from the raw utterance, same as Active Filters / capturedQuoteRole.
+        // Search still uses restatedQuestion via searchQueryForQuoteRole.
+        const quoteRole = quoteRoleSiteId
+          ? await resolveQuoteRoleForSite(quoteRoleSiteId, sanitizedQuestion, sanitizedQuestion)
+          : null;
+        if (retrievalToolsEnabled) {
+          const vectorStore = retriever.vectorStore as PineconeStore;
+          const pineconeIndex = vectorStore?.pineconeIndex;
+          if (pineconeIndex) {
+            const knownIds = originalSourceDocuments
+              .map((doc) => (typeof doc.id === "string" ? doc.id : ""))
+              .filter((id) => id.length > 0);
+            const searchMoreFilter = retrievalFilterCapture.filter ?? filter;
+            retrievalToolContext = new RetrievalToolContext({
+              pineconeIndex,
+              vectorStore,
+              // Prefer the author/library-scoped filter from initial retrieval so
+              // search_more_sources cannot escape a named-author (e.g. Asha) hard scope.
+              filter: searchMoreFilter,
+              knownSourceIds: knownIds,
+              effectiveAccessLevel,
+              siteConfig,
+              quoteRole,
+              restatedQuestion: restatedQuestionForTools,
+            });
+          }
+        }
+
+        const emitGuardedRetrievalAnswer = (answerText: string) => {
+          flushTechniqueRefusalHoldback();
+          const sourceText = fullResponse || answerText;
+          const finalized = finalizeRetrievalUserAnswer({
+            answerText: sourceText,
+            fetchFailed: retrievalFetchFailed,
+            roundLimitHit: retrievalRoundLimitHit,
+            afterRetrievalAttempt: retrievalIterations > 0 || retrievalAnswerForced,
+            afterForcedAnswerOnlyRetry: retrievalAnswerForced,
+            fetchedAdditionalSources: retrievalIterations > 0,
+          });
+          const visible = techniqueRefusalFilter.consumeComplete(finalized.text);
+          if (visible === fullResponse) {
+            return visible;
+          }
+          if (finalized.usedFallback) {
+            console.warn(
+              `⚠️ Replacing incomplete retrieval answer with user-facing fallback (${finalized.reason})`
+            );
+          }
+          // Same SSE event: clear any streamed narration, then show the cleaned answer.
+          firstTokenTime = firstTokenTime ?? Date.now();
+          firstByteTime = firstByteTime ?? Date.now();
+          streamingDeadline.touchStreamingActivity();
+          replaceVisibleAnswer(visible, { status: "retrieving_more_sources" });
+          return visible;
+        };
+
+        /** Answer-only recovery so the client never stuck on "Gathering additional sources...". */
+        const runForcedAnswerOnlyTurn = async (reason: string) => {
+          console.warn(`⚠️ Forcing retrieval answer-only turn (${reason})`);
+          retrievalAnswerForced = true;
+          tokenBuffer = "";
+          sendData({ status: "retrieving_more_sources" });
+          const siteTemplate = await getFullTemplate(siteConfig?.siteId || "ananda-public");
+          const activeFiltersSummary = appendQuoteRoleGuidance(
+            buildActiveFiltersSummaryForGeneration(
+              retrievalActiveFilterPromptData,
+              (result.sourceDocuments?.length ?? 0) === 0,
+              { isDraftingQuery }
+            ),
+            quoteRole
+          );
+          const reinvokeMessages = buildRetrievalReinvokeMessages({
+            siteTemplate,
+            contextDocs: result.sourceDocuments || [],
+            chatHistory: pastMessages,
+            question: sanitizedQuestion,
+            activeFiltersSummary,
+            allowMoreTools: false,
+          });
+          const answerOnlyModel = getChatModel({
+            temperature,
+            model: modelName,
+            streaming: true,
+            ...(effectivePromptCacheKey ? { promptCacheKey: effectivePromptCacheKey } : {}),
+            ...(serviceTier ? { serviceTier } : {}),
+          });
+          answerModelUsed = modelName;
+          techniqueRefusalFilter.reset();
+          fullResponse = "";
+          tokensStreamed = 0;
+          firstTokenTime = null;
+          firstByteTime = null;
+          if (timingMetrics) {
+            timingMetrics.answerModelStart = Date.now();
+          }
+          markSpanStart(timingMetrics, "answerModelWait");
+
+          const recoveryMessages = [
+            new SystemMessage(reinvokeMessages.system),
+            new HumanMessage(reinvokeMessages.human),
+          ];
+          let recoveryResponse: any = null;
+          let recoveryBuffered = "";
+          recoveryResponse = await streamHedgedAnswer(
+            answerOnlyModel as unknown as {
+              stream: (
+                messages: unknown,
+                options?: { signal?: AbortSignal }
+              ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
+            },
+            recoveryMessages,
+            timingMetrics,
+            async (chunk) => {
+              const text = extractStreamedTextDelta(chunk);
+              if (text) {
+                recoveryBuffered += text;
+              }
             }
           );
-
-          // The result from chain.invoke will now be an object { answer: AIMessageChunk, sourceDocuments: Document[], question: string }
-          const result = (await streamingDeadline.waitWithDeadline(() => chainPromise)) as {
-            answer: any; // AIMessageChunk object with content property
-            sourceDocuments: Document[];
-            question: string;
-          };
-
-          if (timingMetrics) {
-            // Tool counters only here — provider usage must come from the *final* answer turn
-            // (after geo/retrieval tool loops), not the initial tool-call response.
-            timingMetrics.toolRounds = timingMetrics.toolRounds ?? 0;
-            timingMetrics.retrievalToolMs = timingMetrics.retrievalToolMs ?? 0;
-            timingMetrics.completeListRequested = false;
+          if (!recoveryResponse) {
+            recoveryResponse = await answerOnlyModel.invoke(recoveryMessages);
+            const fallbackText =
+              typeof recoveryResponse?.content === "string"
+                ? recoveryResponse.content
+                : extractStreamedTextDelta(recoveryResponse);
+            if (fallbackText && !recoveryBuffered) {
+              recoveryBuffered = fallbackText;
+            }
           }
+          // Never stream a leaked tool call. emitGuardedRetrievalAnswer replaces leftovers.
+          const visibleRecovery = techniqueRefusalFilter.consumeComplete(recoveryBuffered);
+          if (visibleRecovery && !isIncompleteRetrievalAnswer(visibleRecovery)) {
+            emitVisibleAnswerToken(visibleRecovery);
+          } else {
+            fullResponse = visibleRecovery;
+            tokensStreamed = visibleRecovery.length;
+          }
+          currentResponse = recoveryResponse;
+          result.answer = recoveryResponse;
+          pendingToolCalls = [];
+        };
 
-          // Handle tool calls with proper loop (OpenAI tool_calls + Anthropic tool_use / JSON fallback)
-          let pendingToolCalls = extractGeoToolCalls(result.answer);
-          const retrievalToolsEnabled = shouldBindRetrievalTools(siteConfig, modelName, isAnthropicModel);
-          // Plain-text "I'll search…" with no tool_calls never entered this loop, so the leak became the answer.
-          // Strip a glued narration prefix first so a real answer is not treated as incomplete.
-          const firstPassWithoutNarration = stripLeadingRetrievalNarration(fullResponse);
-          const firstPassIsSearchNarration =
-            retrievalToolsEnabled &&
-            (isIncompleteRetrievalAnswer(firstPassWithoutNarration) ||
-              isStrippedRemainderTooThin(fullResponse, firstPassWithoutNarration));
-          let retrievalRoundHappened = false;
-          if (pendingToolCalls.length > 0 || firstPassIsSearchNarration) {
-            markSpanStart(timingMetrics, "retrievalTool");
-            console.log("🔧 Starting tool execution loop");
+        /** One extra answer-only turn when the first forced retry is still thin. No third pass. */
+        const forceRetrievalAnswerOnly = async (reason: string) => {
+          await runForcedAnswerOnlyTurn(reason);
+          const stripped = stripLeadingRetrievalNarration(fullResponse);
+          if (isIncompleteRetrievalAnswer(stripped) || isForcedRetryAnswerTooThin(stripped)) {
+            await runForcedAnswerOnlyTurn(`${reason}; thin first retry`);
+          }
+        };
 
-            const { executeTool } = await import("./tools");
-            const { ToolMessage, HumanMessage, AIMessage, SystemMessage } = await import("@langchain/core/messages");
+        await streamingDeadline.waitWithDeadline(async () => {
+          if (pendingToolCalls.length === 0 && firstPassIsSearchNarration) {
+            // Narration with no tool call: force an answer-only retry so the user
+            // does not see the status line. Do not claim a fetch; none ran.
+            await forceRetrievalAnswerOnly("first-pass search narration with no tool calls");
+            emitGuardedRetrievalAnswer(fullResponse);
+            return;
+          }
+          while (pendingToolCalls.length > 0) {
+            const isRetrievalRound = pendingToolCalls.some((call) => isRetrievalToolName(call.name));
+            if (isRetrievalRound) {
+              if (!retrievalToolContext || retrievalIterations >= MAX_RETRIEVAL_TOOL_ITERATIONS) {
+                if (retrievalIterations >= MAX_RETRIEVAL_TOOL_ITERATIONS) {
+                  retrievalRoundLimitHit = true;
+                }
+                await forceRetrievalAnswerOnly(
+                  !retrievalToolContext ? "missing retrieval tool context" : "max retrieval iterations"
+                );
+                break;
+              }
 
-            let currentResponse = result.answer;
-            const allToolMessages: InstanceType<typeof ToolMessage>[] = [];
-            const maxGeoIterations = 5;
-            let iteration = 0;
-            let retrievalIterations = 0;
+              // Model sometimes emits another tool_call after we already expanded and unbound tools.
+              // Do not flash status or re-fetch (usually 0 new / all dupes) — answer only.
+              // complete_list may use the second round to fetch a full list source.
+              const roundRequestsCompleteList = pendingToolCalls.some(
+                (call) => call.name === "search_more_sources" && parseCompleteListFlag(call.args)
+              );
+              if (roundRequestsCompleteList) {
+                completeListRequested = true;
+                retrievalToolContext?.applyCompleteListBudget();
+                if (timingMetrics) {
+                  timingMetrics.completeListRequested = true;
+                }
+              }
+              if (
+                shouldSkipFurtherRetrievalAfterExpansion({
+                  expansionSucceeded: retrievalExpansionSucceeded,
+                  completeListRequested,
+                })
+              ) {
+                await forceRetrievalAnswerOnly("sources already expanded; ignoring further tool calls");
+                break;
+              }
 
-            const originalSourceDocuments = Array.isArray(result.sourceDocuments) ? [...result.sourceDocuments] : [];
-            const retrievalActiveFilterPromptData = buildActiveFilterPromptData(
-              siteConfig,
-              filter,
-              selectedCollectionKey,
-              selectedLibraries,
-              selectedTitleScopeLabel,
-              retrievalFilterCapture.inferredAuthor,
-              retrievalFilterCapture.broadenedFromAuthors
+              retrievalIterations++;
+              retrievalRoundHappened = true;
+              sendData({ status: "retrieving_more_sources" });
+            } else if (iteration >= maxGeoIterations) {
+              console.warn(`⚠️ Tool execution loop reached max iterations (${maxGeoIterations})`);
+              break;
+            }
+
+            iteration++;
+            streamingDeadline.touchStreamingActivity();
+            console.log(
+              `🔧 Tool execution iteration ${iteration}, processing ${pendingToolCalls.length} tool calls`
             );
 
-            let retrievalToolContext: RetrievalToolContext | null = null;
-            /** After a non-empty retrieval expansion, ignore further retrieval tool_calls (no second "Gathering..." flash). */
-            let retrievalExpansionSucceeded = false;
-            /** True after any search_more_sources call sets complete_list. */
-            let completeListRequested = false;
-            /** Prevent double answer-only recovery (buffer discard + end-of-loop safety net). */
-            let retrievalAnswerForced = false;
-            let retrievalFetchFailed = false;
-            let retrievalRoundLimitHit = false;
-            const quoteRoleSiteId = siteConfig?.siteId || process.env.SITE_ID || "";
-            const restatedQuestionForTools =
-              typeof result.question === "string" && result.question.trim() ? result.question : sanitizedQuestion;
-            // Classify from the raw utterance, same as Active Filters / capturedQuoteRole.
-            // Search still uses restatedQuestion via searchQueryForQuoteRole.
-            const quoteRole = quoteRoleSiteId
-              ? await resolveQuoteRoleForSite(quoteRoleSiteId, sanitizedQuestion, sanitizedQuestion)
-              : null;
-            if (retrievalToolsEnabled) {
-              const vectorStore = retriever.vectorStore as PineconeStore;
-              const pineconeIndex = vectorStore?.pineconeIndex;
-              if (pineconeIndex) {
-                const knownIds = originalSourceDocuments
-                  .map((doc) => (typeof doc.id === "string" ? doc.id : ""))
-                  .filter((id) => id.length > 0);
-                const searchMoreFilter = retrievalFilterCapture.filter ?? filter;
-                retrievalToolContext = new RetrievalToolContext({
-                  pineconeIndex,
-                  vectorStore,
-                  // Prefer the author/library-scoped filter from initial retrieval so
-                  // search_more_sources cannot escape a named-author (e.g. Asha) hard scope.
-                  filter: searchMoreFilter,
-                  knownSourceIds: knownIds,
-                  effectiveAccessLevel,
-                  siteConfig,
-                  quoteRole,
-                  restatedQuestion: restatedQuestionForTools,
+            const toolResults: Array<{ tool_call_id: string; content: string }> = [];
+            const newlyFetchedDocs: Document[] = [];
+            const toolRoundStart = Date.now();
+
+            for (const toolCall of pendingToolCalls) {
+              try {
+                console.log(`🔧 Executing tool: ${toolCall.name} with args:`, toolCall.args);
+                if (isRetrievalToolName(toolCall.name)) {
+                  if (!retrievalToolContext) {
+                    throw new Error("Retrieval tool context unavailable");
+                  }
+                  const retrievalResult = await executeRetrievalTool(
+                    toolCall.name,
+                    toolCall.args,
+                    retrievalToolContext
+                  );
+                  if (retrievalResult.ok === false) {
+                    retrievalFetchFailed = true;
+                  }
+                  newlyFetchedDocs.push(...retrievalResult.documents);
+                  toolResults.push({
+                    tool_call_id: toolCall.id,
+                    content: JSON.stringify(retrievalResult.content),
+                  });
+                  console.log(`✅ Retrieval tool ${toolCall.name} executed:`, retrievalResult.content);
+                } else {
+                  const toolResult = await executeTool(toolCall.name, toolCall.args, request!, {
+                    originalQuestion: sanitizedQuestion,
+                  });
+                  toolResults.push({
+                    tool_call_id: toolCall.id,
+                    content: JSON.stringify(toolResult),
+                  });
+                  console.log(`✅ Tool ${toolCall.name} executed successfully:`, toolResult);
+                }
+              } catch (error) {
+                console.error(`❌ Tool ${toolCall.name} failed:`, error);
+                if (isRetrievalToolName(toolCall.name)) {
+                  retrievalFetchFailed = true;
+                }
+                toolResults.push({
+                  tool_call_id: toolCall.id,
+                  content: JSON.stringify({ error: error instanceof Error ? error.message : "Unknown error" }),
                 });
               }
             }
 
-            const emitGuardedRetrievalAnswer = (answerText: string) => {
-              flushTechniqueRefusalHoldback();
-              const sourceText = fullResponse || answerText;
-              const finalized = finalizeRetrievalUserAnswer({
-                answerText: sourceText,
-                fetchFailed: retrievalFetchFailed,
-                roundLimitHit: retrievalRoundLimitHit,
-                afterRetrievalAttempt: retrievalIterations > 0 || retrievalAnswerForced,
-                afterForcedAnswerOnlyRetry: retrievalAnswerForced,
-                fetchedAdditionalSources: retrievalIterations > 0,
-              });
-              const visible = techniqueRefusalFilter.consumeComplete(finalized.text);
-              if (visible === fullResponse) {
-                return visible;
-              }
-              if (finalized.usedFallback) {
-                console.warn(
-                  `⚠️ Replacing incomplete retrieval answer with user-facing fallback (${finalized.reason})`
-                );
-              }
-              // Same SSE event: clear any streamed narration, then show the cleaned answer.
-              firstTokenTime = firstTokenTime ?? Date.now();
-              firstByteTime = firstByteTime ?? Date.now();
-              streamingDeadline.touchStreamingActivity();
-              replaceVisibleAnswer(visible, { status: "retrieving_more_sources" });
-              return visible;
-            };
+            if (timingMetrics && isRetrievalRound) {
+              timingMetrics.toolRounds = (Number(timingMetrics.toolRounds) || 0) + 1;
+              timingMetrics.retrievalToolMs =
+                (Number(timingMetrics.retrievalToolMs) || 0) + (Date.now() - toolRoundStart);
+            }
 
-            /** Answer-only recovery so the client never stuck on "Gathering additional sources...". */
-            const runForcedAnswerOnlyTurn = async (reason: string) => {
-              console.warn(`⚠️ Forcing retrieval answer-only turn (${reason})`);
-              retrievalAnswerForced = true;
-              tokenBuffer = "";
-              sendData({ status: "retrieving_more_sources" });
-              const siteTemplate = await getFullTemplate(siteConfig?.siteId || "ananda-public");
+            if (newlyFetchedDocs.length > 0) {
+              result.sourceDocuments = [...(result.sourceDocuments || []), ...newlyFetchedDocs];
+              sendData({ sourceDocs: result.sourceDocuments });
+              if (isRetrievalRound) {
+                retrievalExpansionSucceeded = true;
+              }
+            }
+
+            const toolMessages = toolResults.map(
+              (toolResult) =>
+                new ToolMessage({
+                  content: toolResult.content,
+                  tool_call_id: toolResult.tool_call_id,
+                })
+            );
+            allToolMessages.push(...toolMessages);
+
+            // Geo: no RAG sources (centers only). Retrieval: merge tool docs into context and answer.
+            const anthropicGeoOverride = !isRetrievalRound && isAnthropicModel(modelName);
+            const finalAnswerModelName = anthropicGeoOverride ? GEO_FAST_MODEL : modelName;
+            let nextModel = getChatModel({
+              temperature: anthropicGeoOverride ? 0.3 : temperature,
+              model: finalAnswerModelName,
+              streaming: true,
+              ...(effectivePromptCacheKey ? { promptCacheKey: effectivePromptCacheKey } : {}),
+              ...(serviceTier && !anthropicGeoOverride ? { serviceTier } : {}),
+            });
+            answerModelUsed = finalAnswerModelName;
+
+            // Only allow another retrieval tool round when the last round returned nothing usable,
+            // or when complete_list still needs a full-list search.
+            // If docs arrived on a normal query, force an answer turn.
+            const allowMoreRetrievalTools =
+              isRetrievalRound &&
+              retrievalToolsEnabled &&
+              shouldAllowAnotherRetrievalRound({
+                completeListRequested,
+                newlyFetchedCount: newlyFetchedDocs.length,
+                retrievalIterations,
+                remainingSourceBudget: retrievalToolContext?.remainingSourceBudget ?? 0,
+              });
+
+            if (allowMoreRetrievalTools && typeof nextModel.bindTools === "function") {
+              nextModel = nextModel.bindTools(RETRIEVAL_TOOL_DEFINITIONS) as typeof nextModel;
+            }
+
+            const siteTemplate = await getFullTemplate(siteConfig?.siteId || "ananda-public");
+            let systemPrompt: string;
+            let humanPrompt = sanitizedQuestion;
+            if (isRetrievalRound) {
               const activeFiltersSummary = appendQuoteRoleGuidance(
                 buildActiveFiltersSummaryForGeneration(
                   retrievalActiveFilterPromptData,
@@ -2326,548 +2596,304 @@ export async function setupAndExecuteLanguageModelChain(
                 ),
                 quoteRole
               );
-              const reinvokeMessages = buildRetrievalReinvokeMessages({
+              const reinvoke = buildRetrievalReinvokeMessages({
                 siteTemplate,
                 contextDocs: result.sourceDocuments || [],
                 chatHistory: pastMessages,
                 question: sanitizedQuestion,
                 activeFiltersSummary,
-                allowMoreTools: false,
+                allowMoreTools: allowMoreRetrievalTools,
               });
-              const answerOnlyModel = getChatModel({
-                temperature,
-                model: modelName,
-                streaming: true,
-                ...(effectivePromptCacheKey ? { promptCacheKey: effectivePromptCacheKey } : {}),
-                ...(serviceTier ? { serviceTier } : {}),
-              });
-              answerModelUsed = modelName;
+              systemPrompt = reinvoke.system;
+              humanPrompt = reinvoke.human;
+            } else if (anthropicGeoOverride) {
+              systemPrompt = GEO_ANSWER_SYSTEM_PROMPT;
+            } else if (isCachePromptLayoutEnabled()) {
+              systemPrompt = stripVariablePromptPlaceholders(siteTemplate);
+            } else {
+              systemPrompt = siteTemplate;
+            }
+
+            const hadNativeToolCalls =
+              Array.isArray(currentResponse?.tool_calls) && currentResponse.tool_calls.length > 0;
+            const assistantToolCalls = hadNativeToolCalls
+              ? currentResponse.tool_calls
+              : pendingToolCalls.map((call) => ({
+                  id: call.id,
+                  name: call.name,
+                  args: call.args,
+                  type: "tool_call" as const,
+                }));
+
+            // Fresh answer stream after retrieval tools (first pass usually had tool_calls only).
+            if (isRetrievalRound) {
               techniqueRefusalFilter.reset();
               fullResponse = "";
               tokensStreamed = 0;
               firstTokenTime = null;
               firstByteTime = null;
-              if (timingMetrics) {
-                timingMetrics.answerModelStart = Date.now();
-              }
-              markSpanStart(timingMetrics, "answerModelWait");
-
-              const recoveryMessages = [
-                new SystemMessage(reinvokeMessages.system),
-                new HumanMessage(reinvokeMessages.human),
-              ];
-              let recoveryResponse: any = null;
-              let recoveryBuffered = "";
-              recoveryResponse = await streamHedgedAnswer(
-                answerOnlyModel as unknown as {
-                  stream: (
-                    messages: unknown,
-                    options?: { signal?: AbortSignal }
-                  ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
-                },
-                recoveryMessages,
-                timingMetrics,
-                async (chunk) => {
-                  const text = extractStreamedTextDelta(chunk);
-                  if (text) {
-                    recoveryBuffered += text;
-                  }
-                }
-              );
-              if (!recoveryResponse) {
-                recoveryResponse = await answerOnlyModel.invoke(recoveryMessages);
-                const fallbackText =
-                  typeof recoveryResponse?.content === "string"
-                    ? recoveryResponse.content
-                    : extractStreamedTextDelta(recoveryResponse);
-                if (fallbackText && !recoveryBuffered) {
-                  recoveryBuffered = fallbackText;
-                }
-              }
-              // Never stream a leaked tool call. emitGuardedRetrievalAnswer replaces leftovers.
-              const visibleRecovery = techniqueRefusalFilter.consumeComplete(recoveryBuffered);
-              if (visibleRecovery && !isIncompleteRetrievalAnswer(visibleRecovery)) {
-                emitVisibleAnswerToken(visibleRecovery);
-              } else {
-                fullResponse = visibleRecovery;
-                tokensStreamed = visibleRecovery.length;
-              }
-              currentResponse = recoveryResponse;
-              result.answer = recoveryResponse;
-              pendingToolCalls = [];
-            };
-
-            /** One extra answer-only turn when the first forced retry is still thin. No third pass. */
-            const forceRetrievalAnswerOnly = async (reason: string) => {
-              await runForcedAnswerOnlyTurn(reason);
-              const stripped = stripLeadingRetrievalNarration(fullResponse);
-              if (isIncompleteRetrievalAnswer(stripped) || isForcedRetryAnswerTooThin(stripped)) {
-                await runForcedAnswerOnlyTurn(`${reason}; thin first retry`);
-              }
-            };
-
-            await streamingDeadline.waitWithDeadline(async () => {
-              if (pendingToolCalls.length === 0 && firstPassIsSearchNarration) {
-                // Narration with no tool call: force an answer-only retry so the user
-                // does not see the status line. Do not claim a fetch; none ran.
-                await forceRetrievalAnswerOnly("first-pass search narration with no tool calls");
-                emitGuardedRetrievalAnswer(fullResponse);
-                return;
-              }
-              while (pendingToolCalls.length > 0) {
-                const isRetrievalRound = pendingToolCalls.some((call) => isRetrievalToolName(call.name));
-                if (isRetrievalRound) {
-                  if (!retrievalToolContext || retrievalIterations >= MAX_RETRIEVAL_TOOL_ITERATIONS) {
-                    if (retrievalIterations >= MAX_RETRIEVAL_TOOL_ITERATIONS) {
-                      retrievalRoundLimitHit = true;
-                    }
-                    await forceRetrievalAnswerOnly(
-                      !retrievalToolContext ? "missing retrieval tool context" : "max retrieval iterations"
-                    );
-                    break;
-                  }
-
-                  // Model sometimes emits another tool_call after we already expanded and unbound tools.
-                  // Do not flash status or re-fetch (usually 0 new / all dupes) — answer only.
-                  // complete_list may use the second round to fetch a full list source.
-                  const roundRequestsCompleteList = pendingToolCalls.some(
-                    (call) => call.name === "search_more_sources" && parseCompleteListFlag(call.args)
-                  );
-                  if (roundRequestsCompleteList) {
-                    completeListRequested = true;
-                    retrievalToolContext?.applyCompleteListBudget();
-                    if (timingMetrics) {
-                      timingMetrics.completeListRequested = true;
-                    }
-                  }
-                  if (
-                    shouldSkipFurtherRetrievalAfterExpansion({
-                      expansionSucceeded: retrievalExpansionSucceeded,
-                      completeListRequested,
-                    })
-                  ) {
-                    await forceRetrievalAnswerOnly("sources already expanded; ignoring further tool calls");
-                    break;
-                  }
-
-                  retrievalIterations++;
-                  retrievalRoundHappened = true;
-                  sendData({ status: "retrieving_more_sources" });
-                } else if (iteration >= maxGeoIterations) {
-                  console.warn(`⚠️ Tool execution loop reached max iterations (${maxGeoIterations})`);
-                  break;
-                }
-
-                iteration++;
-                streamingDeadline.touchStreamingActivity();
-                console.log(
-                  `🔧 Tool execution iteration ${iteration}, processing ${pendingToolCalls.length} tool calls`
-                );
-
-                const toolResults: Array<{ tool_call_id: string; content: string }> = [];
-                const newlyFetchedDocs: Document[] = [];
-                const toolRoundStart = Date.now();
-
-                for (const toolCall of pendingToolCalls) {
-                  try {
-                    console.log(`🔧 Executing tool: ${toolCall.name} with args:`, toolCall.args);
-                    if (isRetrievalToolName(toolCall.name)) {
-                      if (!retrievalToolContext) {
-                        throw new Error("Retrieval tool context unavailable");
-                      }
-                      const retrievalResult = await executeRetrievalTool(
-                        toolCall.name,
-                        toolCall.args,
-                        retrievalToolContext
-                      );
-                      if (retrievalResult.ok === false) {
-                        retrievalFetchFailed = true;
-                      }
-                      newlyFetchedDocs.push(...retrievalResult.documents);
-                      toolResults.push({
-                        tool_call_id: toolCall.id,
-                        content: JSON.stringify(retrievalResult.content),
-                      });
-                      console.log(`✅ Retrieval tool ${toolCall.name} executed:`, retrievalResult.content);
-                    } else {
-                      const toolResult = await executeTool(toolCall.name, toolCall.args, request!, {
-                        originalQuestion: sanitizedQuestion,
-                      });
-                      toolResults.push({
-                        tool_call_id: toolCall.id,
-                        content: JSON.stringify(toolResult),
-                      });
-                      console.log(`✅ Tool ${toolCall.name} executed successfully:`, toolResult);
-                    }
-                  } catch (error) {
-                    console.error(`❌ Tool ${toolCall.name} failed:`, error);
-                    if (isRetrievalToolName(toolCall.name)) {
-                      retrievalFetchFailed = true;
-                    }
-                    toolResults.push({
-                      tool_call_id: toolCall.id,
-                      content: JSON.stringify({ error: error instanceof Error ? error.message : "Unknown error" }),
-                    });
-                  }
-                }
-
-                if (timingMetrics && isRetrievalRound) {
-                  timingMetrics.toolRounds = (Number(timingMetrics.toolRounds) || 0) + 1;
-                  timingMetrics.retrievalToolMs =
-                    (Number(timingMetrics.retrievalToolMs) || 0) + (Date.now() - toolRoundStart);
-                }
-
-                if (newlyFetchedDocs.length > 0) {
-                  result.sourceDocuments = [...(result.sourceDocuments || []), ...newlyFetchedDocs];
-                  sendData({ sourceDocs: result.sourceDocuments });
-                  if (isRetrievalRound) {
-                    retrievalExpansionSucceeded = true;
-                  }
-                }
-
-                const toolMessages = toolResults.map(
-                  (toolResult) =>
-                    new ToolMessage({
-                      content: toolResult.content,
-                      tool_call_id: toolResult.tool_call_id,
-                    })
-                );
-                allToolMessages.push(...toolMessages);
-
-                // Geo: no RAG sources (centers only). Retrieval: merge tool docs into context and answer.
-                const anthropicGeoOverride = !isRetrievalRound && isAnthropicModel(modelName);
-                const finalAnswerModelName = anthropicGeoOverride ? GEO_FAST_MODEL : modelName;
-                let nextModel = getChatModel({
-                  temperature: anthropicGeoOverride ? 0.3 : temperature,
-                  model: finalAnswerModelName,
-                  streaming: true,
-                  ...(effectivePromptCacheKey ? { promptCacheKey: effectivePromptCacheKey } : {}),
-                  ...(serviceTier && !anthropicGeoOverride ? { serviceTier } : {}),
-                });
-                answerModelUsed = finalAnswerModelName;
-
-                // Only allow another retrieval tool round when the last round returned nothing usable,
-                // or when complete_list still needs a full-list search.
-                // If docs arrived on a normal query, force an answer turn.
-                const allowMoreRetrievalTools =
-                  isRetrievalRound &&
-                  retrievalToolsEnabled &&
-                  shouldAllowAnotherRetrievalRound({
-                    completeListRequested,
-                    newlyFetchedCount: newlyFetchedDocs.length,
-                    retrievalIterations,
-                    remainingSourceBudget: retrievalToolContext?.remainingSourceBudget ?? 0,
-                  });
-
-                if (allowMoreRetrievalTools && typeof nextModel.bindTools === "function") {
-                  nextModel = nextModel.bindTools(RETRIEVAL_TOOL_DEFINITIONS) as typeof nextModel;
-                }
-
-                const siteTemplate = await getFullTemplate(siteConfig?.siteId || "ananda-public");
-                let systemPrompt: string;
-                let humanPrompt = sanitizedQuestion;
-                if (isRetrievalRound) {
-                  const activeFiltersSummary = appendQuoteRoleGuidance(
-                    buildActiveFiltersSummaryForGeneration(
-                      retrievalActiveFilterPromptData,
-                      (result.sourceDocuments?.length ?? 0) === 0,
-                      { isDraftingQuery }
-                    ),
-                    quoteRole
-                  );
-                  const reinvoke = buildRetrievalReinvokeMessages({
-                    siteTemplate,
-                    contextDocs: result.sourceDocuments || [],
-                    chatHistory: pastMessages,
-                    question: sanitizedQuestion,
-                    activeFiltersSummary,
-                    allowMoreTools: allowMoreRetrievalTools,
-                  });
-                  systemPrompt = reinvoke.system;
-                  humanPrompt = reinvoke.human;
-                } else if (anthropicGeoOverride) {
-                  systemPrompt = GEO_ANSWER_SYSTEM_PROMPT;
-                } else if (isCachePromptLayoutEnabled()) {
-                  systemPrompt = stripVariablePromptPlaceholders(siteTemplate);
-                } else {
-                  systemPrompt = siteTemplate;
-                }
-
-                const hadNativeToolCalls =
-                  Array.isArray(currentResponse?.tool_calls) && currentResponse.tool_calls.length > 0;
-                const assistantToolCalls = hadNativeToolCalls
-                  ? currentResponse.tool_calls
-                  : pendingToolCalls.map((call) => ({
-                      id: call.id,
-                      name: call.name,
-                      args: call.args,
-                      type: "tool_call" as const,
-                    }));
-
-                // Fresh answer stream after retrieval tools (first pass usually had tool_calls only).
-                if (isRetrievalRound) {
-                  techniqueRefusalFilter.reset();
-                  fullResponse = "";
-                  tokensStreamed = 0;
-                  firstTokenTime = null;
-                  firstByteTime = null;
-                  tokenBuffer = "";
-                }
-
-                if (timingMetrics) {
-                  timingMetrics.answerModelStart = Date.now();
-                }
-                markSpanStart(timingMetrics, "answerModelWait");
-
-                const messages = [
-                  new SystemMessage(systemPrompt),
-                  new HumanMessage(humanPrompt),
-                  new AIMessage({
-                    content:
-                      hadNativeToolCalls && typeof currentResponse?.content === "string" ? currentResponse.content : "",
-                    tool_calls: assistantToolCalls,
-                  }),
-                  ...allToolMessages,
-                ];
-
-                // Buffer every retrieval follow-up stream so leaked tool text never hits the client.
-                const bufferRetrievalFollowUp = isRetrievalRound;
-
-                let toolResponse: any = null;
-                let bufferedAnswer = "";
-                toolResponse = await streamHedgedAnswer(
-                  nextModel as unknown as {
-                    stream: (messages: unknown, options?: { signal?: AbortSignal }) => AsyncIterable<unknown>;
-                  },
-                  messages,
-                  timingMetrics,
-                  async (chunk) => {
-                    const text = extractStreamedTextDelta(chunk);
-                    if (!text) {
-                      return;
-                    }
-                    if (bufferRetrievalFollowUp) {
-                      bufferedAnswer += text;
-                      return;
-                    }
-                    emitVisibleAnswerToken(text);
-                  }
-                );
-
-                if (!toolResponse) {
-                  toolResponse = await nextModel.invoke(messages);
-                  const fallbackText =
-                    typeof toolResponse?.content === "string"
-                      ? toolResponse.content
-                      : extractStreamedTextDelta(toolResponse);
-                  if (fallbackText) {
-                    if (bufferRetrievalFollowUp) {
-                      if (!bufferedAnswer) {
-                        bufferedAnswer = fallbackText;
-                      }
-                    } else if (!fullResponse) {
-                      emitVisibleAnswerToken(fallbackText);
-                    }
-                  }
-                }
-
-                currentResponse = toolResponse;
-                pendingToolCalls = extractGeoToolCalls(currentResponse);
-
-                if (bufferRetrievalFollowUp) {
-                  const hasFurtherRetrievalCalls = pendingToolCalls.some((call) => isRetrievalToolName(call.name));
-                  if (hasFurtherRetrievalCalls && allowMoreRetrievalTools) {
-                    continue;
-                  }
-                  const usableAnswer = stripLeadingRetrievalNarration(bufferedAnswer);
-                  if (
-                    hasFurtherRetrievalCalls ||
-                    isIncompleteRetrievalAnswer(usableAnswer) ||
-                    isForcedRetryAnswerTooThin(usableAnswer)
-                  ) {
-                    console.warn(
-                      `⚠️ Discarding incomplete post-retrieval answer (${bufferedAnswer.length} chars); forcing answer-only recovery`
-                    );
-                    await forceRetrievalAnswerOnly(
-                      hasFurtherRetrievalCalls
-                        ? "answer-only turn still requested tools"
-                        : "incomplete/leaked tool answer after expansion"
-                    );
-                    break;
-                  }
-                  if (usableAnswer) {
-                    emitVisibleAnswerToken(usableAnswer);
-                  }
-                }
-
-                console.log(`✅ Tool response received for iteration ${iteration}`);
-              }
-
-              // Safety net: empty answer or leaked tool JSON / search narration after retrieval rounds.
-              if (
-                retrievalIterations > 0 &&
-                !retrievalAnswerForced &&
-                (isIncompleteRetrievalAnswer(fullResponse) || isForcedRetryAnswerTooThin(fullResponse))
-              ) {
-                await forceRetrievalAnswerOnly(
-                  fullResponse.trim() ? "loop ended with incomplete retrieval answer" : "loop ended with empty answer"
-                );
-              }
-
-              emitGuardedRetrievalAnswer(fullResponse);
-
-              result.answer = currentResponse;
-              console.log(`✅ Tool execution loop completed after ${iteration} iterations`);
-            });
-            markSpanEnd(timingMetrics, "retrievalTool");
-          }
-
-          // Final answer message (first pass if no tools; post-tool / recovery turn otherwise).
-          applyProviderUsageToTimingMetrics(timingMetrics, result.answer);
-
-          if (
-            result.answer &&
-            result.answer.content &&
-            typeof result.answer.content === "string" &&
-            result.answer.content.includes("I don't have any specific information")
-          ) {
-            const modelInfoForWarning = siteConfig?.modelName || modelName || "unknown"; // Get model name
-            const warningMsg = `Warning: AI response from model ${modelInfoForWarning} indicates no relevant information was found for question: "${sanitizedQuestion.substring(0, 100)}..."`;
-            console.warn(warningMsg);
-          }
-
-          const finalTiming: Partial<TimingMetrics> = {};
-          const streamRate = computeStreamRate({
-            completionTokens: Number(timingMetrics?.completionTokens) || 0,
-            firstTokenTime: firstByteTime,
-            lastTokenTime: typeof timingMetrics?.lastTokenTime === "number" ? timingMetrics.lastTokenTime : undefined,
-            tokenChunkCount: Number(timingMetrics?.tokenChunkCount) || 0,
-          });
-          if (startTime) {
-            finalTiming.totalTime = Date.now() - startTime;
-            if (firstByteTime) {
-              finalTiming.ttfb = firstByteTime - startTime;
-              finalTiming.tokensPerSecond = streamRate.tokensPerSecond;
+              tokenBuffer = "";
             }
-          }
-          finalTiming.totalTokens = Number(timingMetrics?.completionTokens) || 0;
-          if (typeof timingMetrics?.firstTokenGenerated === "number") {
-            finalTiming.firstTokenGenerated = timingMetrics.firstTokenGenerated;
-          } else if (firstTokenTime) {
-            finalTiming.firstTokenGenerated = firstTokenTime;
-          }
-          if (timingMetrics) {
-            finalTiming.toolRounds = Number(timingMetrics.toolRounds) || 0;
-            finalTiming.retrievalToolMs = Number(timingMetrics.retrievalToolMs) || 0;
-          }
 
-          // Flush leftover first-pass tokens only when no retrieval follow-up already replaced them.
-          if (tokenBuffer.length > 0 && isIncompleteRetrievalAnswer(tokenBuffer) && fullResponse.trim()) {
-            tokenBuffer = "";
-          }
-          if (tokenBuffer.length > 0) {
-            // Check for marker one final time
-            const trimmedBuffer = tokenBuffer.trimStart();
-            if (trimmedBuffer.startsWith(NO_SOURCES_MARKER)) {
-              _suppressSources = true;
-              tokenBuffer = trimmedBuffer.slice(NO_SOURCES_MARKER.length).replace(/^\n+/, "");
-              sendData({ sourceDocs: [], suppressSources: true });
-              console.log("🔇 Sources suppressed - AI indicated answer came from system prompt only");
-            }
-            if (tokenBuffer.length > 0) {
-              emitVisibleAnswerToken(tokenBuffer);
-            }
-            tokenBuffer = "";
-            markerChecked = true;
-          }
-
-          flushTechniqueRefusalHoldback();
-
-          // Drop pre-tool / mid-tool status sentences so they are not shown or saved.
-          // If the leftover text is still only narration, replace it. Do not save it.
-          const cleanedAnswer = stripLeadingRetrievalNarration(fullResponse);
-          const strippedThenThin = isStrippedRemainderTooThin(fullResponse, cleanedAnswer);
-          if (cleanedAnswer !== fullResponse && cleanedAnswer.trim()) {
-            const finalized = finalizeRetrievalUserAnswer({
-              answerText: fullResponse,
-              afterRetrievalAttempt:
-                retrievalRoundHappened && (isIncompleteRetrievalAnswer(cleanedAnswer) || strippedThenThin),
-              fetchedAdditionalSources: retrievalRoundHappened,
-            });
-            replaceVisibleAnswer(finalized.text, { status: "retrieving_more_sources" });
-          } else if (retrievalToolsEnabled && retrievalRoundHappened && isIncompleteRetrievalAnswer(fullResponse)) {
-            const finalized = finalizeRetrievalUserAnswer({
-              answerText: fullResponse,
-              afterRetrievalAttempt: true,
-              fetchedAdditionalSources: true,
-            });
-            if (finalized.usedFallback) {
-              sendData({ status: "retrieving_more_sources" });
-              replaceVisibleAnswer(finalized.text);
-            }
-          }
-
-          const withoutQuotedTitles = stripQuotedTitlesFromAttributionLines(fullResponse);
-          if (withoutQuotedTitles !== fullResponse) {
-            replaceVisibleAnswer(withoutQuotedTitles, { status: "retrieving_more_sources" });
-          }
-
-          // Use the streamed fullResponse as the authoritative answer since it's what was sent to the frontend
-          // result.sourceDocuments are the correctly filtered documents from makeChain.
-          // result.question is the restated question from the chain
-          // Do not fall back to first-pass tool narration after a retrieval attempt.
-          const fallbackAnswerContent =
-            result.answer && typeof result.answer.content === "string"
-              ? stripLeadingRetrievalNarration(result.answer.content)
-              : "";
-          if (!fullResponse.trim() && fallbackAnswerContent && !isIncompleteRetrievalAnswer(fallbackAnswerContent)) {
-            fullResponse = techniqueRefusalFilter.consumeComplete(fallbackAnswerContent);
-            tokensStreamed = fullResponse.length;
-          } else {
-            fullResponse = techniqueRefusalFilter.consumeComplete(fullResponse);
-          }
-
-          sendData({ done: true, timing: finalTiming });
-
-          // Location queries and technique refusals skip Go deeper/broader/daily-life pills.
-          let suggestionsPromise: Promise<TypedSuggestion[]> = Promise.resolve([]);
-          const techniqueRefusalSignal = { isTechniqueRefusal: techniqueRefusalFilter.isTechniqueRefusal() };
-          if (!isLocationQuery && !techniqueRefusalSignal.isTechniqueRefusal) {
             if (timingMetrics) {
-              timingMetrics.suggestionsGenerationStart = Date.now();
+              timingMetrics.answerModelStart = Date.now();
+            }
+            markSpanStart(timingMetrics, "answerModelWait");
+
+            const messages = [
+              new SystemMessage(systemPrompt),
+              new HumanMessage(humanPrompt),
+              new AIMessage({
+                content:
+                  hadNativeToolCalls && typeof currentResponse?.content === "string" ? currentResponse.content : "",
+                tool_calls: assistantToolCalls,
+              }),
+              ...allToolMessages,
+            ];
+
+            // Buffer every retrieval follow-up stream so leaked tool text never hits the client.
+            const bufferRetrievalFollowUp = isRetrievalRound;
+
+            let toolResponse: any = null;
+            let bufferedAnswer = "";
+            toolResponse = await streamHedgedAnswer(
+              nextModel as unknown as {
+                stream: (messages: unknown, options?: { signal?: AbortSignal }) => AsyncIterable<unknown>;
+              },
+              messages,
+              timingMetrics,
+              async (chunk) => {
+                const text = extractStreamedTextDelta(chunk);
+                if (!text) {
+                  return;
+                }
+                if (bufferRetrievalFollowUp) {
+                  bufferedAnswer += text;
+                  return;
+                }
+                emitVisibleAnswerToken(text);
+              }
+            );
+
+            if (!toolResponse) {
+              toolResponse = await nextModel.invoke(messages);
+              const fallbackText =
+                typeof toolResponse?.content === "string"
+                  ? toolResponse.content
+                  : extractStreamedTextDelta(toolResponse);
+              if (fallbackText) {
+                if (bufferRetrievalFollowUp) {
+                  if (!bufferedAnswer) {
+                    bufferedAnswer = fallbackText;
+                  }
+                } else if (!fullResponse) {
+                  emitVisibleAnswerToken(fallbackText);
+                }
+              }
             }
 
-            suggestionsPromise = generateFollowUpSuggestions(
-              sanitizedQuestion,
-              fullResponse,
-              history,
-              result.sourceDocuments,
-              siteConfig?.siteId,
-              siteConfig?.enableApplySuggestions ?? false
-            )
-              .catch((error) => {
-                console.error("Suggestion generation failed:", error);
-                return [];
-              })
-              .finally(() => {
-                if (timingMetrics) {
-                  timingMetrics.suggestionsGenerationComplete = Date.now();
-                }
-              });
+            currentResponse = toolResponse;
+            pendingToolCalls = extractGeoToolCalls(currentResponse);
+
+            if (bufferRetrievalFollowUp) {
+              const hasFurtherRetrievalCalls = pendingToolCalls.some((call) => isRetrievalToolName(call.name));
+              if (hasFurtherRetrievalCalls && allowMoreRetrievalTools) {
+                continue;
+              }
+              const usableAnswer = stripLeadingRetrievalNarration(bufferedAnswer);
+              if (
+                hasFurtherRetrievalCalls ||
+                isIncompleteRetrievalAnswer(usableAnswer) ||
+                isForcedRetryAnswerTooThin(usableAnswer)
+              ) {
+                console.warn(
+                  `⚠️ Discarding incomplete post-retrieval answer (${bufferedAnswer.length} chars); forcing answer-only recovery`
+                );
+                await forceRetrievalAnswerOnly(
+                  hasFurtherRetrievalCalls
+                    ? "answer-only turn still requested tools"
+                    : "incomplete/leaked tool answer after expansion"
+                );
+                break;
+              }
+              if (usableAnswer) {
+                emitVisibleAnswerToken(usableAnswer);
+              }
+            }
+
+            console.log(`✅ Tool response received for iteration ${iteration}`);
           }
 
-          return {
-            fullResponse,
-            finalDocs: result.sourceDocuments,
-            restatedQuestion: result.question,
-            suggestionsPromise,
-            model: answerModelUsed, // Actual execution model (may be GEO_FAST_MODEL for Anthropic geo)
-            temperature: temperature, // Return the temperature used
-            isLocationQuery,
-          };
-        },
-      })
-    );
+          // Safety net: empty answer or leaked tool JSON / search narration after retrieval rounds.
+          if (
+            retrievalIterations > 0 &&
+            !retrievalAnswerForced &&
+            (isIncompleteRetrievalAnswer(fullResponse) || isForcedRetryAnswerTooThin(fullResponse))
+          ) {
+            await forceRetrievalAnswerOnly(
+              fullResponse.trim() ? "loop ended with incomplete retrieval answer" : "loop ended with empty answer"
+            );
+          }
+
+          emitGuardedRetrievalAnswer(fullResponse);
+
+          result.answer = currentResponse;
+          console.log(`✅ Tool execution loop completed after ${iteration} iterations`);
+        });
+        markSpanEnd(timingMetrics, "retrievalTool");
+      }
+
+      // Final answer message (first pass if no tools; post-tool / recovery turn otherwise).
+      applyProviderUsageToTimingMetrics(timingMetrics, result.answer);
+
+      if (
+        result.answer &&
+        result.answer.content &&
+        typeof result.answer.content === "string" &&
+        result.answer.content.includes("I don't have any specific information")
+      ) {
+        const modelInfoForWarning = siteConfig?.modelName || modelName || "unknown"; // Get model name
+        const warningMsg = `Warning: AI response from model ${modelInfoForWarning} indicates no relevant information was found for question: "${sanitizedQuestion.substring(0, 100)}..."`;
+        console.warn(warningMsg);
+      }
+
+      const finalTiming: Partial<TimingMetrics> = {};
+      const streamRate = computeStreamRate({
+        completionTokens: Number(timingMetrics?.completionTokens) || 0,
+        firstTokenTime: firstByteTime,
+        lastTokenTime:
+          typeof timingMetrics?.lastTokenTime === "number" ? timingMetrics.lastTokenTime : undefined,
+        tokenChunkCount: Number(timingMetrics?.tokenChunkCount) || 0,
+      });
+      if (startTime) {
+        finalTiming.totalTime = Date.now() - startTime;
+        if (firstByteTime) {
+          finalTiming.ttfb = firstByteTime - startTime;
+          finalTiming.tokensPerSecond = streamRate.tokensPerSecond;
+        }
+      }
+      finalTiming.totalTokens = Number(timingMetrics?.completionTokens) || 0;
+      if (typeof timingMetrics?.firstTokenGenerated === "number") {
+        finalTiming.firstTokenGenerated = timingMetrics.firstTokenGenerated;
+      } else if (firstTokenTime) {
+        finalTiming.firstTokenGenerated = firstTokenTime;
+      }
+      if (timingMetrics) {
+        finalTiming.toolRounds = Number(timingMetrics.toolRounds) || 0;
+        finalTiming.retrievalToolMs = Number(timingMetrics.retrievalToolMs) || 0;
+      }
+
+      // Flush leftover first-pass tokens only when no retrieval follow-up already replaced them.
+      if (tokenBuffer.length > 0 && isIncompleteRetrievalAnswer(tokenBuffer) && fullResponse.trim()) {
+        tokenBuffer = "";
+      }
+      if (tokenBuffer.length > 0) {
+        // Check for marker one final time
+        const trimmedBuffer = tokenBuffer.trimStart();
+        if (trimmedBuffer.startsWith(NO_SOURCES_MARKER)) {
+          _suppressSources = true;
+          tokenBuffer = trimmedBuffer.slice(NO_SOURCES_MARKER.length).replace(/^\n+/, "");
+          sendData({ sourceDocs: [], suppressSources: true });
+          console.log("🔇 Sources suppressed - AI indicated answer came from system prompt only");
+        }
+        if (tokenBuffer.length > 0) {
+          emitVisibleAnswerToken(tokenBuffer);
+        }
+        tokenBuffer = "";
+        markerChecked = true;
+      }
+
+      flushTechniqueRefusalHoldback();
+
+      // Drop pre-tool / mid-tool status sentences so they are not shown or saved.
+      // If the leftover text is still only narration, replace it. Do not save it.
+      const cleanedAnswer = stripLeadingRetrievalNarration(fullResponse);
+      const strippedThenThin = isStrippedRemainderTooThin(fullResponse, cleanedAnswer);
+      if (cleanedAnswer !== fullResponse && cleanedAnswer.trim()) {
+        const finalized = finalizeRetrievalUserAnswer({
+          answerText: fullResponse,
+          afterRetrievalAttempt:
+            retrievalRoundHappened &&
+            (isIncompleteRetrievalAnswer(cleanedAnswer) || strippedThenThin),
+          fetchedAdditionalSources: retrievalRoundHappened,
+        });
+        replaceVisibleAnswer(finalized.text, { status: "retrieving_more_sources" });
+      } else if (
+        retrievalToolsEnabled &&
+        retrievalRoundHappened &&
+        isIncompleteRetrievalAnswer(fullResponse)
+      ) {
+        const finalized = finalizeRetrievalUserAnswer({
+          answerText: fullResponse,
+          afterRetrievalAttempt: true,
+          fetchedAdditionalSources: true,
+        });
+        if (finalized.usedFallback) {
+          sendData({ status: "retrieving_more_sources" });
+          replaceVisibleAnswer(finalized.text);
+        }
+      }
+
+      const withoutQuotedTitles = stripQuotedTitlesFromAttributionLines(fullResponse);
+      if (withoutQuotedTitles !== fullResponse) {
+        replaceVisibleAnswer(withoutQuotedTitles, { status: "retrieving_more_sources" });
+      }
+
+      // Use the streamed fullResponse as the authoritative answer since it's what was sent to the frontend
+      // result.sourceDocuments are the correctly filtered documents from makeChain.
+      // result.question is the restated question from the chain
+      // Do not fall back to first-pass tool narration after a retrieval attempt.
+      const fallbackAnswerContent =
+        result.answer && typeof result.answer.content === "string"
+          ? stripLeadingRetrievalNarration(result.answer.content)
+          : "";
+      if (!fullResponse.trim() && fallbackAnswerContent && !isIncompleteRetrievalAnswer(fallbackAnswerContent)) {
+        fullResponse = techniqueRefusalFilter.consumeComplete(fallbackAnswerContent);
+        tokensStreamed = fullResponse.length;
+      } else {
+        fullResponse = techniqueRefusalFilter.consumeComplete(fullResponse);
+      }
+
+      sendData({ done: true, timing: finalTiming });
+
+      // Location queries and technique refusals skip Go deeper/broader/daily-life pills.
+      let suggestionsPromise: Promise<TypedSuggestion[]> = Promise.resolve([]);
+      const techniqueRefusalSignal = { isTechniqueRefusal: techniqueRefusalFilter.isTechniqueRefusal() };
+      if (!isLocationQuery && !techniqueRefusalSignal.isTechniqueRefusal) {
+        if (timingMetrics) {
+          timingMetrics.suggestionsGenerationStart = Date.now();
+        }
+
+        suggestionsPromise = generateFollowUpSuggestions(
+          sanitizedQuestion,
+          fullResponse,
+          history,
+          result.sourceDocuments,
+          siteConfig?.siteId,
+          siteConfig?.enableApplySuggestions ?? false
+        )
+          .catch((error) => {
+            console.error("Suggestion generation failed:", error);
+            return [];
+          })
+          .finally(() => {
+            if (timingMetrics) {
+              timingMetrics.suggestionsGenerationComplete = Date.now();
+            }
+          });
+      }
+
+      return {
+        fullResponse,
+        finalDocs: result.sourceDocuments,
+        restatedQuestion: result.question,
+        suggestionsPromise,
+        model: answerModelUsed, // Actual execution model (may be GEO_FAST_MODEL for Anthropic geo)
+        temperature: temperature, // Return the temperature used
+        isLocationQuery,
+      };
+      },
+    }));
   } catch (error) {
     if (tokensStreamed > 0) {
       console.error("Operation failed after streaming began. Cannot retry without corrupting response.");

@@ -202,7 +202,10 @@ describe("makeChain", () => {
     }),
   ];
 
-  function createScoredVectorStoreMock(docs: Document[], options?: { scores?: number[]; withScoreError?: Error }) {
+  function createScoredVectorStoreMock(
+    docs: Document[],
+    options?: { scores?: number[]; withScoreError?: Error }
+  ) {
     const pairs: Array<[Document, number]> = docs.map((doc, index) => [doc, options?.scores?.[index] ?? 0.9]);
     return {
       similaritySearch: jest.fn().mockResolvedValue(docs),
@@ -404,6 +407,7 @@ describe("makeChain", () => {
 
     // Add OpenAI API key for model initialization
     process.env.OPENAI_API_KEY = "test-key";
+    process.env.SPEC_RETRIEVAL_MODE = "off";
 
     // Reset and configure the mocked ChatOpenAI
     (ChatOpenAI as unknown as jest.Mock).mockReset();
@@ -748,7 +752,9 @@ describe("makeChain", () => {
       question: 'Find this quotation: "Keep the heart open when the mind is busy with plans."',
       chat_history: history,
     });
-    expect(passageRewrite).toBe('Find this quotation: "Keep the heart open when the mind is busy with plans."');
+    expect(passageRewrite).toBe(
+      'Find this quotation: "Keep the heart open when the mind is busy with plans."'
+    );
   });
 
   test("should search the rephrased question for a title-quoting follow-up", async () => {
@@ -785,7 +791,9 @@ describe("makeChain", () => {
       chat_history: history,
     });
 
-    const searchQueries = mockRetriever.vectorStore.similaritySearchWithScore.mock.calls.map((call) => call[0]);
+    const searchQueries = mockRetriever.vectorStore.similaritySearchWithScore.mock.calls.map(
+      (call) => call[0]
+    );
     expect(searchQueries.length).toBeGreaterThan(0);
     expect(searchQueries.every((query) => query === "Converted standalone question")).toBe(true);
     expect(searchQueries).not.toContain(original);
@@ -825,7 +833,9 @@ describe("makeChain", () => {
       chat_history: history,
     });
 
-    const searchQueries = mockRetriever.vectorStore.similaritySearchWithScore.mock.calls.map((call) => call[0]);
+    const searchQueries = mockRetriever.vectorStore.similaritySearchWithScore.mock.calls.map(
+      (call) => call[0]
+    );
     expect(searchQueries.length).toBeGreaterThan(0);
     expect(searchQueries.every((query) => query === "Converted standalone question")).toBe(true);
     expect(searchQueries).not.toContain(original);
@@ -866,7 +876,9 @@ describe("makeChain", () => {
       chat_history: history,
     });
 
-    const searchQueries = mockRetriever.vectorStore.similaritySearchWithScore.mock.calls.map((call) => call[0]);
+    const searchQueries = mockRetriever.vectorStore.similaritySearchWithScore.mock.calls.map(
+      (call) => call[0]
+    );
     expect(searchQueries.length).toBeGreaterThan(0);
     expect(searchQueries.every((query) => query === passage)).toBe(true);
   });
@@ -2825,7 +2837,9 @@ describe("makeChain", () => {
           if (JSON.stringify(filter ?? {}).includes("library1")) {
             return Promise.reject(new Error("Library1 retrieval failed"));
           }
-          return Promise.resolve(mockDocuments.map((doc, index) => [doc, 0.9 - index * 0.05] as [Document, number]));
+          return Promise.resolve(
+            mockDocuments.map((doc, index) => [doc, 0.9 - index * 0.05] as [Document, number])
+          );
         }),
       },
     } as any;
@@ -3404,10 +3418,7 @@ describe("makeChain", () => {
       const sendData = jest.fn();
       const siteConfig = { ...mockSiteConfig, minRetrievalScore: 0.5, includedLibraries: [] };
       const titleFilter = {
-        $and: [
-          { type: { $in: ["text"] } },
-          { title: { $eq: "The Bible:: New Testament:: Book of Matthew:: Chapter 5" } },
-        ],
+        $and: [{ type: { $in: ["text"] } }, { title: { $eq: "The Bible:: New Testament:: Book of Matthew:: Chapter 5" } }],
       };
 
       await makeChain(
@@ -3858,11 +3869,9 @@ describe("makeChain", () => {
     }
 
     async function laterSearchMoreFilter(capturedFilter: Record<string, unknown> | undefined) {
-      const laterSearch = jest
-        .fn()
-        .mockResolvedValue([
-          [{ pageContent: "synthetic extra hit", metadata: { title: "Extra" }, id: "extra-1" }, 0.8],
-        ]);
+      const laterSearch = jest.fn().mockResolvedValue([
+        [{ pageContent: "synthetic extra hit", metadata: { title: "Extra" }, id: "extra-1" }, 0.8],
+      ]);
       const ctx = new RetrievalToolContext({
         pineconeIndex: { listPaginated: jest.fn(), fetch: jest.fn() },
         vectorStore: { similaritySearchWithScore: laterSearch },
@@ -3883,7 +3892,11 @@ describe("makeChain", () => {
       });
       const similaritySearchWithScore = authorFilterSearchMock([[ashaDoc, 0.9]], []);
       const capture: RetrievalCapture = {};
-      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, capture);
+      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(
+        similaritySearchWithScore,
+        question,
+        capture
+      );
 
       expect(sendData).not.toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).toHaveBeenCalled();
@@ -4106,12 +4119,7 @@ describe("makeChain", () => {
     it("retries preferred Yogananda hits that only match yoga inside the author name", async () => {
       const kitchenDoc = new Document({
         pageContent: "Kitchen notes and a cooking class schedule.",
-        metadata: {
-          library: "library1",
-          source: "kitchen",
-          author: "Paramhansa Yogananda",
-          title: "Yogananda kitchen notes",
-        },
+        metadata: { library: "library1", source: "kitchen", author: "Paramhansa Yogananda", title: "Yogananda kitchen notes" },
       });
       const broaderDoc = new Document({
         pageContent: "Other teachers describe yoga practice.",
@@ -4137,12 +4145,7 @@ describe("makeChain", () => {
     it("retries preferred Kriyananda hits that only match kriya inside the author name", async () => {
       const kitchenDoc = new Document({
         pageContent: "Kitchen notes and a cooking class schedule.",
-        metadata: {
-          library: "library1",
-          source: "kitchen",
-          author: "Swami Kriyananda",
-          title: "Kriyananda kitchen notes",
-        },
+        metadata: { library: "library1", source: "kitchen", author: "Swami Kriyananda", title: "Kriyananda kitchen notes" },
       });
       const broaderDoc = new Document({
         pageContent: "Other teachers describe kriya practice.",
@@ -4370,7 +4373,11 @@ describe("makeChain", () => {
       });
       const similaritySearchWithScore = authorFilterSearchMock([[jyotishDoc, 0.88]], []);
       const capture: RetrievalCapture = {};
-      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, capture);
+      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(
+        similaritySearchWithScore,
+        question,
+        capture
+      );
 
       expect(sendData).not.toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).toHaveBeenCalledTimes(1);
@@ -4420,7 +4427,11 @@ describe("makeChain", () => {
       const similaritySearchWithScore = jest.fn().mockResolvedValue([]);
       expect(await hasLocationIntentAsync(question)).toBe(true);
 
-      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, {});
+      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(
+        similaritySearchWithScore,
+        question,
+        {}
+      );
 
       expect(sendData).toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).not.toHaveBeenCalled();
@@ -4434,7 +4445,11 @@ describe("makeChain", () => {
       const similaritySearchWithScore = jest.fn().mockResolvedValue([]);
       expect(await hasLocationIntentAsync(question)).toBe(true);
 
-      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, {});
+      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(
+        similaritySearchWithScore,
+        question,
+        {}
+      );
 
       expect(sendData).toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).not.toHaveBeenCalled();
@@ -4447,7 +4462,11 @@ describe("makeChain", () => {
       const question = "Only Asha's centers in Portland";
       const similaritySearchWithScore = jest.fn().mockResolvedValue([]);
 
-      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, {});
+      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(
+        similaritySearchWithScore,
+        question,
+        {}
+      );
 
       expect(sendData).toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).not.toHaveBeenCalled();
@@ -4460,7 +4479,11 @@ describe("makeChain", () => {
       const question = "Find only Asha-led groups in Seattle";
       const similaritySearchWithScore = jest.fn().mockResolvedValue([]);
 
-      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, {});
+      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(
+        similaritySearchWithScore,
+        question,
+        {}
+      );
 
       expect(sendData).toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).not.toHaveBeenCalled();
@@ -4478,7 +4501,11 @@ describe("makeChain", () => {
       const similaritySearchWithScore = authorFilterSearchMock([[ashaDoc, 0.9]], []);
       const capture: RetrievalCapture = {};
 
-      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, capture);
+      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(
+        similaritySearchWithScore,
+        question,
+        capture
+      );
 
       expect(sendData).not.toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).toHaveBeenCalled();
@@ -4540,7 +4567,11 @@ describe("makeChain", () => {
       const similaritySearchWithScore = jest.fn().mockResolvedValue([]);
       expect(await hasLocationIntentAsync(question)).toBe(true);
 
-      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, {});
+      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(
+        similaritySearchWithScore,
+        question,
+        {}
+      );
 
       expect(sendData).toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).not.toHaveBeenCalled();
@@ -4582,9 +4613,12 @@ describe("makeChain", () => {
 
       expect(await hasLocationIntentAsync(question)).toBe(true);
 
-      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, capture, {
-        portland: "Portland Teacher",
-      });
+      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(
+        similaritySearchWithScore,
+        question,
+        capture,
+        { portland: "Portland Teacher" }
+      );
 
       expect(sendData).not.toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(JSON.stringify(similaritySearchWithScore.mock.calls[0][2])).toContain('"$eq":"Portland Teacher"');
@@ -5116,6 +5150,7 @@ describe("makeChain", () => {
       });
     });
 
+
     it("does not bind geo tools for an invitation draft that names a center", async () => {
       const bindTools = jest.fn().mockReturnThis();
       (getChatModel as unknown as jest.Mock).mockImplementation(() => ({
@@ -5275,10 +5310,16 @@ describe("runStandardRetrieval library allocation", () => {
 
   test("real weights still issue per-library Pinecone queries with the prior quotas", async () => {
     const retriever = mockRetriever();
-    await runStandardRetrieval(retriever as any, "What is meditation?", 6, undefined, [
-      { name: "ananda.org", weight: 67 },
-      { name: "Crystal Clarity", weight: 33 },
-    ]);
+    await runStandardRetrieval(
+      retriever as any,
+      "What is meditation?",
+      6,
+      undefined,
+      [
+        { name: "ananda.org", weight: 67 },
+        { name: "Crystal Clarity", weight: 33 },
+      ]
+    );
 
     expect(retriever.vectorStore.similaritySearchWithScore).toHaveBeenCalledTimes(2);
     const calls = retriever.vectorStore.similaritySearchWithScore.mock.calls;
