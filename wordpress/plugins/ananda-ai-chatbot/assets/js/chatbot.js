@@ -48,6 +48,58 @@ if (typeof window !== "undefined") {
   window.aichatbotBuildErrorEmailPayload = buildErrorEmailPayload;
 }
 
+/**
+ * Apply one SSE answer frame to the widget buffer.
+ * A frame with replace=true sets the text to the token. It does not append.
+ * A retrieving_more_sources status also clears the buffer.
+ * Unknown status and unknown fields are ignored.
+ * Zero-leak rule: use replace only when the client has no visible answer prose yet.
+ */
+function applyWidgetAnswerFrame(accumulatedResponse, jsonData) {
+  var next = typeof accumulatedResponse === "string" ? accumulatedResponse : "";
+  if (jsonData && (jsonData.replace === true || jsonData.status === "retrieving_more_sources")) {
+    next = "";
+  }
+  if (jsonData && typeof jsonData.token === "string" && jsonData.token) {
+    next += jsonData.token;
+  }
+  return next;
+}
+
+function shouldRedraw(jsonData) {
+  if (!jsonData) {
+    return false;
+  }
+  if (jsonData.status === "retrieving_more_sources") {
+    return true;
+  }
+  if (jsonData.replace === true) {
+    return true;
+  }
+  if (typeof jsonData.token === "string" && jsonData.token) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Apply one SSE answer frame and render markdown once.
+ * Do not render twice for a replace+token frame.
+ */
+function renderWidgetAnswerFrame(accumulatedResponse, jsonData, renderMarkdown) {
+  var next = applyWidgetAnswerFrame(accumulatedResponse, jsonData);
+  var html = null;
+  if (shouldRedraw(jsonData) && typeof renderMarkdown === "function") {
+    html = renderMarkdown(next);
+  }
+  return { accumulatedResponse: next, html: html };
+}
+
+if (typeof window !== "undefined") {
+  window.aichatbotApplyWidgetAnswerFrame = applyWidgetAnswerFrame;
+  window.aichatbotRenderWidgetAnswerFrame = renderWidgetAnswerFrame;
+}
+
 function initChatbot() {
   // A JS-delay optimizer (e.g. FlyingPress) can replay this script; never
   // initialize twice or we'd build duplicate UI and event listeners.
@@ -1319,8 +1371,8 @@ function initChatbot() {
         );
       }
 
-      function buildChatRequestBody(uuid) {
-        return JSON.stringify({
+      function buildChatRequestBody(uuid, options) {
+        const body = {
           question: message,
           clientRequestId,
           history: chatHistory
@@ -1340,7 +1392,11 @@ function initChatbot() {
           mediaTypes: mediaTypes,
           sourceCount: sourceCount,
           uuid: uuid,
-        });
+        };
+        if (options && options.streamFollowUp === true) {
+          body.streamFollowUp = true;
+        }
+        return JSON.stringify(body);
       }
 
       function sendChatRequest(uuid) {
@@ -1430,17 +1486,19 @@ function initChatbot() {
                   );
                 }
 
-                // Replace-frame: clear prior visible answer, then apply this frame's token.
-                // Same order as web/src/pages/index.tsx handleStreamingResponse.
-                if (jsonData.status === "retrieving_more_sources") {
-                  accumulatedResponse = "";
-                }
-
-                // Handle token updates (and re-render after a replace-frame clear)
-                if (jsonData.status === "retrieving_more_sources" || jsonData.token) {
-                  if (jsonData.token) {
-                    accumulatedResponse += jsonData.token;
-                  }
+                // Handle token updates. replace=true sets the buffer. It does not append.
+                // retrieving_more_sources also clears the buffer, also with no token.
+                if (
+                  jsonData.replace === true ||
+                  jsonData.status === "retrieving_more_sources" ||
+                  jsonData.token
+                ) {
+                  const frameResult = renderWidgetAnswerFrame(
+                    accumulatedResponse,
+                    jsonData,
+                    renderMarkdown
+                  );
+                  accumulatedResponse = frameResult.accumulatedResponse;
 
                   // Check if we have actual visible content (not just whitespace)
                   hasContent = accumulatedResponse.trim().length > 0;
@@ -1460,19 +1518,21 @@ function initChatbot() {
                     }
                   }
 
-                  // Render markdown for the accumulated response
-                  messageContent.innerHTML = renderMarkdown(accumulatedResponse);
+                  if (frameResult.html !== null) {
+                    // Render markdown once for this frame
+                    messageContent.innerHTML = frameResult.html;
 
-                  // Update the last history item with the current accumulated response
-                  const lastItem = chatHistory[chatHistory.length - 1];
-                  if (Array.isArray(lastItem)) {
-                    // Back-compat: old array format [userMsg, botMsg]
-                    lastItem[1] = accumulatedResponse;
-                    if (lastItem[1].length % 100 === 0) saveChatState();
-                  } else {
-                    // New object format { userMessage, botMessage, … }
-                    lastItem.botMessage = accumulatedResponse;
-                    if (lastItem.botMessage.length % 100 === 0) saveChatState();
+                    // Update the last history item with the current accumulated response
+                    const lastItem = chatHistory[chatHistory.length - 1];
+                    if (Array.isArray(lastItem)) {
+                      // Back-compat: old array format [userMsg, botMsg]
+                      lastItem[1] = accumulatedResponse;
+                      if (lastItem[1].length % 100 === 0) saveChatState();
+                    } else {
+                      // New object format { userMessage, botMessage, … }
+                      lastItem.botMessage = accumulatedResponse;
+                      if (lastItem.botMessage.length % 100 === 0) saveChatState();
+                    }
                   }
                 }
 
