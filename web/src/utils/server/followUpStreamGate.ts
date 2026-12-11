@@ -23,6 +23,9 @@ import {
 /** Hold all follow-up text until the raw prefix has this many words. */
 export const FOLLOW_UP_STREAM_PREFIX_WORD_COUNT = 80;
 
+/** Stop the hold scan when unresolved held text reaches this size. */
+export const FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT = 8000;
+
 const TOOL_CALL_KEYS = ["tool_calls", "function", "name", "arguments", "parameters"] as const;
 
 function isQuoteChar(ch: string | undefined): boolean {
@@ -140,7 +143,6 @@ function compileToolShapePatterns(toolNames: string[]): ToolShapePatterns {
 }
 
 const DEFAULT_PATTERNS = compileToolShapePatterns(FALLBACK_TOOL_NAMES);
-const SCAN_OVERLAP = 64;
 
 export function countFollowUpWords(text: string): number {
   return text.split(/\s+/).filter(Boolean).length;
@@ -166,76 +168,123 @@ function minIndex(...indexes: number[]): number {
   return Math.min(...found);
 }
 
-function findFenceIndex(text: string): number {
-  return minIndex(text.indexOf("```"), text.indexOf("~~~"));
+function clampUntil(text: string, until: number | undefined): number {
+  if (until === undefined || until > text.length) {
+    return text.length;
+  }
+  return until;
 }
 
-function findToolNameIndex(text: string, patterns: ToolShapePatterns): number {
-  let first = -1;
-  const lower = text.toLowerCase();
-  for (const name of patterns.namesLower) {
-    const index = lower.indexOf(name);
-    if (index !== -1 && (first === -1 || index < first)) {
-      first = index;
+function equalsIgnoreCaseAt(text: string, index: number, needleLower: string): boolean {
+  if (index < 0 || index + needleLower.length > text.length) {
+    return false;
+  }
+  for (let k = 0; k < needleLower.length; k += 1) {
+    let code = text.charCodeAt(index + k);
+    if (code >= 65 && code <= 90) {
+      code += 32;
+    }
+    if (code !== needleLower.charCodeAt(k)) {
+      return false;
     }
   }
-  return first;
+  return true;
 }
 
-function findConfirmedFenceIndex(text: string, patterns: ToolShapePatterns): number {
-  const fenceAt = findFenceIndex(text);
+function findFenceIndex(text: string, from = 0, until?: number): number {
+  const limit = clampUntil(text, until);
+  const ticks = text.indexOf("```", from);
+  const tildes = text.indexOf("~~~", from);
+  const ticksAt = ticks !== -1 && ticks < limit ? ticks : -1;
+  const tildesAt = tildes !== -1 && tildes < limit ? tildes : -1;
+  return minIndex(ticksAt, tildesAt);
+}
+
+function toolNameStartsAt(text: string, index: number, patterns: ToolShapePatterns): boolean {
+  for (const name of patterns.namesLower) {
+    if (equalsIgnoreCaseAt(text, index, name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findToolNameIndex(text: string, patterns: ToolShapePatterns, from = 0, until?: number): number {
+  const limit = clampUntil(text, until);
+  for (let i = from; i < limit; i += 1) {
+    if (toolNameStartsAt(text, i, patterns)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function findConfirmedFenceIndex(text: string, patterns: ToolShapePatterns, from = 0, until?: number): number {
+  const fenceAt = findFenceIndex(text, from, until);
   if (fenceAt === -1) {
     return -1;
   }
-  const rest = text.slice(fenceAt + 3);
-  return findToolNameIndex(rest, patterns) === -1 ? -1 : fenceAt;
+  return findToolNameIndex(text, patterns, fenceAt + 3, until) === -1 ? -1 : fenceAt;
 }
 
-function findBraceThenQuote(text: string): number {
-  let from = 0;
-  while (from < text.length) {
-    const brace = text.indexOf("{", from);
-    if (brace === -1) {
+function findBraceThenQuote(text: string, from = 0, until?: number): number {
+  const limit = clampUntil(text, until);
+  let index = from;
+  while (index < limit) {
+    const brace = text.indexOf("{", index);
+    if (brace === -1 || brace >= limit) {
       return -1;
     }
     const next = skipSpaceForward(text, brace + 1);
     if (next < text.length && isQuoteChar(text[next])) {
       return brace;
     }
-    from = brace + 1;
+    index = brace + 1;
   }
   return -1;
 }
 
-function findBracketThenBrace(text: string): number {
-  let from = 0;
-  while (from < text.length) {
-    const bracket = text.indexOf("[", from);
-    if (bracket === -1) {
+function findBracketThenBrace(text: string, from = 0, until?: number): number {
+  const limit = clampUntil(text, until);
+  let index = from;
+  while (index < limit) {
+    const bracket = text.indexOf("[", index);
+    if (bracket === -1 || bracket >= limit) {
       return -1;
     }
     const next = skipSpaceForward(text, bracket + 1);
     if (next < text.length && text[next] === "{") {
       return bracket;
     }
-    from = bracket + 1;
+    index = bracket + 1;
   }
   return -1;
 }
 
 function isHttpUrlAt(text: string, ltIndex: number): boolean {
-  const rest = text.slice(ltIndex + 1).toLowerCase();
-  if (rest.startsWith("https://") || rest.startsWith("http://")) {
-    return true;
+  const start = ltIndex + 1;
+  if (start >= text.length) {
+    return false;
   }
-  if ("https://".startsWith(rest) || "http://".startsWith(rest)) {
-    return true;
+  const restLen = text.length - start;
+  const windowLen = Math.min(8, restLen);
+  let window = "";
+  for (let k = 0; k < windowLen; k += 1) {
+    let code = text.charCodeAt(start + k);
+    if (code >= 65 && code <= 90) {
+      code += 32;
+    }
+    window += String.fromCharCode(code);
   }
-  return false;
+  if (restLen >= 8) {
+    return window.startsWith("https://") || window.startsWith("http://");
+  }
+  return "https://".startsWith(window) || "http://".startsWith(window);
 }
 
-function findTagStartIndex(text: string): number {
-  for (let i = 0; i < text.length; i += 1) {
+function findTagStartIndex(text: string, from = 0, until?: number): number {
+  const limit = clampUntil(text, until);
+  for (let i = from; i < limit; i += 1) {
     if (text[i] !== "<") {
       continue;
     }
@@ -302,102 +351,107 @@ function readQuotedIdent(
   return { ident: text.slice(index + 1, j), start: index, end: j + 1 };
 }
 
-function findQuotedKeyHold(text: string): number {
-  let first = -1;
-  for (let i = 0; i < text.length; i += 1) {
+function findQuotedKeyHold(text: string, from = 0, until?: number): number {
+  const limit = clampUntil(text, until);
+  let depth = from > 0 ? openBraceDepth(text, from) : 0;
+  for (let i = from; i < limit; i += 1) {
     const read = readQuotedIdent(text, i);
-    if (!read) {
-      continue;
-    }
-    const afterKey = skipSpaceForward(text, read.end);
-    if (text[afterKey] !== ":") {
-      continue;
-    }
-    const identLower = read.ident.toLowerCase();
-    let hold = false;
-    for (const key of TOOL_CALL_KEYS) {
-      if (identLower === key) {
-        hold = true;
-        break;
+    if (read) {
+      const afterKey = skipSpaceForward(text, read.end);
+      if (text[afterKey] === ":") {
+        const identLower = read.ident.toLowerCase();
+        let hold = false;
+        for (const key of TOOL_CALL_KEYS) {
+          if (identLower === key) {
+            hold = true;
+            break;
+          }
+        }
+        if (!hold) {
+          const before = skipSpaceBack(text, read.start - 1);
+          if (before >= 0 && (text[before] === "{" || text[before] === ",")) {
+            hold = true;
+          } else if (isLineStart(text, read.start) && depth > 0) {
+            hold = true;
+          }
+        }
+        if (hold) {
+          return read.start;
+        }
       }
     }
-    if (!hold) {
-      const before = skipSpaceBack(text, read.start - 1);
-      if (before >= 0 && (text[before] === "{" || text[before] === ",")) {
-        hold = true;
-      } else if (isLineStart(text, read.start) && openBraceDepth(text, read.start) > 0) {
-        hold = true;
-      }
-    }
-    if (hold && (first === -1 || read.start < first)) {
-      first = read.start;
+    if (text[i] === "{") {
+      depth += 1;
+    } else if (text[i] === "}" && depth > 0) {
+      depth -= 1;
     }
   }
-  return first;
+  return -1;
 }
 
 const CONFIRMED_TAGS = ["function_call", "parameter", "tool_call"];
 
-function findConfirmedTagIndex(text: string, patterns: ToolShapePatterns): number {
-  const lower = text.toLowerCase();
+function confirmedTagStartsAt(text: string, index: number, patterns: ToolShapePatterns): boolean {
+  if (text[index] !== "<") {
+    return false;
+  }
   const tags = CONFIRMED_TAGS.concat(patterns.namesLower);
-  let first = -1;
   for (const tag of tags) {
-    const needle = `<${tag}`;
-    let from = 0;
-    while (from < lower.length) {
-      const index = lower.indexOf(needle, from);
-      if (index === -1) {
-        break;
-      }
-      const after = index + needle.length;
-      const next = lower[after];
+    if (equalsIgnoreCaseAt(text, index + 1, tag)) {
+      const after = index + 1 + tag.length;
+      const next = text[after];
       if (!next || !isIdentChar(next)) {
-        if (first === -1 || index < first) {
-          first = index;
-        }
-        break;
+        return true;
       }
-      from = index + 1;
     }
   }
-  return first;
+  return false;
 }
 
-function findConfirmedJsonNameIndex(text: string, patterns: ToolShapePatterns): number {
-  let from = 0;
-  while (from < text.length) {
-    const brace = text.indexOf("{", from);
-    if (brace === -1) {
+function findConfirmedTagIndex(text: string, patterns: ToolShapePatterns, from = 0, until?: number): number {
+  const limit = clampUntil(text, until);
+  for (let i = from; i < limit; i += 1) {
+    if (confirmedTagStartsAt(text, i, patterns)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function findConfirmedJsonNameIndex(text: string, patterns: ToolShapePatterns, from = 0, until?: number): number {
+  const limit = clampUntil(text, until);
+  let index = from;
+  while (index < limit) {
+    const brace = text.indexOf("{", index);
+    if (brace === -1 || brace >= limit) {
       return -1;
     }
     let i = skipSpaceForward(text, brace + 1);
     if (!isQuoteChar(text[i])) {
-      from = brace + 1;
+      index = brace + 1;
       continue;
     }
-    if (text.slice(i + 1, i + 5).toLowerCase() !== "name" || !isQuoteChar(text[i + 5])) {
-      from = brace + 1;
+    if (!equalsIgnoreCaseAt(text, i + 1, "name") || !isQuoteChar(text[i + 5])) {
+      index = brace + 1;
       continue;
     }
     i = skipSpaceForward(text, i + 6);
     if (text[i] !== ":") {
-      from = brace + 1;
+      index = brace + 1;
       continue;
     }
     i = skipSpaceForward(text, i + 1);
     if (!isQuoteChar(text[i])) {
-      from = brace + 1;
+      index = brace + 1;
       continue;
     }
     i += 1;
-    const restLower = text.slice(i).toLowerCase();
     for (const name of patterns.namesLower) {
-      if (restLower.startsWith(name) && isQuoteChar(text[i + name.length])) {
+      if (equalsIgnoreCaseAt(text, i, name) && isQuoteChar(text[i + name.length])) {
         return brace;
       }
     }
-    from = brace + 1;
+    index = brace + 1;
   }
   return -1;
 }
@@ -417,28 +471,42 @@ export function containsConfirmedToolShapedText(text: string): boolean {
   return containsConfirmedWith(text, DEFAULT_PATTERNS);
 }
 
-function findConfirmedToolIndex(text: string, patterns: ToolShapePatterns): number {
-  return minIndex(
-    findToolNameIndex(text, patterns),
-    findConfirmedTagIndex(text, patterns),
-    findConfirmedJsonNameIndex(text, patterns),
-    findConfirmedFenceIndex(text, patterns)
-  );
+function firstMatch(from: number, finders: Array<() => number>): number {
+  let best = -1;
+  for (const find of finders) {
+    const index = find();
+    if (index === from) {
+      return from;
+    }
+    if (index !== -1 && (best === -1 || index < best)) {
+      best = index;
+    }
+  }
+  return best;
+}
+
+function findConfirmedToolIndex(text: string, patterns: ToolShapePatterns, from = 0, until?: number): number {
+  return firstMatch(from, [
+    () => findConfirmedJsonNameIndex(text, patterns, from, until),
+    () => findToolNameIndex(text, patterns, from, until),
+    () => findConfirmedTagIndex(text, patterns, from, until),
+    () => findConfirmedFenceIndex(text, patterns, from, until),
+  ]);
 }
 
 /**
  * First index of a stream hold: brace then quote, bracket then brace,
  * tag start, code fence, JSON key, or a tool name.
  */
-function findStreamHoldIndex(text: string, patterns: ToolShapePatterns): number {
-  return minIndex(
-    findBraceThenQuote(text),
-    findBracketThenBrace(text),
-    findTagStartIndex(text),
-    findFenceIndex(text),
-    findQuotedKeyHold(text),
-    findToolNameIndex(text, patterns)
-  );
+function findStreamHoldIndex(text: string, patterns: ToolShapePatterns, from = 0, until?: number): number {
+  return firstMatch(from, [
+    () => findBraceThenQuote(text, from, until),
+    () => findBracketThenBrace(text, from, until),
+    () => findTagStartIndex(text, from, until),
+    () => findFenceIndex(text, from, until),
+    () => findQuotedKeyHold(text, from, until),
+    () => findToolNameIndex(text, patterns, from, until),
+  ]);
 }
 
 function restFailsEndChecks(rest: string, patterns: ToolShapePatterns): boolean {
@@ -647,6 +715,8 @@ export class FollowUpStreamGate {
   private leakStopped = false;
   private rawScannedTo = 0;
   private cachedRawHold = -1;
+  private unsentHoldLocked = false;
+  private unsentScannedTo = 0;
   private readonly patterns: ToolShapePatterns;
 
   constructor(toolNames?: string[]) {
@@ -691,6 +761,9 @@ export class FollowUpStreamGate {
     }
     if (!this.released) {
       if (!this.prefixGateOpen()) {
+        if (this.raw.length >= FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT) {
+          this.fullHold = true;
+        }
         return "";
       }
       this.released = true;
@@ -729,14 +802,18 @@ export class FollowUpStreamGate {
     if (this.cachedRawHold !== -1) {
       return this.cachedRawHold;
     }
-    const from = Math.max(0, this.rawScannedTo - SCAN_OVERLAP);
-    const slice = this.raw.slice(from);
-    const rel = minIndex(findConfirmedToolIndex(slice, this.patterns), findStreamHoldIndex(slice, this.patterns));
-    this.rawScannedTo = this.raw.length;
-    if (rel === -1) {
+    const overlap = this.patterns.maxHoldPrefix;
+    const scanEnd = Math.min(this.raw.length, FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT);
+    const from = Math.max(0, this.rawScannedTo - overlap);
+    if (from >= scanEnd) {
       return -1;
     }
-    this.cachedRawHold = from + rel;
+    const holdAt = findStreamHoldIndex(this.raw, this.patterns, from, scanEnd);
+    this.rawScannedTo = scanEnd;
+    if (holdAt === -1) {
+      return -1;
+    }
+    this.cachedRawHold = holdAt;
     return this.cachedRawHold;
   }
 
@@ -762,15 +839,56 @@ export class FollowUpStreamGate {
       return "";
     }
     const unsent = candidate.slice(this.emitted.length);
-    const confirmedAt = findConfirmedToolIndex(unsent, this.patterns);
-    const holdAt = findStreamHoldIndex(unsent, this.patterns);
+    if (this.unsentHoldLocked) {
+      if (unsent.length >= FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT) {
+        this.leakStopped = true;
+      }
+      return "";
+    }
+    const overlap = this.patterns.maxHoldPrefix;
+    const scanEnd = Math.min(unsent.length, FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT);
+    const from = Math.max(0, this.unsentScannedTo - overlap);
+    const searchFrom = Math.min(from, scanEnd);
+    const holdAt = findStreamHoldIndex(unsent, this.patterns, searchFrom, scanEnd);
+    let confirmedAt = -1;
+    if (holdAt === -1) {
+      confirmedAt = findConfirmedToolIndex(unsent, this.patterns, searchFrom, scanEnd);
+    } else {
+      confirmedAt = findConfirmedToolIndex(unsent, this.patterns, holdAt, holdAt + overlap);
+      if (confirmedAt !== holdAt) {
+        confirmedAt = -1;
+      }
+    }
     const cut = minIndex(confirmedAt, holdAt);
     if (confirmedAt !== -1) {
       this.leakStopped = true;
     }
+    if (cut === 0) {
+      this.unsentHoldLocked = true;
+      if (unsent.length >= FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT) {
+        this.leakStopped = true;
+      }
+      return "";
+    }
+    if (unsent.length >= FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT && cut === -1) {
+      const toSend = unsent.slice(0, FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT);
+      const { emit } = longestHold(toSend, this.patterns);
+      this.emitted += emit;
+      this.unsentScannedTo = 0;
+      return emit;
+    }
     const toSend = cut === -1 ? unsent : unsent.slice(0, cut);
     const { emit } = longestHold(toSend, this.patterns);
     this.emitted += emit;
+    if (cut === -1) {
+      this.unsentScannedTo = 0;
+    } else {
+      this.unsentHoldLocked = true;
+      this.unsentScannedTo = 0;
+      if (unsent.length - emit.length >= FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT) {
+        this.leakStopped = true;
+      }
+    }
     return emit;
   }
 }

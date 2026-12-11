@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import {
+  FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT,
   FOLLOW_UP_STREAM_PREFIX_WORD_COUNT,
   FollowUpStreamGate,
   containsConfirmedToolShapedText,
@@ -318,9 +319,43 @@ describe("FollowUpStreamGate buffer edges", () => {
   });
 
   function timeChunks(chunks: string[]): number {
-    const started = Date.now();
+    jest.useRealTimers();
+    const started = process.hrtime.bigint();
     emitThrough(chunks);
-    return Date.now() - started;
+    return Number(process.hrtime.bigint() - started) / 1e6;
+  }
+
+  function repeatToLength(unit: string, length: number): string {
+    if (!unit) {
+      return "";
+    }
+    return unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
+  }
+
+  const HAWK_NAME_REPEAT = '{"name": "x" ';
+  const JSON_NAME_LINE = '{"name": "alpha"}\n';
+  const MIXED_HOLD_UNIT = "`~<{\":,[\n";
+
+  function runTimedGate(
+    chunks: string[]
+  ): { ms: number; emitted: string; leakStopped: boolean; released: boolean; usedFullHoldEnd: boolean } {
+    jest.useRealTimers();
+    const gate = new FollowUpStreamGate();
+    const started = process.hrtime.bigint();
+    let emitted = "";
+    for (const chunk of chunks) {
+      emitted += gate.push(chunk);
+    }
+    const end = gate.finish();
+    emitted += end.emit;
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    return {
+      ms,
+      emitted,
+      leakStopped: gate.stoppedForLeak() || end.leakStopped,
+      released: gate.hasReleased(),
+      usedFullHoldEnd: end.usedFullHoldEnd,
+    };
   }
 
   test("8,000 backticks after release finish in under 1 s", () => {
@@ -352,5 +387,113 @@ describe("FollowUpStreamGate buffer edges", () => {
       const ms = timeChunks([prefix, ...splitBySize(run, 20)]);
       expect(ms).toBeLessThan(1000);
     }
+  }, 15000);
+
+  test("20,000 Hawk name-repeat after release finishes in under 1 s", () => {
+    const prefix = headedAnswer(80);
+    const body = repeatToLength(HAWK_NAME_REPEAT, 20000);
+    const { ms, emitted } = runTimedGate([prefix, ...splitBySize(body, 20)]);
+    expect(ms).toBeLessThan(1000);
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+  }, 15000);
+
+  test("20,000 Hawk name-repeat before release finishes in under 1 s", () => {
+    const body = repeatToLength(HAWK_NAME_REPEAT, 20000);
+    const { ms, emitted } = runTimedGate([`${teachingWords(40)} `, ...splitBySize(body, 20)]);
+    expect(ms).toBeLessThan(1000);
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+  }, 15000);
+
+  test("20,000 JSON name lines after release finish in under 1 s", () => {
+    const prefix = headedAnswer(80);
+    const body = repeatToLength(JSON_NAME_LINE, 20000);
+    const { ms, emitted } = runTimedGate([prefix, ...splitBySize(body, 20)]);
+    expect(ms).toBeLessThan(1000);
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+  }, 15000);
+
+  test("20,000 JSON name lines before release finish in under 1 s", () => {
+    const body = repeatToLength(JSON_NAME_LINE, 20000);
+    const { ms, emitted } = runTimedGate([`${teachingWords(40)} `, ...splitBySize(body, 20)]);
+    expect(ms).toBeLessThan(1000);
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+  }, 15000);
+
+  test("20,000 mixed hold chars after release finish in under 1 s", () => {
+    const prefix = headedAnswer(80);
+    const body = repeatToLength(MIXED_HOLD_UNIT, 20000);
+    const { ms, emitted } = runTimedGate([prefix, ...splitBySize(body, 20)]);
+    expect(ms).toBeLessThan(1000);
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+  }, 15000);
+
+  test("20,000 mixed hold chars before release finish in under 1 s", () => {
+    const body = repeatToLength(MIXED_HOLD_UNIT, 20000);
+    const { ms, emitted } = runTimedGate([`${teachingWords(40)} `, ...splitBySize(body, 20)]);
+    expect(ms).toBeLessThan(1000);
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+  }, 15000);
+
+  test("hold-scan guard size is 8,000 characters", () => {
+    expect(FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT).toBe(8000);
+  });
+
+  test("50,000 Hawk name-repeat after release stays under 1 s and keeps the hold", () => {
+    const prefix = headedAnswer(80);
+    const body = repeatToLength(HAWK_NAME_REPEAT, 50000);
+    const { ms, emitted, leakStopped, released, usedFullHoldEnd } = runTimedGate([
+      prefix,
+      ...splitBySize(body, 20),
+    ]);
+    expect(ms).toBeLessThan(1000);
+    expect(released).toBe(true);
+    expect(usedFullHoldEnd).toBe(false);
+    expect(leakStopped).toBe(true);
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+    expect(emitted).not.toContain('{"name');
+    expect(containsConfirmedToolShapedText(emitted)).toBe(false);
+  }, 15000);
+
+  test("50,000 Hawk name-repeat before release stays under 1 s and keeps the full hold", () => {
+    const body = repeatToLength(HAWK_NAME_REPEAT, 50000);
+    const { ms, emitted, released, usedFullHoldEnd } = runTimedGate([
+      `${teachingWords(40)} `,
+      ...splitBySize(body, 20),
+    ]);
+    expect(ms).toBeLessThan(1000);
+    expect(released).toBe(false);
+    expect(usedFullHoldEnd).toBe(true);
+    expect(emitted).toBe("");
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+    expect(containsConfirmedToolShapedText(emitted)).toBe(false);
+  }, 15000);
+
+  test("50,000 mixed hold chars after release stay under 1 s and keep the hold", () => {
+    const prefix = headedAnswer(80);
+    const body = repeatToLength(MIXED_HOLD_UNIT, 50000);
+    const { ms, emitted, leakStopped, released, usedFullHoldEnd } = runTimedGate([
+      prefix,
+      ...splitBySize(body, 20),
+    ]);
+    expect(ms).toBeLessThan(1000);
+    expect(released).toBe(true);
+    expect(usedFullHoldEnd).toBe(false);
+    expect(leakStopped).toBe(true);
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+    expect(containsConfirmedToolShapedText(emitted)).toBe(false);
+  }, 15000);
+
+  test("50,000 mixed hold chars before release stay under 1 s and keep the full hold", () => {
+    const body = repeatToLength(MIXED_HOLD_UNIT, 50000);
+    const { ms, emitted, released, usedFullHoldEnd } = runTimedGate([
+      `${teachingWords(40)} `,
+      ...splitBySize(body, 20),
+    ]);
+    expect(ms).toBeLessThan(1000);
+    expect(released).toBe(false);
+    expect(usedFullHoldEnd).toBe(true);
+    expect(emitted).toBe("");
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+    expect(containsConfirmedToolShapedText(emitted)).toBe(false);
   }, 15000);
 });
