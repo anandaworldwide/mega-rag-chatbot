@@ -196,6 +196,7 @@ interface ChatRequestBody {
   convId?: string; // conversation ID for follow-up messages
   clientRequestId?: string; // optional idempotency key for retried POST requests
   metricsId?: string; // chat-page join id for [TTFB_METRICS]; does not turn on the request lock
+  streamFollowUp?: boolean; // optional; a non-boolean value is ignored
   filterExplicitness?: {
     collection?: boolean;
     libraries?: boolean;
@@ -307,6 +308,8 @@ async function validateAndPreprocessInput(
     return corsMiddleware.addCorsHeaders(response, req, siteConfig);
   }
   const sanitizedMetricsId = rawMetricsId;
+  const streamFollowUp =
+    typeof requestBody.streamFollowUp === "boolean" ? requestBody.streamFollowUp : undefined;
 
   const titleScope: unknown = requestBody.titleScope;
   if (titleScope !== undefined && titleScope !== null) {
@@ -380,6 +383,7 @@ async function validateAndPreprocessInput(
       uuid: sanitizedUuid,
       clientRequestId: sanitizedClientRequestId,
       metricsId: sanitizedMetricsId,
+      streamFollowUp,
       filterExplicitness,
     },
     displayQuestion,
@@ -1204,7 +1208,8 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
               sanitizedInput.collection || "whole_library",
               resolvedTitleScope.selection?.displayTitle,
               effectiveAccess.level,
-              promptCacheKey
+              promptCacheKey,
+              { streamFollowUp: sanitizedInput.streamFollowUp }
             )
           );
         // --- End of Encapsulated Call ---
