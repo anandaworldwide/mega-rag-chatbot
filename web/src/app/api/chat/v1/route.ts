@@ -43,6 +43,9 @@
 // TODO: wrap this in apiMiddleware
 //
 import { NextRequest, NextResponse } from "next/server";
+import { scheduleAfterResponse } from "@/utils/server/afterResponse";
+import { canEmitModelOutput, type ChatSecurityStep } from "@/utils/server/chatSecurityGate";
+import { resolveSitePromptCacheKey } from "@/utils/server/sitePromptCacheKey";
 import { Document } from "@langchain/core/documents";
 import { OpenAIEmbeddings } from "@langchain/openai";
 import { PineconeStore } from "@langchain/pinecone";
@@ -174,6 +177,8 @@ interface TimingMetrics {
   tokenChunkCount?: number;
   isBlobTurn?: boolean;
   totalCharacters?: number;
+  hedgeFired?: boolean;
+  hedgeWinner?: "primary" | "hedge";
   spanRecorder?: RequestSpanRecorder;
 }
 
@@ -842,12 +847,16 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
     return corsCheckResult;
   }
 
-  // Apply rate limiting before validating the input
+  // Security order: JWT auth (POST wrapper) → rate limit → access.
+  // Auth, rate limit, and access must pass before any model call or any model
+  // output leaves the server. A failed check returns JSON and sends no tokens.
+  const securityCompleted: ChatSecurityStep[] = ["auth"];
   const rateLimitSiteConfig = siteConfig;
   const rateLimitResult = await spans.measure("rateLimit", () => applyRateLimiting(req, rateLimitSiteConfig));
   if (rateLimitResult) {
     return corsMiddleware.addCorsHeaders(rateLimitResult, req, siteConfig);
   }
+  securityCompleted.push("rateLimit");
 
   // Validate and preprocess the input
   const validationResult = await validateAndPreprocessInput(req, siteConfig);
@@ -860,22 +869,77 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
   // Access comes from the Bearer JWT email (issued from the auth cookie by
   // /api/web-token). Do not read x-library-access here: middleware may not
   // forward that request header to this App Router streaming route.
+  let effectiveAccess;
   spans.start("access");
-  const libraryGate = applyLibraryAccessGate(siteConfig, token.email, sanitizedInput.selectedLibraries);
-  siteConfig = libraryGate.siteConfig;
-  sanitizedInput.selectedLibraries = libraryGate.selectedLibraries;
-  const effectiveAccess = await resolveEffectiveAccessLevelForEmail(token.email, siteConfig);
+  try {
+    const libraryGate = applyLibraryAccessGate(siteConfig, token.email, sanitizedInput.selectedLibraries);
+    siteConfig = libraryGate.siteConfig;
+    sanitizedInput.selectedLibraries = libraryGate.selectedLibraries;
+    effectiveAccess = await resolveEffectiveAccessLevelForEmail(token.email, siteConfig);
+    securityCompleted.push("access");
+  } catch (accessError) {
+    console.error("Access check failed:", accessError);
+    spans.end("access");
+    return corsMiddleware.addCorsHeaders(
+      NextResponse.json({ error: "Access check failed" }, { status: 403 }),
+      req,
+      siteConfig
+    );
+  }
   spans.end("access");
+  if (!canEmitModelOutput(securityCompleted)) {
+    return corsMiddleware.addCorsHeaders(
+      NextResponse.json({ error: "Security checks incomplete" }, { status: 403 }),
+      req,
+      siteConfig
+    );
+  }
+
   let effectiveModelName = modelName;
   let abTestModel: string | undefined;
+  const sourceCount = sanitizedInput.sourceCount || 4;
+  const clientIP = getClientIp(req);
+  const clientRequestId = sanitizedInput.clientRequestId;
+  const metricsId = sanitizedInput.metricsId;
 
-  // Temporary sessions never persist answer docs, so the sticky arm can't be stored and
-  // every turn would re-roll (model could flip mid-conversation). Keep them on control.
-  const abAssignment = await resolveClaudeAbTestModel({
-    enabled: siteConfig.enableClaudeAbTest === true && sanitizedInput.temporarySession !== true,
-    controlModel: modelName,
-    convId: sanitizedInput.convId,
-  });
+  // A/B and UUID can overlap. Take the request lock only after both succeed
+  // so a 4xx or throw cannot hold the lock for the 300s TTL.
+  const [abAssignment, uuidBundle] = await Promise.all([
+    resolveClaudeAbTestModel({
+      enabled: siteConfig.enableClaudeAbTest === true && sanitizedInput.temporarySession !== true,
+      controlModel: modelName,
+      convId: sanitizedInput.convId,
+    }),
+    spans.measure("uuid", async () => {
+      let persistUuidResult;
+      let verifiedAnonymousUuid: string | null = null;
+      if (siteConfig.requireLogin === true) {
+        persistUuidResult = await resolvePersistUuidForRequest(true, token, sanitizedInput.uuid);
+      } else {
+        const identity = resolveAnonymousVisitorIdentity(
+          collectUuidCookieValuesFromAppRequest(req),
+          req.headers.get("x-visitor-token")
+        );
+        if (identity.status === "invalid") {
+          return { ok: false as const, identity, persistUuidResult: null, verifiedAnonymousUuid };
+        }
+        if (identity.status === "verified") {
+          verifiedAnonymousUuid = identity.uuid;
+          persistUuidResult = await resolvePersistUuidForRequest(
+            false,
+            token,
+            sanitizedInput.uuid,
+            identity.uuid,
+            identity.uuid
+          );
+        } else {
+          persistUuidResult = { success: true as const, uuid: uuidv4() };
+        }
+      }
+      return { ok: true as const, persistUuidResult, verifiedAnonymousUuid };
+    }),
+  ]);
+
   if (abAssignment) {
     effectiveModelName = abAssignment.model;
     abTestModel = abAssignment.abTestModel;
@@ -884,42 +948,19 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
     );
   }
 
-  spans.start("uuid");
-  let persistUuidResult;
-  let verifiedAnonymousUuid: string | null = null;
-  if (siteConfig.requireLogin === true) {
-    persistUuidResult = await resolvePersistUuidForRequest(true, token, sanitizedInput.uuid);
-  } else {
-    const identity = resolveAnonymousVisitorIdentity(
-      collectUuidCookieValuesFromAppRequest(req),
-      req.headers.get("x-visitor-token")
+  if (!uuidBundle.ok) {
+    return corsMiddleware.addCorsHeaders(
+      NextResponse.json({ error: uuidBundle.identity.error }, { status: uuidBundle.identity.statusCode }),
+      req,
+      siteConfig
     );
-    if (identity.status === "invalid") {
-      spans.end("uuid");
-      return corsMiddleware.addCorsHeaders(
-        NextResponse.json({ error: identity.error }, { status: identity.statusCode }),
-        req,
-        siteConfig
-      );
-    }
-    if (identity.status === "verified") {
-      verifiedAnonymousUuid = identity.uuid;
-      persistUuidResult = await resolvePersistUuidForRequest(
-        false,
-        token,
-        sanitizedInput.uuid,
-        identity.uuid,
-        identity.uuid
-      );
-    } else {
-      persistUuidResult = { success: true as const, uuid: uuidv4() };
-    }
   }
-  if (!persistUuidResult.success) {
-    spans.end("uuid");
+  const persistUuidResult = uuidBundle.persistUuidResult;
+  const verifiedAnonymousUuid = uuidBundle.verifiedAnonymousUuid;
+  if (!persistUuidResult?.success) {
     const errorResponse = NextResponse.json(
-      { error: persistUuidResult.error },
-      { status: persistUuidResult.statusCode }
+      { error: persistUuidResult?.error },
+      { status: persistUuidResult?.statusCode }
     );
     if (verifiedAnonymousUuid) {
       attachAnonymousVisitorIdentity(errorResponse.headers, verifiedAnonymousUuid);
@@ -927,16 +968,11 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
     return corsMiddleware.addCorsHeaders(errorResponse, req, siteConfig);
   }
   const persistUuid = persistUuidResult.uuid;
-  spans.end("uuid");
-
-  const sourceCount = sanitizedInput.sourceCount || 4;
-  const clientIP = getClientIp(req);
-  const clientRequestId = sanitizedInput.clientRequestId;
-  const metricsId = sanitizedInput.metricsId;
 
   const chatRequestLock = await spans.measure("lock", () =>
     acquireChatRequestLock(siteConfig.siteId || "unknown", clientRequestId)
   );
+
   if (chatRequestLock === "duplicate") {
     return corsMiddleware.addCorsHeaders(
       NextResponse.json(
@@ -961,6 +997,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
       let performanceLogged = false;
       let titleGenerationPromise: Promise<string | null> | undefined;
       let requestStatus: "success" | "error" = "success";
+      let persistAfterClose: (() => Promise<void>) | null = null;
 
       const sendData = (data: StreamingResponseData) => {
         if (!isControllerClosed) {
@@ -1147,7 +1184,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
 
         // Execute the full chain
         timingMetrics.chainExecutionStart = Date.now();
-        const promptCacheKey = conversationId || sanitizedInput.convId || siteConfig.siteId || "unknown";
+        const promptCacheKey = resolveSitePromptCacheKey(siteConfig.siteId);
         const { fullResponse, finalDocs, restatedQuestion, suggestionsPromise, model, temperature, isLocationQuery } =
           await spans.measure("chain", () =>
             setupAndExecuteLanguageModelChain(
@@ -1173,27 +1210,30 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
         // --- End of Encapsulated Call ---
         timingMetrics.answerStreamingComplete = Date.now();
 
-        // SAVE DOCUMENT AFTER RESPONSE IS READY
-        if (!sanitizedInput.temporarySession) {
-          try {
+        if (!sanitizedInput.temporarySession && sanitizedInput.convId && !conversationId) {
+          sendData({
+            convId: sanitizedInput.convId,
+          });
+        }
+
+        // Keep the stream open until docId and suggestions are sent. Do not wait
+        // for first byte: tokens and done already went to the client.
+        let savedDocIdForAfter: string | null = null;
+        try {
+          if (sanitizedInput.temporarySession) {
+            const suggestions = await suggestionsPromise;
+            if (suggestions.length > 0) {
+              sendData({ suggestions });
+            }
+          } else {
             timingMetrics.documentSaveStart = Date.now();
-            // Use pre-generated conversationId for new conversations, or provided convId for follow-ups
             const finalConversationId = conversationId || sanitizedInput.convId || uuidv4();
             const titleScopeForPersistence = buildTitleScopeForPersistence(
               resolvedTitleScope.selection,
               sanitizedInput.titleScope
             );
-
-            // For follow-up messages, send convId to frontend if not already sent
-            if (sanitizedInput.convId && !conversationId) {
-              sendData({
-                convId: finalConversationId,
-              });
-            }
-
-            // Save answer immediately; suggestions are generated in parallel and patched afterward.
             const savePromise = saveOrUpdateDocument(
-              null, // Force creation path
+              null,
               displayQuestion,
               fullResponse,
               finalDocs,
@@ -1204,13 +1244,13 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
               titleScopeForPersistence,
               sanitizedInput.history || [],
               clientIP,
-              restatedQuestion, // Pass the restated question
-              persistUuid, // Must match interact API ownership uuid on login-required sites
-              finalConversationId, // Use the final conversation ID
-              undefined, // Suggestions saved via patch after parallel generation
-              model, // Actual execution model (geo may override Anthropic → gpt-4.1-mini)
-              temperature, // Pass the temperature used
-              abTestModel, // Sticky A/B arm — never overwritten by geo fast-model override
+              restatedQuestion,
+              persistUuid,
+              finalConversationId,
+              undefined,
+              model,
+              temperature,
+              abTestModel,
               isLocationQuery
             ).then((savedDocId) => {
               if (savedDocId) {
@@ -1218,66 +1258,61 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
               }
               return savedDocId;
             });
-
             const [savedDocId, suggestions] = await Promise.all([savePromise, suggestionsPromise]);
-
+            savedDocIdForAfter = savedDocId;
             if (savedDocId && suggestions.length > 0) {
               sendData({ suggestions });
               void patchDocumentSuggestions(savedDocId, suggestions).catch((patchError) => {
-                console.warn("Failed to patch suggestions onto saved document:", patchError);
+                console.error("Failed to patch suggestions onto saved document:", patchError);
               });
             }
+            timingMetrics.documentSaveComplete = Date.now();
+          }
+        } catch (saveError) {
+          timingMetrics.documentSaveComplete = Date.now();
+          console.error("Document save failed:", saveError);
+        }
 
-            if (savedDocId) {
-              // Track user activity - await to prevent Vercel from cutting off the operation
-              // This is a quick operation and non-critical, so timeout after 3s to avoid blocking
-              if (persistUuid) {
-                try {
-                  await Promise.race([
-                    updateUserActivity(persistUuid, "chat-v1-api"),
-                    new Promise((resolve) => setTimeout(resolve, 3000)), // 3s timeout
-                  ]);
-                } catch (_activityError) {
-                  // Silently handle errors - activity tracking is non-critical
-                }
+        persistAfterClose = async () => {
+          if (!savedDocIdForAfter) {
+            return;
+          }
+          try {
+            if (persistUuid) {
+              try {
+                await Promise.race([
+                  updateUserActivity(persistUuid, "chat-v1-api"),
+                  new Promise<void>((resolve) => {
+                    const timer = setTimeout(resolve, 3000);
+                    if (typeof timer.unref === "function") {
+                      timer.unref();
+                    }
+                  }),
+                ]);
+              } catch (activityError) {
+                console.error("After-response activity tracking failed:", activityError);
               }
-
-              // For new conversations, update the document with the generated title
-              // IMPORTANT: Await the full operation to prevent Vercel from terminating before completion
-              if (conversationId && titleGenerationPromise) {
-                try {
-                  const generatedTitle = await titleGenerationPromise;
-                  if (generatedTitle && savedDocId && db) {
-                    const docRef = db.collection(getAnswersCollectionName()).doc(savedDocId);
-                    await firestoreUpdate(
-                      docRef,
-                      { title: generatedTitle },
-                      "title generation update",
-                      `docId: ${savedDocId}, title: ${generatedTitle}`
-                    );
-                    console.log(`Updated document ${savedDocId} with generated title: "${generatedTitle}"`);
-                  }
-                } catch (_titleUpdateError) {
-                  // Non-critical: title update failed after 3 retry attempts (14s timeout per attempt)
-                  console.warn(
-                    `Title update skipped for ${savedDocId} after 3 retry attempts - user experience unaffected`
+            }
+            if (conversationId && titleGenerationPromise) {
+              try {
+                const generatedTitle = await titleGenerationPromise;
+                if (generatedTitle && db) {
+                  const docRef = db.collection(getAnswersCollectionName()).doc(savedDocIdForAfter);
+                  await firestoreUpdate(
+                    docRef,
+                    { title: generatedTitle },
+                    "title generation update",
+                    `docId: ${savedDocIdForAfter}, title: ${generatedTitle}`
                   );
                 }
+              } catch (titleUpdateError) {
+                console.error(`After-response title update failed for ${savedDocIdForAfter}:`, titleUpdateError);
               }
-              // For follow-up messages, no title generation needed
             }
-
-            timingMetrics.documentSaveComplete = Date.now();
-          } catch (_saveError) {
-            // Silently handle save errors to avoid breaking the chat flow
-            timingMetrics.documentSaveComplete = Date.now();
+          } catch (afterError) {
+            console.error("After-response save work failed:", afterError);
           }
-        } else {
-          const suggestions = await suggestionsPromise;
-          if (suggestions.length > 0) {
-            sendData({ suggestions });
-          }
-        }
+        };
       } catch (error: unknown) {
         requestStatus = "error";
         if (error instanceof TitleScopeResolutionError) {
@@ -1294,18 +1329,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
         }
         handleError(error, sendData);
       } finally {
-        // Ensure title generation completes or is properly cleaned up
-        if (titleGenerationPromise) {
-          try {
-            await titleGenerationPromise;
-          } catch (_titleError) {
-            // Title generation errors are already logged, just ensure cleanup
-          }
-        }
-
-        // Mark total completion time
         timingMetrics.totalTime = Date.now() - timingMetrics.startTime;
-
         if (timingMetrics.totalCharacters === undefined) {
           timingMetrics.totalCharacters = tokensStreamed;
         }
@@ -1323,6 +1347,11 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
           timingMetrics.totalTokens = Number(timingMetrics.completionTokens) || 0;
         }
 
+        if (!isControllerClosed) {
+          controller.close();
+          isControllerClosed = true;
+        }
+
         const performanceContext: ModelPerformanceRecordContext = {
           modelName: effectiveModelName,
           siteId: siteConfig.siteId || "unknown",
@@ -1335,22 +1364,35 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
           experiment: resolveTtfbExperiment(),
         };
 
-        // Log comprehensive performance metrics
-        await logPerformanceMetrics(timingMetrics, performanceContext, {
-          requestId: spans.requestId,
-          metricsId: metricsId || null,
-          clientRequestId: clientRequestId || null,
-          questionHash,
+        scheduleAfterResponse(async () => {
+          if (persistAfterClose) {
+            await persistAfterClose();
+          }
+          if (titleGenerationPromise) {
+            try {
+              await titleGenerationPromise;
+            } catch (titleError) {
+              console.error("After-response title generation failed:", titleError);
+            }
+          }
+          try {
+            await logPerformanceMetrics(timingMetrics, performanceContext, {
+              requestId: spans.requestId,
+              metricsId: metricsId || null,
+              clientRequestId: clientRequestId || null,
+              questionHash,
+            });
+          } catch (metricsError) {
+            console.error("After-response metrics failed:", metricsError);
+          }
+          if (chatRequestLock === "acquired") {
+            try {
+              await releaseChatRequestLock(siteConfig.siteId || "unknown", clientRequestId);
+            } catch (lockError) {
+              console.error("After-response lock release failed:", lockError);
+            }
+          }
         });
-
-        if (chatRequestLock === "acquired") {
-          await releaseChatRequestLock(siteConfig.siteId || "unknown", clientRequestId);
-        }
-
-        if (!isControllerClosed) {
-          controller.close();
-          isControllerClosed = true;
-        }
       }
     },
   });
@@ -1431,6 +1473,8 @@ async function logPerformanceMetrics(
       isBlobTurn: metrics.isBlobTurn === true,
       totalCharacters: metrics.totalCharacters || 0,
       tokensPerSecond: context.tokensPerSecond || 0,
+      hedgeFired: metrics.hedgeFired === true,
+      hedgeWinner: metrics.hedgeWinner === "hedge" ? "hedge" : "primary",
       spanFields,
     });
     logTtfbMetrics(ttfbPayload);

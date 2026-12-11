@@ -165,8 +165,18 @@ class MockNextResponse {
   }
 }
 
+function after(task) {
+  if (typeof task === "function") {
+    const result = task();
+    if (result && typeof result.then === "function") {
+      result.catch(() => undefined);
+    }
+  }
+}
+
 module.exports = {
   NextRequest: MockNextRequest,
   NextResponse: MockNextResponse,
   Headers: MockHeaders,
+  after,
 };

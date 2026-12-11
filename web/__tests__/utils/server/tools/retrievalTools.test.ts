@@ -585,6 +585,19 @@ describe("retrievalTools", () => {
       ).toBe(false);
     });
 
+    it("treats tool_call and search_more_sources tags as incomplete", () => {
+      expect(
+        isIncompleteRetrievalAnswer(
+          '<tool_call>\nsearch_more_sources({ query: "Was hat Meister gesagt?", k: 8 })\n</tool_call>'
+        )
+      ).toBe(true);
+      expect(
+        isIncompleteRetrievalAnswer(
+          '<search_more_sources query="Was hat Meister gesagt?" k="8"></search_more_sources>'
+        )
+      ).toBe(true);
+    });
+
     it("treats a TypeScript search_more_sources call as incomplete", () => {
       const leaked = `search_more_sources({
   query: "discipleship vows commitment",

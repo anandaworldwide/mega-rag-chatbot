@@ -70,5 +70,16 @@ describe("ModelPerformanceAggregator", () => {
     expect(timings.systemPromptTokens).toBe(100)
     expect(timings.cachedTokens).toBe(50)
     expect(timings.toolRounds).toBe(2)
+    expect(timings.tokenDelivery).toBe(100)
+  })
+
+  it("does not report negative tokenDeliveryMs when firstTokenGenerated is after firstByteTime", () => {
+    const tracker = new ModelPerformanceTracker()
+    const timings = tracker.buildTimingBreakdown({
+      startTime: 1000,
+      firstByteTime: 2500,
+      firstTokenGenerated: 2800,
+    })
+    expect(timings.tokenDelivery).toBe(0)
   })
 })

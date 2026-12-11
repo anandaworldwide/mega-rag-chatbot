@@ -409,7 +409,7 @@ export function isIncompleteRetrievalAnswer(text: string): boolean {
 
   // Leaked fence or XML tool markup. JSON payloads are handled above.
   const leakedToolMarkup =
-    /```[\s\S]*?(?:search_more_sources|get_adjacent_chunks)|<(?:function_call|parameter)\b[^>]*(?:search_more_sources|get_adjacent_chunks)/i;
+    /```[\s\S]*?(?:search_more_sources|get_adjacent_chunks)|<(?:function_call|parameter|tool_call|search_more_sources|get_adjacent_chunks)\b/i;
   if (leakedToolMarkup.test(trimmed)) {
     return true;
   }

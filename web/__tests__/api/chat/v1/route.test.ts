@@ -436,6 +436,133 @@ describe("Chat API Route", () => {
       expect(data.error).toBe("duplicate_request");
     });
 
+    function useInMemoryChatRequestLock(): () => void {
+      const held = new Set<string>();
+      const { acquireChatRequestLock, releaseChatRequestLock } = jest.requireMock(
+        "@/utils/server/chatRequestIdempotency"
+      );
+      (acquireChatRequestLock as jest.Mock).mockImplementation(async (_site: string, id?: string) => {
+        if (!id) {
+          return "skipped";
+        }
+        if (held.has(id)) {
+          return "duplicate";
+        }
+        held.add(id);
+        return "acquired";
+      });
+      (releaseChatRequestLock as jest.Mock).mockImplementation(async (_site: string, id?: string) => {
+        if (id) {
+          held.delete(id);
+        }
+      });
+      return () => {
+        (acquireChatRequestLock as jest.Mock).mockResolvedValue("skipped");
+        (releaseChatRequestLock as jest.Mock).mockResolvedValue(undefined);
+      };
+    }
+
+    function chatLockRequest(body: Record<string, unknown>, cookie = "uuid=signed"): NextRequest {
+      const req = new NextRequest("https://example.com/api/chat/v1", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://example.com",
+          Authorization: `Bearer ${generateTestToken("wordpress")}`,
+          Cookie: cookie,
+        },
+      });
+      Object.defineProperty(req, "json", { value: async () => body });
+      return req;
+    }
+
+    async function drainChatResponse(response: Response): Promise<void> {
+      if (!response.body) {
+        return;
+      }
+      const reader = response.body.getReader();
+      let streamDone = false;
+      while (!streamDone) {
+        const { done } = await reader.read();
+        streamDone = done;
+      }
+    }
+
+    test("retry after UUID failure does not get 409", async () => {
+      const restoreLock = useInMemoryChatRequestLock();
+      const lockId = "623e4567-e89b-42d3-a456-426614174000";
+      const body = {
+        question: "Test question",
+        collection: "master_swami",
+        uuid: TEST_BODY_UUID,
+        clientRequestId: lockId,
+        history: [],
+        temporarySession: false,
+        mediaTypes: { text: true },
+      };
+      mockSiteConfig.requireLogin = true;
+      (firestoreGet as jest.Mock).mockResolvedValue({
+        exists: true,
+        data: () => ({}),
+      });
+
+      try {
+        (global as { __TEST_JWT_PAYLOAD__?: unknown }).__TEST_JWT_PAYLOAD__ = {
+          client: "web",
+          email: "user@example.com",
+          iat: 1,
+          exp: 9999999999,
+        };
+        const first = await POST(chatLockRequest(body));
+        expect(first.status).toBe(400);
+        const firstData = await first.json();
+        expect(firstData.error).toBe("User profile UUID not found");
+
+        (global as { __TEST_JWT_PAYLOAD__?: unknown }).__TEST_JWT_PAYLOAD__ = {
+          client: "web",
+          uuid: TEST_JWT_UUID,
+          email: "user@example.com",
+          iat: 1,
+          exp: 9999999999,
+        };
+        const retry = await POST(chatLockRequest(body));
+        expect(retry.status).not.toBe(409);
+        await drainChatResponse(retry);
+      } finally {
+        mockSiteConfig.requireLogin = false;
+        delete (global as { __TEST_JWT_PAYLOAD__?: unknown }).__TEST_JWT_PAYLOAD__;
+        restoreLock();
+      }
+    });
+
+    test("retry after A/B throw does not get 409", async () => {
+      const restoreLock = useInMemoryChatRequestLock();
+      const { resolveClaudeAbTestModel } = jest.requireMock("@/utils/server/claudeAbTest");
+      (resolveClaudeAbTestModel as jest.Mock).mockRejectedValueOnce(new Error("ab assignment failed"));
+      const lockId = "823e4567-e89b-42d3-a456-426614174000";
+      const body = {
+        question: "Test question",
+        collection: "master_swami",
+        uuid: TEST_BODY_UUID,
+        clientRequestId: lockId,
+        history: [],
+        temporarySession: false,
+        mediaTypes: { text: true },
+      };
+
+      try {
+        await expect(POST(chatLockRequest(body))).rejects.toThrow("ab assignment failed");
+
+        (resolveClaudeAbTestModel as jest.Mock).mockResolvedValue(null);
+        const retry = await POST(chatLockRequest(body));
+        expect(retry.status).not.toBe(409);
+        await drainChatResponse(retry);
+      } finally {
+        (resolveClaudeAbTestModel as jest.Mock).mockResolvedValue(null);
+        restoreLock();
+      }
+    });
+
     test("rejects invalid clientRequestId values", async () => {
       const body = {
         question: "Test question",
@@ -1135,7 +1262,8 @@ describe("Retry Mechanism", () => {
 
     /**
      * End-to-end coverage of the streaming emit contract: pills are sent only after the
-     * answer document is saved, and never when the save fails.
+     * answer document is saved, and never when the save fails. The client stream stays
+     * open until docId and suggestions are sent.
      *
      * NextRequest.json() does not parse a constructed body in the jest/node env, so we
      * override req.json() to feed the validated body directly to the handler.
@@ -1181,7 +1309,7 @@ describe("Retry Mechanism", () => {
 
     /**
      * Read SSE events until predicate is true, then optionally drain until the stream closes.
-     * Used to prove done, docId, and suggestions arrive while a hanging title promise is still unresolved.
+     * Used to prove done arrives and the stream closes while a hanging title promise is still unresolved.
      */
     async function readSseUntil(
       response: Response,
@@ -1262,7 +1390,7 @@ describe("Retry Mechanism", () => {
       );
     }
 
-    test("emits docId before suggestions once the document is saved", async () => {
+    test("keeps done before persist and still sends doc id before close", async () => {
       mockFirestoreAdd.mockResolvedValueOnce({ id: "saved-doc-1" });
       mockChainWithSuggestions([{ id: "s1", text: "Go deeper?", type: "deeper" }]);
 
@@ -1270,13 +1398,16 @@ describe("Retry Mechanism", () => {
       expect(response.status).toBe(200);
 
       const events = await collectSseObjects(response);
-      const docIdIndex = events.findIndex((e) => typeof e.docId === "string");
+      const tokenIndex = events.findIndex((e) => e.token === "Test response");
+      const doneIndex = events.findIndex((e) => e.done === true);
+      const docIdIndex = events.findIndex((e) => e.docId === "saved-doc-1");
       const suggestionsIndex = events.findIndex((e) => Array.isArray(e.suggestions));
 
-      expect(docIdIndex).toBeGreaterThanOrEqual(0);
-      expect(events[docIdIndex].docId).toBe("saved-doc-1");
+      expect(tokenIndex).toBeGreaterThanOrEqual(0);
+      expect(doneIndex).toBeGreaterThan(tokenIndex);
+      expect(docIdIndex).toBeGreaterThan(doneIndex);
       expect(suggestionsIndex).toBeGreaterThan(docIdIndex);
-      expect(events[suggestionsIndex].suggestions).toHaveLength(1);
+      expect(mockFirestoreAdd).toHaveBeenCalled();
     });
 
     test("does not emit suggestions when the document save fails", async () => {
@@ -1348,9 +1479,7 @@ describe("Retry Mechanism", () => {
 
     /**
      * Title generation starts in a parallel promise before the answer chain.
-     * makechain sends done: true before route.ts saves the answer and emits suggestions.
-     * route.ts then awaits the title only to write Firestore (and keeps the stream open).
-     * The browser ends loading on done. A hanging title must not delay done, docId, or suggestions.
+     * makechain sends done: true before persist. A hanging title must not delay done.
      * ChatOpenAI still uses a 10s timeout in titleGeneration.ts.
      */
     test("slow title generation does not delay done, docId, or suggestions", async () => {

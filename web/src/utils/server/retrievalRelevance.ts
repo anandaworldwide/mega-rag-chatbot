@@ -1,5 +1,6 @@
 import type { Document } from "@langchain/core/documents";
 import type { SiteConfig } from "@/types/siteConfig";
+import { embedQueryText, getCachedQueryEmbedding, hasQueryEmbeddingCache } from "@/utils/server/queryEmbedding";
 
 export type RelevanceStats = {
   rawHitCount: number;
@@ -14,6 +15,11 @@ export type RelevanceSearchResult = RelevanceStats & {
 export type ScoredVectorStore = {
   similaritySearchWithScore(
     query: string,
+    k: number,
+    filter?: Record<string, unknown>
+  ): Promise<Array<[Document, number]>>;
+  similaritySearchVectorWithScore?(
+    query: number[],
     k: number,
     filter?: Record<string, unknown>
   ): Promise<Array<[Document, number]>>;
@@ -172,6 +178,22 @@ export function formatRelevanceCutoffLog(minScore: number, stats: RelevanceStats
   return `[RAG] Relevance cutoff: min=${minScore}, topScore=${topScoreStr}, rejected=${stats.rejectedLowRelevance}`;
 }
 
+async function searchScoredDocuments(
+  vectorStore: ScoredVectorStore,
+  query: string,
+  k: number,
+  filter: Record<string, unknown> | undefined
+): Promise<Array<[Document, number]>> {
+  let embedding: number[] | undefined;
+  if (hasQueryEmbeddingCache()) {
+    embedding = await (getCachedQueryEmbedding(query) ?? embedQueryText(query));
+  }
+  if (embedding && typeof vectorStore.similaritySearchVectorWithScore === "function") {
+    return vectorStore.similaritySearchVectorWithScore(embedding, k, filter);
+  }
+  return vectorStore.similaritySearchWithScore(query, k, filter);
+}
+
 export async function similaritySearchWithRelevance(
   vectorStore: ScoredVectorStore,
   query: string,
@@ -179,7 +201,7 @@ export async function similaritySearchWithRelevance(
   filter: Record<string, unknown> | undefined,
   minScore?: number
 ): Promise<RelevanceSearchResult> {
-  const rawResults = await vectorStore.similaritySearchWithScore(query, k, filter);
+  const rawResults = await searchScoredDocuments(vectorStore, query, k, filter);
 
   if (minScore === undefined) {
     const topScore = rawResults.length > 0 ? Math.max(...rawResults.map(([, score]) => score)) : null;

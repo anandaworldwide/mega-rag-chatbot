@@ -19,6 +19,7 @@ import { OpenAI } from "openai";
 import { readFileSync, existsSync } from "fs";
 import path from "path";
 import { isDraftingOrTranslationQuery } from "@/utils/server/draftingIntentDetector";
+import { embedQueryText, hasQueryEmbeddingCache } from "@/utils/server/queryEmbedding";
 
 interface EmbeddingData {
   model: string;
@@ -128,6 +129,9 @@ function cosineSimilarity(a: number[], b: number[]): number {
  * @returns Embedding vector
  */
 async function generateQueryEmbedding(query: string): Promise<number[]> {
+  if (hasQueryEmbeddingCache()) {
+    return embedQueryText(query);
+  }
   if (!openaiClient) {
     throw new Error("OpenAI client not initialized. Call initializeLocationIntentDetector() first.");
   }
@@ -249,7 +253,7 @@ export function hasLocationKeywordPatterns(query: string): boolean {
  * @param query - User query to analyze
  * @returns Promise<boolean> - true if query has location intent
  */
-export async function hasLocationIntentAsync(query: string): Promise<boolean> {
+export async function hasLocationIntentAsync(query: string, queryEmbedding?: number[]): Promise<boolean> {
   // Write / rewrite / translate requests are not center lookup intent
   if (isDraftingOrTranslationQuery(query)) {
     if (process.env.NODE_ENV === "development") {
@@ -280,20 +284,19 @@ export async function hasLocationIntentAsync(query: string): Promise<boolean> {
   }
 
   try {
-    // Generate embedding for the query
-    const queryEmbedding = await generateQueryEmbedding(query);
+    const embedding = queryEmbedding ?? (await generateQueryEmbedding(query));
 
     // Find max similarity to positive seeds (location intent)
     let maxPositiveSimilarity = -1;
     for (const seedEmbedding of cachedEmbeddings.positiveEmbeddings) {
-      const similarity = cosineSimilarity(queryEmbedding, seedEmbedding);
+      const similarity = cosineSimilarity(embedding, seedEmbedding);
       maxPositiveSimilarity = Math.max(maxPositiveSimilarity, similarity);
     }
 
     // Find max similarity to negative seeds (non-location intent)
     let maxNegativeSimilarity = -1;
     for (const seedEmbedding of cachedEmbeddings.negativeEmbeddings) {
-      const similarity = cosineSimilarity(queryEmbedding, seedEmbedding);
+      const similarity = cosineSimilarity(embedding, seedEmbedding);
       maxNegativeSimilarity = Math.max(maxNegativeSimilarity, similarity);
     }
 

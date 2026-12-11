@@ -253,7 +253,8 @@ export class ModelPerformanceTracker {
       chainExecution:
         chainExecutionStart && vectorStoreSetupComplete ? chainExecutionStart - vectorStoreSetupComplete : 0,
       llmThinkTime: firstTokenGenerated && chainExecutionStart ? firstTokenGenerated - chainExecutionStart : 0,
-      tokenDelivery: firstByteTime && firstTokenGenerated ? firstByteTime - firstTokenGenerated : 0,
+      tokenDelivery:
+        firstByteTime && firstTokenGenerated ? Math.max(0, firstByteTime - firstTokenGenerated) : 0,
       ttfb: firstByteTime ? firstByteTime - startTime : 0,
       answerStreaming: answerStreamingComplete && firstByteTime ? answerStreamingComplete - firstByteTime : 0,
       suggestionsGeneration:

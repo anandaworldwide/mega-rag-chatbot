@@ -10,6 +10,7 @@
  * chain, geoIntent, promptLoad, rephrase, retrieval, answerModelWait, retrievalTool.
  *
  * Browser line (`source: "browser"`): requestId, metricsId, clientRequestId, browserTtfbMs.
+ * Hedge fields: hedgeFired (true if the backup call started), hedgeWinner ("primary"|"hedge").
  * Never log the question text. questionHash is SHA-256(trimmed question).slice(0, 12).
  * requestId is the value after the last "::" in x-vercel-id.
  * metricsId is the chat-page join id. It does not turn on the request lock.
@@ -86,6 +87,8 @@ export type TtfbMetricsPayload = {
   isBlobTurn: boolean;
   totalCharacters: number;
   tokensPerSecond: number;
+  hedgeFired: boolean;
+  hedgeWinner: "primary" | "hedge";
   [spanField: string]: string | number | boolean | null;
 };
 
@@ -114,8 +117,14 @@ export function isCurbRetrievalToolsEnabled(): boolean {
  * Strip per-request placeholders from the site template so the system message
  * stays stable for xAI prompt caching.
  */
+/** Date line lives in the variable suffix so the shared prefix stays cacheable across days. */
+export function formatTodaysDateLine(now: Date = new Date()): string {
+  return `Today's date is ${now.toLocaleDateString()}.`;
+}
+
 export function stripVariablePromptPlaceholders(template: string): string {
   return template
+    .replace(/^Today's date is .+$/gim, "")
     .replace(/# Context\s*\n+\{context\}\s*/gi, "")
     .replace(/# Chat History\s*\n+\{chat_history\}\s*/gi, "")
     .replace(/# Active Filters\s*\n+\{activeFiltersSummary\}\s*/gi, "")
@@ -133,8 +142,11 @@ export function buildVariableHumanMessage(params: {
   chatHistory: string;
   question: string;
   activeFiltersSummary: string;
+  now?: Date;
 }): string {
   const parts = [
+    formatTodaysDateLine(params.now),
+    "",
     "# Active Filters",
     params.activeFiltersSummary || "(none)",
     "",
@@ -217,6 +229,8 @@ export function buildTtfbMetricsPayload(params: {
   isBlobTurn?: boolean;
   totalCharacters?: number;
   tokensPerSecond?: number;
+  hedgeFired?: boolean;
+  hedgeWinner?: "primary" | "hedge";
   spanFields?: Record<string, number>;
 }): TtfbMetricsPayload {
   const reasoningEffort = isGrokModel(params.model) ? resolveGrokReasoningEffort() : null;
@@ -254,6 +268,8 @@ export function buildTtfbMetricsPayload(params: {
     isBlobTurn: params.isBlobTurn === true,
     totalCharacters: params.totalCharacters ?? 0,
     tokensPerSecond: params.tokensPerSecond ?? 0,
+    hedgeFired: params.hedgeFired === true,
+    hedgeWinner: params.hedgeWinner === "hedge" ? "hedge" : "primary",
     ...(params.spanFields || {}),
   };
 }

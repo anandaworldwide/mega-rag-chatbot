@@ -10,8 +10,8 @@ export type ChatModelOptions = {
   /** Anthropic output effort (adaptive models). Lower = less thinking latency. */
   effort?: "low" | "medium" | "high" | "xhigh" | "max";
   /**
-   * Sticky conversation id for xAI prompt-cache routing (`x-grok-conv-id`).
-   * Prefer a real conversation id; fall back to siteId for first turns.
+   * Stable per-site id for xAI prompt-cache routing (`x-grok-conv-id`).
+   * Same site key keeps the shared prefix cacheable across conversations and days.
    */
   promptCacheKey?: string;
   /**

@@ -83,13 +83,13 @@ describe("llmProvider", () => {
       model: "grok-4.5",
       temperature: 0.3,
       streaming: true,
-      promptCacheKey: "conv-123",
+      promptCacheKey: "ananda-public",
     });
     expect(ChatOpenAI).toHaveBeenCalledWith(
       expect.objectContaining({
         configuration: {
           baseURL: "https://api.x.ai/v1",
-          defaultHeaders: { "x-grok-conv-id": "conv-123" },
+          defaultHeaders: { "x-grok-conv-id": "ananda-public" },
         },
       })
     );
