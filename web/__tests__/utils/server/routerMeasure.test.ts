@@ -52,6 +52,10 @@ describe("routerMeasure helpers", () => {
     expect(ROUTER_MEASURE_SYSTEM_PROMPT_V2).toContain("wider sources");
     expect(ROUTER_MEASURE_SYSTEM_PROMPT_V2).toContain("how to start");
     expect(ROUTER_MEASURE_SYSTEM_PROMPT_V2).not.toContain("how to meditate");
+    expect(ROUTER_MEASURE_SYSTEM_PROMPT_V2).toContain(
+      "- technique_request: true only when the user asks how to do or practice a skill, including steps, method, how to start, or how to improve. False for meaning, cause, a person, a story, or a place. Apply this rule the same way in every language."
+    );
+    expect(ROUTER_MEASURE_SYSTEM_PROMPT_V2).not.toContain("or a place, or a metaphor");
   });
 
   it("builds the user message and truncates priorAnswer to 300 characters", () => {
@@ -167,6 +171,7 @@ describe("routerMeasure helpers", () => {
       expect.objectContaining({
         model: ROUTER_MEASURE_MODEL,
         temperature: 0,
+        maxTokens: 300,
       })
     );
     expect(mockWithConfig).toHaveBeenCalledWith({
@@ -195,7 +200,11 @@ describe("routerMeasure helpers", () => {
       expect.objectContaining({
         model: ROUTER_MEASURE_SUCCESSOR_MODEL,
         temperature: 0,
-        modelKwargs: { reasoning_effort: "none" },
+        maxTokens: -1,
+        modelKwargs: {
+          max_completion_tokens: 300,
+          reasoning_effort: "none",
+        },
       })
     );
     expect(mockWithConfig).toHaveBeenCalledWith({

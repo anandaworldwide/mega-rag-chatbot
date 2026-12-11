@@ -192,7 +192,7 @@ describe("/api/router-measure", () => {
     expect(mockInvoke).toHaveBeenCalledTimes(1);
   });
 
-  it("uses the router-measure bucket with limit 500 and does not use query", async () => {
+  it("uses the router-measure bucket with limit 1000 and does not use query", async () => {
     const req = createMockRequest({
       authorization: `Bearer ${signToken()}`,
       body: { current: "hello", priorUser: null, priorAnswer: null },
@@ -213,10 +213,10 @@ describe("/api/router-measure", () => {
       expect.anything()
     );
     expect(ROUTER_MEASURE_RATE_LIMIT_NAME).toBe("router-measure");
-    expect(ROUTER_MEASURE_RATE_LIMIT_MAX).toBe(500);
+    expect(ROUTER_MEASURE_RATE_LIMIT_MAX).toBe(1000);
     const config = mockRateLimiter.mock.calls[0][2] as { name: string; max: number };
     expect(config.name).not.toBe("query");
-    expect(config.max).toBe(500);
+    expect(config.max).toBe(1000);
   });
 
   it("refuses an unauthenticated call", async () => {
@@ -320,7 +320,7 @@ describe("/api/router-measure", () => {
     expect(mockRateLimiter).toHaveBeenCalledWith(
       req,
       null,
-      expect.objectContaining({ name: "router-measure", max: 500 }),
+      expect.objectContaining({ name: "router-measure", max: 1000 }),
       expect.anything()
     );
   });

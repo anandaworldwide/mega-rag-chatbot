@@ -18,7 +18,7 @@ export const ROUTER_MEASURE_DEFAULT_PROMPT_VERSION: RouterMeasurePromptVersion =
 export const ROUTER_MEASURE_PRIOR_ANSWER_MAX_CHARS = 300;
 export const ROUTER_MEASURE_TEXT_MAX_CHARS = 4000;
 export const ROUTER_MEASURE_RATE_LIMIT_NAME = "router-measure";
-export const ROUTER_MEASURE_RATE_LIMIT_MAX = 500;
+export const ROUTER_MEASURE_RATE_LIMIT_MAX = 1000;
 export const ROUTER_MEASURE_RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export const ROUTER_MEASURE_SYSTEM_PROMPT_V1 = `You classify one user turn sent to a spiritual library chatbot.
@@ -77,7 +77,7 @@ Return exactly this JSON object and nothing else:
 Definitions:
 - expand_sources: true when the user asks for more, other, different, or wider sources on the current topic or the prior topic. Also true when the user asks for more references, other library items of that type, more library material on that topic, a complete source set, or more depth after a thin prior answer.
 - location: true when the user looks for a physical place, center, group, class, event, or retreat, or asks where or how to find or reach one. False for spiritual nearness.
-- technique_request: true only when the user asks how to do or practice a skill, including steps, method, how to start, or how to improve. False for meaning, cause, a person, a story, a place, or a metaphor. Apply this rule the same way in every language.
+- technique_request: true only when the user asks how to do or practice a skill, including steps, method, how to start, or how to improve. False for meaning, cause, a person, a story, or a place. Apply this rule the same way in every language.
 - list_request: true when the user asks for a list, a set of items, several examples, or "all" items of one type.
 - metaphor_nearness: true when a nearness word (near, close, closer) refers to God, the Self, a teacher, truth, or another spiritual idea, and not to a physical place.
 - language: the ISO 639-1 code of the current user turn (en, es, fr, pt, it, de, hi, or other).
@@ -191,17 +191,38 @@ export function getRouterMeasureSystemPrompt(version: RouterMeasurePromptVersion
   return version === "v2" ? ROUTER_MEASURE_SYSTEM_PROMPT_V2 : ROUTER_MEASURE_SYSTEM_PROMPT_V1;
 }
 
-function buildRouterMeasureChatModel(modelId: RouterMeasureModelId) {
-  // gpt-6-luna accepts temperature only when reasoning_effort is none.
-  const successorKwargs =
-    modelId === ROUTER_MEASURE_SUCCESSOR_MODEL ? { modelKwargs: { reasoning_effort: "none" } } : {};
+/**
+ * Temperature for gpt-6-luna. Set to undefined to omit temperature for luna only.
+ * Keep 0 while reasoning_effort is none.
+ */
+const ROUTER_MEASURE_LUNA_TEMPERATURE: number | undefined = 0;
+
+export function buildRouterMeasureChatModel(modelId: RouterMeasureModelId) {
+  if (modelId === ROUTER_MEASURE_SUCCESSOR_MODEL) {
+    // gpt-6-luna is not in ChatOpenAI 1.4.7 isReasoningModel, so maxTokens would
+    // be sent as max_tokens and the API would return 400. maxTokens -1 omits that
+    // field. max_completion_tokens goes in modelKwargs.
+    return new ChatOpenAI({
+      model: modelId,
+      ...(ROUTER_MEASURE_LUNA_TEMPERATURE !== undefined
+        ? { temperature: ROUTER_MEASURE_LUNA_TEMPERATURE }
+        : {}),
+      timeout: 10000,
+      maxTokens: -1,
+      modelKwargs: {
+        max_completion_tokens: 300,
+        reasoning_effort: "none",
+      },
+    }).withConfig({
+      response_format: { type: "json_object" },
+    });
+  }
 
   return new ChatOpenAI({
     model: modelId,
     temperature: 0,
     timeout: 10000,
     maxTokens: 300,
-    ...successorKwargs,
   }).withConfig({
     response_format: { type: "json_object" },
   });
