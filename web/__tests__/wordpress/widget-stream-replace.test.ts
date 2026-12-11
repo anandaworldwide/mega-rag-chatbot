@@ -71,6 +71,40 @@ describe("WordPress widget stream replace frame", () => {
     expect(renderMarkdown).toHaveBeenCalledWith("Follow-up answer");
   });
 
+  test("replace frame with no token makes the visible text empty", () => {
+    const { aichatbotRenderWidgetAnswerFrame } = loadWidgetHelpers();
+    const renderMarkdown = jest.fn((text: string) => text);
+    const messageContent = document.createElement("div");
+    messageContent.textContent = "old answer";
+
+    const result = aichatbotRenderWidgetAnswerFrame("old answer", { replace: true }, renderMarkdown);
+
+    expect(result.accumulatedResponse).toBe("");
+    expect(renderMarkdown).toHaveBeenCalledTimes(1);
+    expect(renderMarkdown).toHaveBeenCalledWith("");
+    expect(result.html).toBe("");
+    if (result.html !== null) {
+      messageContent.innerHTML = result.html;
+    }
+    expect(messageContent.textContent).toBe("");
+  });
+
+  test("stream reader redraws outside the token-only block", () => {
+    const source = fs.readFileSync(CHATBOT_JS, "utf8");
+    const start = source.indexOf("Handle token updates");
+    const end = source.indexOf("Handle suggestions");
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const reader = source.slice(start, end);
+    const tokenIf = reader.indexOf("if (jsonData.token)");
+    const redraw = reader.indexOf("messageContent.innerHTML = frameResult.html");
+    expect(tokenIf).toBeGreaterThan(-1);
+    expect(redraw).toBeGreaterThan(tokenIf);
+    const tokenBlock = reader.slice(tokenIf, redraw);
+    expect(tokenBlock).toMatch(/firstTokenReceived = true/);
+    expect(reader.slice(redraw - 80, redraw)).not.toMatch(/if \(jsonData\.token\)/);
+  });
+
   test("does not send streamFollowUp by default", () => {
     const source = fs.readFileSync(CHATBOT_JS, "utf8");
     expect(source).toMatch(/function buildChatRequestBody\(uuid/);

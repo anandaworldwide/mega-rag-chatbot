@@ -67,12 +67,15 @@ function applyWidgetAnswerFrame(accumulatedResponse, jsonData) {
 
 /**
  * Apply one SSE answer frame and render markdown once.
+ * Order: one reset, then one append when a token exists, then one redraw.
+ * A replace frame with no token still redraws so the old text does not stay on screen.
  * Do not render twice for a replace+token frame.
  */
 function renderWidgetAnswerFrame(accumulatedResponse, jsonData, renderMarkdown) {
   var next = applyWidgetAnswerFrame(accumulatedResponse, jsonData);
   var html = null;
-  if (jsonData && jsonData.token && typeof renderMarkdown === "function") {
+  var shouldRedraw = jsonData && (jsonData.replace === true || jsonData.token);
+  if (shouldRedraw && typeof renderMarkdown === "function") {
     html = renderMarkdown(next);
   }
   return { accumulatedResponse: next, html: html };
@@ -1479,26 +1482,29 @@ function initChatbot() {
                   accumulatedResponse = frameResult.accumulatedResponse;
 
                   if (jsonData.token) {
-                  // Check if we have actual visible content (not just whitespace)
-                  hasContent = accumulatedResponse.trim().length > 0;
+                    // Check if we have actual visible content (not just whitespace)
+                    hasContent = accumulatedResponse.trim().length > 0;
 
-                  // Only add bot message to DOM and remove typing indicator if we have actual visible content
-                  if (hasContent && !firstTokenReceived) {
-                    // Make sure we're not just receiving metadata or whitespace
-                    const actualContent = accumulatedResponse.replace(/\s+/g, "").length > 0;
-                    if (actualContent) {
-                      // Add the bot message to DOM now that we have content
-                      messages.appendChild(currentBotMessage);
+                    // Only add bot message to DOM and remove typing indicator if we have actual visible content
+                    if (hasContent && !firstTokenReceived) {
+                      // Make sure we're not just receiving metadata or whitespace
+                      const actualContent = accumulatedResponse.replace(/\s+/g, "").length > 0;
+                      if (actualContent) {
+                        // Add the bot message to DOM now that we have content
+                        messages.appendChild(currentBotMessage);
 
-                      if (messages.contains(typingIndicator)) {
-                        messages.removeChild(typingIndicator);
+                        if (messages.contains(typingIndicator)) {
+                          messages.removeChild(typingIndicator);
+                        }
+                        firstTokenReceived = true;
                       }
-                      firstTokenReceived = true;
                     }
                   }
 
-                  // Render markdown once for this frame
-                  messageContent.innerHTML = frameResult.html;
+                  // One redraw after reset and optional append. Also runs when replace has no token.
+                  if (frameResult.html !== null) {
+                    messageContent.innerHTML = frameResult.html;
+                  }
 
                   // Update the last history item with the current accumulated response
                   const lastItem = chatHistory[chatHistory.length - 1];
@@ -1506,11 +1512,10 @@ function initChatbot() {
                     // Back-compat: old array format [userMsg, botMsg]
                     lastItem[1] = accumulatedResponse;
                     if (lastItem[1].length % 100 === 0) saveChatState();
-                  } else {
+                  } else if (lastItem) {
                     // New object format { userMessage, botMessage, … }
                     lastItem.botMessage = accumulatedResponse;
                     if (lastItem.botMessage.length % 100 === 0) saveChatState();
-                  }
                   }
                 }
 
