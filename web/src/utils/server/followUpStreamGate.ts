@@ -20,9 +20,9 @@ import { TOOL_DEFINITIONS } from "@/utils/server/tools";
 import {
   FIRST_PASS_NO_BREAK_CHAR_LIMIT,
   LEADING_NARRATION_WORD_LIMIT,
+  firstPassNarrationStableText,
   isForcedRetryAnswerTooThin,
   isIncompleteRetrievalAnswer,
-  isLeadingRetrievalNarrationSentence,
   RETRIEVAL_TOOL_DEFINITIONS,
   stripLeadingRetrievalNarration,
 } from "@/utils/server/tools/retrievalTools";
@@ -730,6 +730,29 @@ export function longestToolTriggerPrefixHold(buffer: string): { emit: string; ho
   return longestHold(buffer, DEFAULT_PATTERNS);
 }
 
+function couldStillBecomeListMarker(line: string): boolean {
+  let i = 0;
+  while (i < line.length && (line[i] === " " || line[i] === "\t")) {
+    i += 1;
+  }
+  while (i < line.length && line[i] === ">") {
+    i += 1;
+    if (i < line.length && (line[i] === " " || line[i] === "\t")) {
+      i += 1;
+    }
+    while (i < line.length && (line[i] === " " || line[i] === "\t")) {
+      i += 1;
+    }
+  }
+  if (i >= line.length || line[i] < "0" || line[i] > "9") {
+    return false;
+  }
+  while (i < line.length && line[i] >= "0" && line[i] <= "9") {
+    i += 1;
+  }
+  return i === line.length;
+}
+
 function isIncompleteMarkdownPrefix(line: string): boolean {
   let i = 0;
   while (i < line.length && (line[i] === " " || line[i] === "\t")) {
@@ -795,6 +818,9 @@ export function shouldHoldFirstPassOpenLine(line: string, atEnd: boolean): boole
   if (atEnd) {
     return false;
   }
+  if (isIncompleteMarkdownPrefix(line) || couldStillBecomeListMarker(line)) {
+    return true;
+  }
   if (!couldBeAttributionLine(line)) {
     return false;
   }
@@ -821,7 +847,8 @@ export class FirstPassCleanupHold {
   private lineEmitted = "";
   private lineFree = false;
   private bodyCopied = 0;
-  private frozen = false;
+  private failOpen = false;
+  private armPrefixMismatch = false;
 
   rawText(): string {
     return this.raw;
@@ -831,8 +858,13 @@ export class FirstPassCleanupHold {
     return this.emitted;
   }
 
+  /** Test helper. The next line cleanup fails the prefix check. */
+  armPrefixMismatchForTest(): void {
+    this.armPrefixMismatch = true;
+  }
+
   push(chunk: string): string {
-    if (!chunk || this.frozen) {
+    if (!chunk) {
       return "";
     }
     this.raw += chunk;
@@ -840,9 +872,6 @@ export class FirstPassCleanupHold {
   }
 
   finish(): string {
-    if (this.frozen) {
-      return "";
-    }
     return this.flush(true);
   }
 
@@ -915,13 +944,7 @@ export class FirstPassCleanupHold {
     return -1;
   }
 
-  private peelToBody(): void {
-    const remaining = this.raw.slice(this.remainingStart);
-    const stripped = stripLeadingRetrievalNarration(remaining);
-    if (remaining.endsWith(stripped)) {
-      this.remainingStart += remaining.length - stripped.length;
-    }
-    this.bodyStart = this.remainingStart;
+  private resetOpenScan(): void {
     this.openWordCount = 0;
     this.inWord = false;
     this.openHasSpace = false;
@@ -929,8 +952,18 @@ export class FirstPassCleanupHold {
     this.pendingLeadEnd = -1;
   }
 
+  private peelNarration(): void {
+    const remaining = this.raw.slice(this.remainingStart);
+    const stripped = stripLeadingRetrievalNarration(remaining);
+    if (remaining.endsWith(stripped)) {
+      this.remainingStart += remaining.length - stripped.length;
+    }
+    this.resetOpenScan();
+  }
+
   private resolveBody(): void {
-    this.peelToBody();
+    this.peelNarration();
+    this.bodyStart = this.remainingStart;
     this.narrationResolved = true;
   }
 
@@ -940,18 +973,11 @@ export class FirstPassCleanupHold {
     }
     const leadEnd = this.takeCompletedLeadEnd();
     if (leadEnd >= 0) {
-      const remaining = this.raw.slice(this.remainingStart);
-      const stripped = stripLeadingRetrievalNarration(remaining);
-      if (stripped !== remaining) {
+      this.peelNarration();
+      const leftover = this.raw.slice(this.remainingStart);
+      if (firstPassNarrationStableText(leftover, atEnd) !== null) {
         this.resolveBody();
-        return;
       }
-      const lead = remaining.slice(0, leadEnd - this.remainingStart);
-      const rest = remaining.slice(lead.length);
-      if (isLeadingRetrievalNarrationSentence(lead) && !rest.trim()) {
-        return;
-      }
-      this.resolveBody();
       return;
     }
     if (this.openWordCount > LEADING_NARRATION_WORD_LIMIT) {
@@ -969,19 +995,31 @@ export class FirstPassCleanupHold {
   }
 
   private emitLineClean(atEnd: boolean): string {
+    if (this.failOpen) {
+      const slice = this.lineRaw.slice(this.lineEmitted.length);
+      this.lineEmitted = this.lineRaw;
+      this.emitted += slice;
+      this.lineFree = true;
+      return slice;
+    }
     if (shouldHoldFirstPassOpenLine(this.lineRaw, atEnd)) {
       return "";
     }
-    const cleaned = stripQuotedTitlesFromAttributionLines(this.lineRaw);
+    const cleaned = this.armPrefixMismatch ? "\n" : stripQuotedTitlesFromAttributionLines(this.lineRaw);
+    this.armPrefixMismatch = false;
     if (!cleaned.startsWith(this.lineEmitted)) {
       console.warn("⚠️ First-pass cleanup hold prefix check failed. Keep the sent text.");
-      this.frozen = true;
-      return "";
+      this.failOpen = true;
+      const slice = this.lineRaw.slice(this.lineEmitted.length);
+      this.lineEmitted = this.lineRaw;
+      this.emitted += slice;
+      this.lineFree = true;
+      return slice;
     }
     const slice = cleaned.slice(this.lineEmitted.length);
     this.lineEmitted = cleaned;
     this.emitted += slice;
-    this.lineFree = true;
+    this.lineFree = !shouldHoldFirstPassOpenLine(this.lineRaw, false);
     return slice;
   }
 
@@ -990,11 +1028,8 @@ export class FirstPassCleanupHold {
     this.bodyCopied += incoming.length;
     let out = "";
     for (let i = 0; i < incoming.length; i += 1) {
-      if (this.frozen) {
-        break;
-      }
       const ch = incoming[i];
-      if (this.lineFree && ch !== "\n") {
+      if (this.failOpen || (this.lineFree && ch !== "\n")) {
         this.lineRaw += ch;
         this.lineEmitted += ch;
         this.emitted += ch;
@@ -1013,7 +1048,7 @@ export class FirstPassCleanupHold {
         out += this.emitLineClean(atEnd && i === incoming.length - 1);
       }
     }
-    if (atEnd && this.lineRaw && !this.frozen) {
+    if (atEnd && this.lineRaw) {
       out += this.emitLineClean(true);
     }
     return out;

@@ -11,8 +11,9 @@ import {
   shouldHoldFirstPassOpenLine,
   trimmedStartsWithFullHoldShape,
 } from "@/utils/server/followUpStreamGate";
+import { stripQuotedTitlesFromAttributionLines } from "@/utils/server/quoteAttribution";
 import { TOOL_DEFINITIONS } from "@/utils/server/tools";
-import { RETRIEVAL_TOOL_DEFINITIONS } from "@/utils/server/tools/retrievalTools";
+import { RETRIEVAL_TOOL_DEFINITIONS, stripLeadingRetrievalNarration } from "@/utils/server/tools/retrievalTools";
 
 function teachingWords(count: number): string {
   const unit = [
@@ -672,5 +673,91 @@ describe("FirstPassCleanupHold", () => {
   test("item c: open quoted work name stays in the line hold", () => {
     expect(shouldHoldFirstPassOpenLine('— "The Quiet Path', false)).toBe(true);
     expect(shouldHoldFirstPassOpenLine('— "The Quiet Path" with a guest host, 1/12/2011', false)).toBe(false);
+  });
+
+  const PREFIXED_DASH_FORMS = ["> ", "- ", "* ", "1. ", "\t", "  "] as const;
+
+  test.each(PREFIXED_DASH_FORMS.flatMap((prefix) => [1, 3].map((size) => [prefix, size] as const)))(
+    "item a: prefixed dash line %j at chunk size %s keeps later text and strips quotes",
+    (prefix, size) => {
+      const text = `${headedAnswer(40)}\n${prefix}— "The Quiet Path", A. Teacher\nNext paragraph here.`;
+      const emitted = emitFirstPass(splitBySize(text, size));
+      const expected = stripQuotedTitlesFromAttributionLines(stripLeadingRetrievalNarration(text));
+      expect(emitted).toBe(expected);
+      expect(emitted).toContain(`${prefix}— The Quiet Path, A. Teacher`);
+      expect(emitted).not.toContain(`${prefix}— "The Quiet Path"`);
+      expect(emitted).toContain("Next paragraph here.");
+    }
+  );
+
+  const TWO_NARRATION = `I'll pull stronger teaching passages. Let me fetch more sources about this. ${headedAnswer(40)}`;
+
+  test.each([1, 3, TWO_NARRATION.length])("item b: two narration sentences at chunk size %s", (size) => {
+    const emitted = emitFirstPass(splitBySize(TWO_NARRATION, size));
+    const expected = stripQuotedTitlesFromAttributionLines(stripLeadingRetrievalNarration(TWO_NARRATION));
+    expect(emitted).toBe(expected);
+    expect(emitted).not.toMatch(/^I'll pull/i);
+    expect(emitted).not.toMatch(/^Let me fetch/i);
+    expect(emitted).toContain("# Practice");
+  });
+
+  test("item c: prefix check failure sends the rest of the text as is", () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const first = headedAnswer(40);
+    const rest = "\nNext paragraph here.";
+    const hold = new FirstPassCleanupHold();
+    let emitted = "";
+    for (const ch of first) {
+      emitted += hold.push(ch);
+    }
+    hold.armPrefixMismatchForTest();
+    emitted += hold.push(rest);
+    emitted += hold.finish();
+    expect(emitted).toBe(`${first}${rest}`);
+    expect(emitted).toContain("Next paragraph here.");
+    expect(warn).toHaveBeenCalledWith("⚠️ First-pass cleanup hold prefix check failed. Keep the sent text.");
+    for (const [, arg] of warn.mock.calls) {
+      expect(String(arg ?? "")).not.toContain("Practice");
+    }
+    warn.mockRestore();
+  });
+
+  test("item c: fuzz hold vs flag-off cleanup, 2,000 cases, under 10 s", () => {
+    const prefixes = ["> ", "- ", "* ", "1. ", "\t", "  ", ""];
+    const narrations = [
+      "I'll pull stronger teaching passages.",
+      "Let me fetch more sources about this.",
+      "I'll search for more sources.",
+    ];
+    const chunkSizes = [1, 3, 7, 0];
+    let seed = 9790259;
+    const rand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+      return (seed >>> 0) / 4294967296;
+    };
+    const started = process.hrtime.bigint();
+    let diffs = 0;
+    let cases = 0;
+    for (let i = 0; i < 500; i += 1) {
+      const prefix = prefixes[i % prefixes.length];
+      const narrCount = i % 4;
+      const body = headedAnswer(30 + (i % 20));
+      const narr = narrations.slice(0, narrCount).join(" ");
+      const dash = rand() > 0.4 ? `\n${prefix}— "The Quiet Path", A. Teacher` : "";
+      const tail = rand() > 0.3 ? "\nNext paragraph here." : "";
+      const raw = `${narr ? `${narr} ` : ""}${body}${dash}${tail}`;
+      const expected = stripQuotedTitlesFromAttributionLines(stripLeadingRetrievalNarration(raw));
+      for (const size of chunkSizes) {
+        const got = emitFirstPass(size === 0 ? [raw] : splitBySize(raw, size));
+        cases += 1;
+        if (got !== expected) {
+          diffs += 1;
+        }
+      }
+    }
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    expect(cases).toBeGreaterThanOrEqual(2000);
+    expect(ms).toBeLessThan(10000);
+    expect(diffs).toBe(0);
   });
 });

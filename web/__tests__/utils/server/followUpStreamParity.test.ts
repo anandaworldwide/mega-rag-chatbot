@@ -1617,6 +1617,28 @@ describe("follow-up stream parity", () => {
       expect(tokenFrames.length).toBeGreaterThan(1);
     });
 
+    test.each(
+      ["> ", "- ", "* ", "1. ", "\t", "  "].flatMap((prefix) => [1, 3].map((size) => [prefix, size] as const))
+    )("item a: prefixed dash line %j at chunk size %s keeps later text", async (prefix, size) => {
+      const text = `${headedAnswer(40)}\n${prefix}— "The Quiet Path", A. Teacher\nNext paragraph here.`;
+      const { off, on } = await runFirstPassCleanupParity(text, size);
+      expect(on.result.fullResponse).toBe(off.result.fullResponse);
+      expect(on.result.fullResponse).toContain(`${prefix}— The Quiet Path, A. Teacher`);
+      expect(on.result.fullResponse).not.toContain(`${prefix}— "The Quiet Path"`);
+      expect(on.result.fullResponse).toContain("Next paragraph here.");
+      expect(widgetJoinTokens(on.events)).toBe(on.result.fullResponse);
+    });
+
+    test.each([1, 3, 0])("item b: two narration sentences match flag off at chunk size %s", async (size) => {
+      const text = `I'll pull stronger teaching passages. Let me fetch more sources about this. ${headedAnswer(40)}`;
+      const chunk = size === 0 ? text.length : size;
+      const { off, on } = await runFirstPassCleanupParity(text, chunk);
+      expect(on.result.fullResponse).toBe(off.result.fullResponse);
+      expect(on.result.fullResponse).not.toMatch(/^I'll pull/i);
+      expect(on.result.fullResponse).not.toMatch(/^Let me fetch/i);
+      expect(on.result.fullResponse).toContain("# Practice");
+    });
+
     test("item c: attribution line then more text at chunk sizes 1 and 3", async () => {
       const text = `${headedAnswer(40)}\n— "The Quiet Path" with a guest host, 1/12/2011\nMore teaching follows.\n`;
       for (const size of [1, 3]) {

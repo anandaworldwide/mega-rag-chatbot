@@ -91,7 +91,7 @@ export function attributionLineCleanupSettled(line: string): boolean {
   const restOfLine = line.slice(prefix.length);
   const dashMatch = restOfLine.match(/^(\s*)([—–]\s*)/);
   if (!dashMatch) {
-    return true;
+    return Boolean(restOfLine.trim());
   }
   const after = restOfLine.slice(dashMatch[0].length);
   if (!after) {
