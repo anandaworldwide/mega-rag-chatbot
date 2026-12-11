@@ -59,6 +59,7 @@ import {
   formatBroadenedAuthorLine,
 } from "../../../src/utils/server/activeFilterPrompt";
 import { createStreamingDeadlineGuard, makeChain, runStandardRetrieval } from "../../../src/utils/server/makechain";
+import { setQueryEmbedderForTests } from "../../../src/utils/server/queryEmbedding";
 import { calculateSources, combineDocumentsFn } from "../../../src/utils/server/ragDocumentUtils";
 import fs from "fs/promises";
 import path from "path";
@@ -201,10 +202,7 @@ describe("makeChain", () => {
     }),
   ];
 
-  function createScoredVectorStoreMock(
-    docs: Document[],
-    options?: { scores?: number[]; withScoreError?: Error }
-  ) {
+  function createScoredVectorStoreMock(docs: Document[], options?: { scores?: number[]; withScoreError?: Error }) {
     const pairs: Array<[Document, number]> = docs.map((doc, index) => [doc, options?.scores?.[index] ?? 0.9]);
     return {
       similaritySearch: jest.fn().mockResolvedValue(docs),
@@ -750,9 +748,7 @@ describe("makeChain", () => {
       question: 'Find this quotation: "Keep the heart open when the mind is busy with plans."',
       chat_history: history,
     });
-    expect(passageRewrite).toBe(
-      'Find this quotation: "Keep the heart open when the mind is busy with plans."'
-    );
+    expect(passageRewrite).toBe('Find this quotation: "Keep the heart open when the mind is busy with plans."');
   });
 
   test("should search the rephrased question for a title-quoting follow-up", async () => {
@@ -789,9 +785,7 @@ describe("makeChain", () => {
       chat_history: history,
     });
 
-    const searchQueries = mockRetriever.vectorStore.similaritySearchWithScore.mock.calls.map(
-      (call) => call[0]
-    );
+    const searchQueries = mockRetriever.vectorStore.similaritySearchWithScore.mock.calls.map((call) => call[0]);
     expect(searchQueries.length).toBeGreaterThan(0);
     expect(searchQueries.every((query) => query === "Converted standalone question")).toBe(true);
     expect(searchQueries).not.toContain(original);
@@ -831,9 +825,7 @@ describe("makeChain", () => {
       chat_history: history,
     });
 
-    const searchQueries = mockRetriever.vectorStore.similaritySearchWithScore.mock.calls.map(
-      (call) => call[0]
-    );
+    const searchQueries = mockRetriever.vectorStore.similaritySearchWithScore.mock.calls.map((call) => call[0]);
     expect(searchQueries.length).toBeGreaterThan(0);
     expect(searchQueries.every((query) => query === "Converted standalone question")).toBe(true);
     expect(searchQueries).not.toContain(original);
@@ -874,9 +866,7 @@ describe("makeChain", () => {
       chat_history: history,
     });
 
-    const searchQueries = mockRetriever.vectorStore.similaritySearchWithScore.mock.calls.map(
-      (call) => call[0]
-    );
+    const searchQueries = mockRetriever.vectorStore.similaritySearchWithScore.mock.calls.map((call) => call[0]);
     expect(searchQueries.length).toBeGreaterThan(0);
     expect(searchQueries.every((query) => query === passage)).toBe(true);
   });
@@ -2835,9 +2825,7 @@ describe("makeChain", () => {
           if (JSON.stringify(filter ?? {}).includes("library1")) {
             return Promise.reject(new Error("Library1 retrieval failed"));
           }
-          return Promise.resolve(
-            mockDocuments.map((doc, index) => [doc, 0.9 - index * 0.05] as [Document, number])
-          );
+          return Promise.resolve(mockDocuments.map((doc, index) => [doc, 0.9 - index * 0.05] as [Document, number]));
         }),
       },
     } as any;
@@ -3416,7 +3404,10 @@ describe("makeChain", () => {
       const sendData = jest.fn();
       const siteConfig = { ...mockSiteConfig, minRetrievalScore: 0.5, includedLibraries: [] };
       const titleFilter = {
-        $and: [{ type: { $in: ["text"] } }, { title: { $eq: "The Bible:: New Testament:: Book of Matthew:: Chapter 5" } }],
+        $and: [
+          { type: { $in: ["text"] } },
+          { title: { $eq: "The Bible:: New Testament:: Book of Matthew:: Chapter 5" } },
+        ],
       };
 
       await makeChain(
@@ -3867,9 +3858,11 @@ describe("makeChain", () => {
     }
 
     async function laterSearchMoreFilter(capturedFilter: Record<string, unknown> | undefined) {
-      const laterSearch = jest.fn().mockResolvedValue([
-        [{ pageContent: "synthetic extra hit", metadata: { title: "Extra" }, id: "extra-1" }, 0.8],
-      ]);
+      const laterSearch = jest
+        .fn()
+        .mockResolvedValue([
+          [{ pageContent: "synthetic extra hit", metadata: { title: "Extra" }, id: "extra-1" }, 0.8],
+        ]);
       const ctx = new RetrievalToolContext({
         pineconeIndex: { listPaginated: jest.fn(), fetch: jest.fn() },
         vectorStore: { similaritySearchWithScore: laterSearch },
@@ -3890,11 +3883,7 @@ describe("makeChain", () => {
       });
       const similaritySearchWithScore = authorFilterSearchMock([[ashaDoc, 0.9]], []);
       const capture: RetrievalCapture = {};
-      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(
-        similaritySearchWithScore,
-        question,
-        capture
-      );
+      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, capture);
 
       expect(sendData).not.toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).toHaveBeenCalled();
@@ -4117,7 +4106,12 @@ describe("makeChain", () => {
     it("retries preferred Yogananda hits that only match yoga inside the author name", async () => {
       const kitchenDoc = new Document({
         pageContent: "Kitchen notes and a cooking class schedule.",
-        metadata: { library: "library1", source: "kitchen", author: "Paramhansa Yogananda", title: "Yogananda kitchen notes" },
+        metadata: {
+          library: "library1",
+          source: "kitchen",
+          author: "Paramhansa Yogananda",
+          title: "Yogananda kitchen notes",
+        },
       });
       const broaderDoc = new Document({
         pageContent: "Other teachers describe yoga practice.",
@@ -4143,7 +4137,12 @@ describe("makeChain", () => {
     it("retries preferred Kriyananda hits that only match kriya inside the author name", async () => {
       const kitchenDoc = new Document({
         pageContent: "Kitchen notes and a cooking class schedule.",
-        metadata: { library: "library1", source: "kitchen", author: "Swami Kriyananda", title: "Kriyananda kitchen notes" },
+        metadata: {
+          library: "library1",
+          source: "kitchen",
+          author: "Swami Kriyananda",
+          title: "Kriyananda kitchen notes",
+        },
       });
       const broaderDoc = new Document({
         pageContent: "Other teachers describe kriya practice.",
@@ -4371,11 +4370,7 @@ describe("makeChain", () => {
       });
       const similaritySearchWithScore = authorFilterSearchMock([[jyotishDoc, 0.88]], []);
       const capture: RetrievalCapture = {};
-      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(
-        similaritySearchWithScore,
-        question,
-        capture
-      );
+      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, capture);
 
       expect(sendData).not.toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).toHaveBeenCalledTimes(1);
@@ -4425,11 +4420,7 @@ describe("makeChain", () => {
       const similaritySearchWithScore = jest.fn().mockResolvedValue([]);
       expect(await hasLocationIntentAsync(question)).toBe(true);
 
-      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(
-        similaritySearchWithScore,
-        question,
-        {}
-      );
+      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, {});
 
       expect(sendData).toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).not.toHaveBeenCalled();
@@ -4443,11 +4434,7 @@ describe("makeChain", () => {
       const similaritySearchWithScore = jest.fn().mockResolvedValue([]);
       expect(await hasLocationIntentAsync(question)).toBe(true);
 
-      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(
-        similaritySearchWithScore,
-        question,
-        {}
-      );
+      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, {});
 
       expect(sendData).toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).not.toHaveBeenCalled();
@@ -4460,11 +4447,7 @@ describe("makeChain", () => {
       const question = "Only Asha's centers in Portland";
       const similaritySearchWithScore = jest.fn().mockResolvedValue([]);
 
-      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(
-        similaritySearchWithScore,
-        question,
-        {}
-      );
+      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, {});
 
       expect(sendData).toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).not.toHaveBeenCalled();
@@ -4477,11 +4460,7 @@ describe("makeChain", () => {
       const question = "Find only Asha-led groups in Seattle";
       const similaritySearchWithScore = jest.fn().mockResolvedValue([]);
 
-      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(
-        similaritySearchWithScore,
-        question,
-        {}
-      );
+      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, {});
 
       expect(sendData).toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).not.toHaveBeenCalled();
@@ -4499,11 +4478,7 @@ describe("makeChain", () => {
       const similaritySearchWithScore = authorFilterSearchMock([[ashaDoc, 0.9]], []);
       const capture: RetrievalCapture = {};
 
-      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(
-        similaritySearchWithScore,
-        question,
-        capture
-      );
+      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, capture);
 
       expect(sendData).not.toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).toHaveBeenCalled();
@@ -4565,11 +4540,7 @@ describe("makeChain", () => {
       const similaritySearchWithScore = jest.fn().mockResolvedValue([]);
       expect(await hasLocationIntentAsync(question)).toBe(true);
 
-      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(
-        similaritySearchWithScore,
-        question,
-        {}
-      );
+      const { result, sendData, capture } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, {});
 
       expect(sendData).toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(similaritySearchWithScore).not.toHaveBeenCalled();
@@ -4611,12 +4582,9 @@ describe("makeChain", () => {
 
       expect(await hasLocationIntentAsync(question)).toBe(true);
 
-      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(
-        similaritySearchWithScore,
-        question,
-        capture,
-        { portland: "Portland Teacher" }
-      );
+      const { result, sendData } = await invokeGeoAutoAuthorRetrieval(similaritySearchWithScore, question, capture, {
+        portland: "Portland Teacher",
+      });
 
       expect(sendData).not.toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(JSON.stringify(similaritySearchWithScore.mock.calls[0][2])).toContain('"$eq":"Portland Teacher"');
@@ -4881,6 +4849,273 @@ describe("makeChain", () => {
       expect(mapped.activeFiltersSummary).not.toContain("Query-inferred author focus");
     });
 
+    describe("speculative follow-up retrieval", () => {
+      const RAW_FOLLOW_UP = "Tell me more about that idea.";
+      const PRIOR_HISTORY = "Human: What is the first topic?\nAI: The first topic is patience.";
+      const originalSpecMode = process.env.SPEC_RETRIEVAL_MODE;
+      const originalSpecThreshold = process.env.SPEC_RETRIEVAL_THRESHOLD;
+
+      const specSiteConfig = {
+        ...mockSiteConfig,
+        includedLibraries: ["Fixture Library"],
+        enableRetrievalTools: false,
+      };
+
+      function specDoc(id: string, text: string) {
+        return new Document({
+          id,
+          pageContent: text,
+          metadata: { library: "Fixture Library", title: `Fixture ${id}` },
+        });
+      }
+
+      async function buildSpecChain(options?: {
+        timingMetrics?: Record<string, unknown>;
+        siteConfig?: typeof specSiteConfig;
+        originalQuestion?: string;
+        geoTools?: unknown[];
+        request?: unknown;
+        enableRetrievalTools?: boolean;
+      }) {
+        const siteConfig = {
+          ...(options?.siteConfig ?? specSiteConfig),
+          enableRetrievalTools: options?.enableRetrievalTools ?? false,
+        };
+        await makeChain(
+          mockRetriever,
+          { model: "gpt-4o-mini", temperature: 0.7 },
+          4,
+          undefined,
+          jest.fn(),
+          undefined,
+          undefined,
+          true,
+          options?.geoTools ?? [],
+          options?.request as never,
+          siteConfig,
+          options?.originalQuestion ?? RAW_FOLLOW_UP,
+          undefined,
+          "whole_library",
+          undefined,
+          undefined,
+          options?.timingMetrics
+        );
+        return {
+          rewriter: getQuestionRewriterFromMakeChain(),
+          retrievalSequence: getRetrievalSequenceFromMakeChain(),
+        };
+      }
+
+      afterEach(() => {
+        process.env.SPEC_RETRIEVAL_MODE = originalSpecMode;
+        process.env.SPEC_RETRIEVAL_THRESHOLD = originalSpecThreshold;
+        setQueryEmbedderForTests(null);
+      });
+
+      test("keeps speculative sources when similarity is at or above the threshold and does not search again", async () => {
+        process.env.SPEC_RETRIEVAL_MODE = "on";
+        process.env.SPEC_RETRIEVAL_THRESHOLD = "0.95";
+        setQueryEmbedderForTests(async () => [1, 0, 0]);
+        const kept = specDoc("spec-keep", "speculative fixture source");
+        let releaseSearch: ((value: Array<[Document, number]>) => void) | undefined;
+        mockRetriever.vectorStore = {
+          similaritySearch: jest.fn(),
+          similaritySearchWithScore: jest.fn().mockImplementation(
+            () =>
+              new Promise((resolve) => {
+                releaseSearch = resolve;
+              })
+          ),
+        } as any;
+
+        const timingMetrics: Record<string, unknown> = {};
+        const { rewriter, retrievalSequence } = await buildSpecChain({ timingMetrics });
+        const rewritePromise = rewriter({ question: RAW_FOLLOW_UP, chat_history: PRIOR_HISTORY });
+        await expect(rewritePromise).resolves.toBe("Converted standalone question");
+        expect(mockRetriever.vectorStore.similaritySearchWithScore).toHaveBeenCalledTimes(1);
+        expect(mockRetriever.vectorStore.similaritySearchWithScore).toHaveBeenCalledWith(
+          RAW_FOLLOW_UP,
+          4,
+          expect.anything()
+        );
+        releaseSearch?.([[kept, 0.91]]);
+
+        const result = await retrievalSequence.invoke({
+          question: "Converted standalone question",
+          chat_history: PRIOR_HISTORY,
+        });
+        expect(mockRetriever.vectorStore.similaritySearchWithScore).toHaveBeenCalledTimes(1);
+        expect(result.documents.map((doc: Document) => doc.id)).toEqual(["spec-keep"]);
+        expect(timingMetrics.specRetrieval).toBe("kept");
+      });
+
+      test("runs a second search with the rewrite when similarity is below the threshold", async () => {
+        process.env.SPEC_RETRIEVAL_MODE = "on";
+        setQueryEmbedderForTests(async (query) => (query === RAW_FOLLOW_UP ? [1, 0, 0] : [0, 1, 0]));
+        const spec = specDoc("spec-discard", "speculative fixture source");
+        const normal = specDoc("norm-keep", "rewrite fixture source");
+        mockRetriever.vectorStore = {
+          similaritySearch: jest.fn(),
+          similaritySearchWithScore: jest.fn().mockImplementation(async (query: string) => {
+            if (query === RAW_FOLLOW_UP) {
+              return [[spec, 0.9]];
+            }
+            return [[normal, 0.88]];
+          }),
+        } as any;
+
+        const { rewriter, retrievalSequence } = await buildSpecChain();
+        await rewriter({ question: RAW_FOLLOW_UP, chat_history: PRIOR_HISTORY });
+        const result = await retrievalSequence.invoke({
+          question: "Converted standalone question",
+          chat_history: PRIOR_HISTORY,
+        });
+        expect(mockRetriever.vectorStore.similaritySearchWithScore).toHaveBeenCalledTimes(2);
+        expect(mockRetriever.vectorStore.similaritySearchWithScore).toHaveBeenNthCalledWith(
+          1,
+          RAW_FOLLOW_UP,
+          4,
+          expect.anything()
+        );
+        expect(mockRetriever.vectorStore.similaritySearchWithScore).toHaveBeenNthCalledWith(
+          2,
+          "Converted standalone question",
+          4,
+          expect.anything()
+        );
+        expect(result.documents.map((doc: Document) => doc.id)).toEqual(["norm-keep"]);
+      });
+
+      test("uses the main path when speculative search throws and the request still succeeds", async () => {
+        process.env.SPEC_RETRIEVAL_MODE = "on";
+        setQueryEmbedderForTests(async () => [1, 0, 0]);
+        const normal = specDoc("norm-fallback", "main path fixture source");
+        mockRetriever.vectorStore = {
+          similaritySearch: jest.fn(),
+          similaritySearchWithScore: jest
+            .fn()
+            .mockRejectedValueOnce(new Error("pinecone fixture failure"))
+            .mockResolvedValueOnce([[normal, 0.9]]),
+        } as any;
+
+        const { rewriter, retrievalSequence } = await buildSpecChain();
+        await rewriter({ question: RAW_FOLLOW_UP, chat_history: PRIOR_HISTORY });
+        const result = await retrievalSequence.invoke({
+          question: "Converted standalone question",
+          chat_history: PRIOR_HISTORY,
+        });
+        expect(result.documents.map((doc: Document) => doc.id)).toEqual(["norm-fallback"]);
+      });
+
+      test("mode off keeps the main call order", async () => {
+        process.env.SPEC_RETRIEVAL_MODE = "off";
+        const normal = specDoc("norm-off", "main path fixture source");
+        const search = jest.fn().mockResolvedValue([[normal, 0.9]]);
+        mockRetriever.vectorStore = {
+          similaritySearch: jest.fn(),
+          similaritySearchWithScore: search,
+        } as any;
+
+        const { rewriter, retrievalSequence } = await buildSpecChain();
+        await rewriter({ question: RAW_FOLLOW_UP, chat_history: PRIOR_HISTORY });
+        expect(search).not.toHaveBeenCalled();
+        const result = await retrievalSequence.invoke({
+          question: "Converted standalone question",
+          chat_history: PRIOR_HISTORY,
+        });
+        expect(search).toHaveBeenCalledTimes(1);
+        expect(search).toHaveBeenCalledWith("Converted standalone question", 4, expect.anything());
+        expect(result.documents.map((doc: Document) => doc.id)).toEqual(["norm-off"]);
+      });
+
+      test("mode measure uses the normal result and records similarity and overlap", async () => {
+        process.env.SPEC_RETRIEVAL_MODE = "measure";
+        setQueryEmbedderForTests(async () => [1, 0, 0]);
+        const spec = specDoc("spec-measure", "speculative fixture source");
+        const normal = specDoc("norm-measure", "rewrite fixture source");
+        mockRetriever.vectorStore = {
+          similaritySearch: jest.fn(),
+          similaritySearchWithScore: jest.fn().mockImplementation(async (query: string) => {
+            if (query === RAW_FOLLOW_UP) {
+              return [[spec, 0.9]];
+            }
+            return [[normal, 0.88]];
+          }),
+        } as any;
+        const timingMetrics: Record<string, unknown> = {};
+        const { rewriter, retrievalSequence } = await buildSpecChain({ timingMetrics });
+        await rewriter({ question: RAW_FOLLOW_UP, chat_history: PRIOR_HISTORY });
+        const result = await retrievalSequence.invoke({
+          question: "Converted standalone question",
+          chat_history: PRIOR_HISTORY,
+        });
+        expect(result.documents.map((doc: Document) => doc.id)).toEqual(["norm-measure"]);
+        expect(timingMetrics.specRetrieval).toBe("measure");
+        expect(timingMetrics.specSimilarity).toBeCloseTo(1);
+        expect(timingMetrics.specTop4Overlap).toBe(0);
+        expect(timingMetrics.specTop4Equal).toBe(false);
+        expect(typeof timingMetrics.specRetrievalMs).toBe("number");
+        expect(JSON.stringify(timingMetrics)).not.toContain(RAW_FOLLOW_UP);
+      });
+
+      test("first turn does not start speculative search", async () => {
+        process.env.SPEC_RETRIEVAL_MODE = "on";
+        setQueryEmbedderForTests(async () => [1, 0, 0]);
+        const first = specDoc("first-turn", "first turn fixture source");
+        const search = jest.fn().mockResolvedValue([[first, 0.9]]);
+        mockRetriever.vectorStore = {
+          similaritySearch: jest.fn(),
+          similaritySearchWithScore: search,
+        } as any;
+        const timingMetrics: Record<string, unknown> = {};
+        const { rewriter, retrievalSequence } = await buildSpecChain({ timingMetrics });
+        await rewriter({ question: RAW_FOLLOW_UP, chat_history: "" });
+        expect(search).not.toHaveBeenCalled();
+        const result = await retrievalSequence.invoke({ question: RAW_FOLLOW_UP, chat_history: "" });
+        expect(search).toHaveBeenCalledTimes(1);
+        expect(search).toHaveBeenCalledWith(RAW_FOLLOW_UP, 4, expect.anything());
+        expect(result.documents.map((doc: Document) => doc.id)).toEqual(["first-turn"]);
+        expect(timingMetrics.specRetrieval).toBe("not_used");
+      });
+
+      test("tool selection is unchanged on a follow-up when speculative retrieval is on", async () => {
+        const toolSite = { ...specSiteConfig, enableRetrievalTools: true };
+        const bindTools = jest.fn().mockReturnThis();
+        const chatModel = {
+          invoke: jest.fn().mockResolvedValue({ content: "Mock response" }),
+          stream: jest.fn().mockImplementation(() => mockChatOpenAIStream()),
+          bindTools,
+          bind: jest.fn().mockReturnThis(),
+        };
+        (getChatModel as unknown as jest.Mock).mockImplementation(() => chatModel);
+
+        async function bindOnce(mode: "on" | "off") {
+          process.env.SPEC_RETRIEVAL_MODE = mode;
+          bindTools.mockClear();
+          await makeChain(
+            mockRetriever,
+            { model: "gpt-4o-mini", temperature: 0.7 },
+            4,
+            undefined,
+            jest.fn(),
+            undefined,
+            undefined,
+            true,
+            [],
+            undefined,
+            toolSite,
+            RAW_FOLLOW_UP
+          );
+          expect(bindTools).toHaveBeenCalledTimes(1);
+          const bound = bindTools.mock.calls[0][0] as Array<{ function?: { name?: string } }>;
+          expect(bound.map((tool) => tool.function?.name)).toEqual(["get_adjacent_chunks", "search_more_sources"]);
+        }
+
+        await bindOnce("on");
+        await bindOnce("off");
+      });
+    });
+
     it("does not bind geo tools for an invitation draft that names a center", async () => {
       const bindTools = jest.fn().mockReturnThis();
       (getChatModel as unknown as jest.Mock).mockImplementation(() => ({
@@ -5040,16 +5275,10 @@ describe("runStandardRetrieval library allocation", () => {
 
   test("real weights still issue per-library Pinecone queries with the prior quotas", async () => {
     const retriever = mockRetriever();
-    await runStandardRetrieval(
-      retriever as any,
-      "What is meditation?",
-      6,
-      undefined,
-      [
-        { name: "ananda.org", weight: 67 },
-        { name: "Crystal Clarity", weight: 33 },
-      ]
-    );
+    await runStandardRetrieval(retriever as any, "What is meditation?", 6, undefined, [
+      { name: "ananda.org", weight: 67 },
+      { name: "Crystal Clarity", weight: 33 },
+    ]);
 
     expect(retriever.vectorStore.similaritySearchWithScore).toHaveBeenCalledTimes(2);
     const calls = retriever.vectorStore.similaritySearchWithScore.mock.calls;

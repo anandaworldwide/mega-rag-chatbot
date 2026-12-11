@@ -161,8 +161,41 @@ describe("ttfbMetrics", () => {
     expect(payload.source).toBe("server");
     expect(payload.hedgeFired).toBe(false);
     expect(payload.hedgeWinner).toBe("primary");
+    expect(payload.specRetrieval).toBe("off");
+    expect(payload.specSimilarity).toBeNull();
+    expect(payload.specTop4Overlap).toBeNull();
+    expect(payload.specTop4Equal).toBeNull();
+    expect(payload.specRetrievalMs).toBeNull();
     expect(payload.authMs).toBe(12);
     expect(JSON.stringify(payload)).not.toContain("What is karma");
+  });
+
+  test("buildTtfbMetricsPayload includes speculative retrieval fields without question text", () => {
+    const payload = buildTtfbMetricsPayload({
+      model: "grok-4.5",
+      ttfbMs: 100,
+      pineconeSetupMs: 1,
+      vectorStoreSetupMs: 1,
+      chainExecutionMs: 90,
+      llmThinkTimeMs: 80,
+      tokenDeliveryMs: 10,
+      splits: {},
+      promptSizes: {},
+      usage: {},
+      requestId: "spec-req",
+      questionHash: "cccccccccccc",
+      specRetrieval: "measure",
+      specSimilarity: 0.97,
+      specTop4Overlap: 0.5,
+      specTop4Equal: false,
+      specRetrievalMs: 42,
+    });
+    expect(payload.specRetrieval).toBe("measure");
+    expect(payload.specSimilarity).toBe(0.97);
+    expect(payload.specTop4Overlap).toBe(0.5);
+    expect(payload.specTop4Equal).toBe(false);
+    expect(payload.specRetrievalMs).toBe(42);
+    expect(JSON.stringify(payload)).not.toContain("Tell me more");
   });
 
   test("appendTtfbMetricsFile writes JSONL in local development", () => {

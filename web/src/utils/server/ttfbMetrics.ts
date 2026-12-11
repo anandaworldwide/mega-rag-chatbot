@@ -11,6 +11,9 @@
  *
  * Browser line (`source: "browser"`): requestId, metricsId, clientRequestId, browserTtfbMs.
  * Hedge fields: hedgeFired (true if the backup call started), hedgeWinner ("primary"|"hedge").
+ * Speculative retrieval: specRetrieval (kept|discarded|measure|off|not_used),
+ * specSimilarity, specTop4Overlap (measure mode), specTop4Equal (measure mode),
+ * specRetrievalMs. Never log question text, rewrite text, or source text.
  * Never log the question text. questionHash is SHA-256(trimmed question).slice(0, 12).
  * requestId is the value after the last "::" in x-vercel-id.
  * metricsId is the chat-page join id. It does not turn on the request lock.
@@ -20,6 +23,7 @@
 import fs from "fs";
 import path from "path";
 import { resolveGrokReasoningEffort, isGrokModel } from "@/utils/server/llmProvider";
+import type { SpecRetrievalStatus } from "@/utils/server/speculativeRetrieval";
 
 /** Rough token estimate used elsewhere in makechain (~4 chars/token). */
 export function estimatePromptTokens(text: string): number {
@@ -89,6 +93,11 @@ export type TtfbMetricsPayload = {
   tokensPerSecond: number;
   hedgeFired: boolean;
   hedgeWinner: "primary" | "hedge";
+  specRetrieval: SpecRetrievalStatus;
+  specSimilarity: number | null;
+  specTop4Overlap: number | null;
+  specTop4Equal: boolean | null;
+  specRetrievalMs: number | null;
   [spanField: string]: string | number | boolean | null;
 };
 
@@ -177,21 +186,21 @@ export function extractProviderUsage(message: unknown): TtfbProviderUsage {
   const usageMeta = (record.usage_metadata || {}) as Record<string, unknown>;
   const responseMeta = (record.response_metadata || {}) as Record<string, unknown>;
   const tokenUsage = (responseMeta.tokenUsage || responseMeta.usage || {}) as Record<string, unknown>;
-  const promptDetails = (tokenUsage.prompt_tokens_details ||
-    usageMeta.input_token_details ||
-    {}) as Record<string, unknown>;
-  const outputDetails = (tokenUsage.completion_tokens_details ||
-    usageMeta.output_token_details ||
-    {}) as Record<string, unknown>;
+  const promptDetails = (tokenUsage.prompt_tokens_details || usageMeta.input_token_details || {}) as Record<
+    string,
+    unknown
+  >;
+  const outputDetails = (tokenUsage.completion_tokens_details || usageMeta.output_token_details || {}) as Record<
+    string,
+    unknown
+  >;
 
   const num = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 
   return {
     promptTokens: num(usageMeta.input_tokens) || num(tokenUsage.promptTokens) || num(tokenUsage.prompt_tokens),
     cachedTokens:
-      num(promptDetails.cached_tokens) ||
-      num(promptDetails.cache_read) ||
-      num(usageMeta.cache_read_input_tokens),
+      num(promptDetails.cached_tokens) || num(promptDetails.cache_read) || num(usageMeta.cache_read_input_tokens),
     completionTokens:
       num(usageMeta.output_tokens) || num(tokenUsage.completionTokens) || num(tokenUsage.completion_tokens),
     reasoningTokens: num(outputDetails.reasoning_tokens) || num(usageMeta.reasoning_tokens),
@@ -231,6 +240,11 @@ export function buildTtfbMetricsPayload(params: {
   tokensPerSecond?: number;
   hedgeFired?: boolean;
   hedgeWinner?: "primary" | "hedge";
+  specRetrieval?: SpecRetrievalStatus;
+  specSimilarity?: number | null;
+  specTop4Overlap?: number | null;
+  specTop4Equal?: boolean | null;
+  specRetrievalMs?: number | null;
   spanFields?: Record<string, number>;
 }): TtfbMetricsPayload {
   const reasoningEffort = isGrokModel(params.model) ? resolveGrokReasoningEffort() : null;
@@ -270,6 +284,11 @@ export function buildTtfbMetricsPayload(params: {
     tokensPerSecond: params.tokensPerSecond ?? 0,
     hedgeFired: params.hedgeFired === true,
     hedgeWinner: params.hedgeWinner === "hedge" ? "hedge" : "primary",
+    specRetrieval: params.specRetrieval ?? "off",
+    specSimilarity: typeof params.specSimilarity === "number" ? params.specSimilarity : null,
+    specTop4Overlap: typeof params.specTop4Overlap === "number" ? params.specTop4Overlap : null,
+    specTop4Equal: typeof params.specTop4Equal === "boolean" ? params.specTop4Equal : null,
+    specRetrievalMs: typeof params.specRetrievalMs === "number" ? params.specRetrievalMs : null,
     ...(params.spanFields || {}),
   };
 }
