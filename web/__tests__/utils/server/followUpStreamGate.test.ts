@@ -5,8 +5,11 @@ import {
   FollowUpStreamGate,
   containsConfirmedToolShapedText,
   countFollowUpWords,
+  namesFromToolDefinitions,
   trimmedStartsWithFullHoldShape,
 } from "@/utils/server/followUpStreamGate";
+import { TOOL_DEFINITIONS } from "@/utils/server/tools";
+import { RETRIEVAL_TOOL_DEFINITIONS } from "@/utils/server/tools/retrievalTools";
 
 function teachingWords(count: number): string {
   const unit = [
@@ -131,8 +134,21 @@ describe("FollowUpStreamGate buffer edges", () => {
     expect(containsConfirmedToolShapedText("```\nconsole.log(1);\n```")).toBe(false);
   });
 
-  const WIDE_TOOL_SHAPE =
-    /search_more_sources|get_adjacent_chunks|\{\s*"|\[\s*\{|<[A-Za-z/]|```/;
+  function escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  const WIDE_QUOTE = `["'\u201C\u201D\u2018\u2019]`;
+  const WIDE_TOOL_SHAPE = new RegExp(
+    [
+      "<[^\\s\\d]",
+      "`{3,}",
+      "~{3,}",
+      `\\{\\s*${WIDE_QUOTE}`,
+      `${WIDE_QUOTE}[A-Za-z_]\\w*${WIDE_QUOTE}\\s*:`,
+      ...namesFromToolDefinitions([...RETRIEVAL_TOOL_DEFINITIONS, ...TOOL_DEFINITIONS]).map(escapeRegExp),
+    ].join("|")
+  );
 
   const HAWK_JSON_SPLIT = ['{"', "name", '":', ' "', "search", "_more", "_sources"];
 
@@ -197,5 +213,78 @@ describe("FollowUpStreamGate buffer edges", () => {
         expect(leakStopped).toBe(true);
       }
     }
+  });
+
+  const Z1_REMAINING_FORMS: Array<{ name: string; leak: string; natural: string[] }> = [
+    {
+      name: "pipe tag",
+      leak: "<|tool_call_begin|>functions.",
+      natural: ["<|", "tool_call_begin|>functions."],
+    },
+    {
+      name: "tilde fence",
+      leak: "~~~\nconsole.log(1);\n~~~",
+      natural: ["~~", "~\nconsole.log(1);\n~~~"],
+    },
+    {
+      name: "single-quote brace",
+      leak: "{'name': '",
+      natural: ["{'", "name': '"],
+    },
+    {
+      name: "curly-quote brace",
+      leak: "{“name”: “",
+      natural: ["{“", "name”: “"],
+    },
+    {
+      name: "json key tool_calls",
+      leak: '"tool_calls": [{',
+      natural: ['"tool_calls"', ": [{"],
+    },
+    {
+      name: "geo tool name",
+      leak: "get_user_location(",
+      natural: ["get_user_loc", "ation("],
+    },
+  ];
+
+  test.each(Z1_REMAINING_FORMS)("holds $name with 1 to 4 character splits and a natural split", ({ leak, natural }) => {
+    const prefix = headedAnswer(80);
+    const naturalRun = emitThrough([prefix, ...natural]);
+    expect(naturalRun.emitted).not.toMatch(WIDE_TOOL_SHAPE);
+    expect(naturalRun.leakStopped).toBe(true);
+    for (const size of [1, 2, 3, 4]) {
+      const { emitted, leakStopped } = emitThrough([prefix, ...splitBySize(leak, size)]);
+      expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+      expect(leakStopped).toBe(true);
+    }
+  });
+
+  test("does not hold compare, digit tag, markdown link, citation, or task list", () => {
+    const prefix = headedAnswer(80);
+    const keep = [
+      { text: " x < y for a count.", needle: "x < y for a count." },
+      { text: " <3 breaths.", needle: "<3 breaths." },
+      { text: " See [Practice](https://example.com) now.", needle: "[Practice](https://example.com)" },
+      { text: " See [1] in the notes.", needle: "[1]" },
+      { text: "\n- [ ] sit with a calm breath\n", needle: "- [ ] sit with a calm breath" },
+    ];
+    for (const { text, needle } of keep) {
+      const { emitted, leakStopped } = emitThrough([prefix, text]);
+      expect(emitted).toContain(prefix);
+      expect(emitted).toContain(needle);
+      expect(leakStopped).toBe(false);
+    }
+  });
+
+  test("reads tool names from makechain definition lists and falls back when empty", () => {
+    const names = namesFromToolDefinitions([...RETRIEVAL_TOOL_DEFINITIONS, ...TOOL_DEFINITIONS]);
+    expect(names).toEqual(expect.arrayContaining(["search_more_sources", "get_adjacent_chunks", "get_user_location"]));
+    expect(namesFromToolDefinitions([])).toEqual([]);
+    expect(namesFromToolDefinitions(undefined)).toEqual([]);
+    const prefix = headedAnswer(80);
+    const { emitted, leakStopped } = emitThrough([prefix, "get_user_location("]);
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+    expect(leakStopped).toBe(true);
   });
 });

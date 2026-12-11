@@ -145,7 +145,7 @@ import { Readable } from "stream";
 import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { initializeLocationIntentDetector, hasLocationIntentAsync } from "@/utils/server/locationIntentDetector";
 import { TechniqueRefusalStreamFilter } from "@/utils/server/techniqueRefusal";
-import { FollowUpStreamGate } from "@/utils/server/followUpStreamGate";
+import { FollowUpStreamGate, namesFromToolDefinitions } from "@/utils/server/followUpStreamGate";
 import { PineconeStore } from "@langchain/pinecone";
 import { TypedSuggestion } from "@/types/Suggestion";
 import { v4 as uuidv4 } from "uuid";
@@ -2598,7 +2598,9 @@ export async function setupAndExecuteLanguageModelChain(
             const bufferRetrievalFollowUp = isRetrievalRound;
             // Stream only when the flag is on and this follow-up has no tools bound.
             const enableFollowUpStream = streamFollowUp && isRetrievalRound && !allowMoreRetrievalTools;
-            const followUpGate = enableFollowUpStream ? new FollowUpStreamGate() : null;
+            const followUpGate = enableFollowUpStream
+              ? new FollowUpStreamGate(namesFromToolDefinitions([...geoTools, ...RETRIEVAL_TOOL_DEFINITIONS]))
+              : null;
 
             let toolResponse: any = null;
             let bufferedAnswer = "";
@@ -2671,7 +2673,7 @@ export async function setupAndExecuteLanguageModelChain(
                   emitVisibleAnswerToken(end.emit);
                 }
                 if (end.leakStopped) {
-                  emitVisibleAnswerToken(`\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+                  emitVisibleAnswerToken(`\n\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
                 }
                 pendingToolCalls = [];
                 break;
@@ -2685,7 +2687,7 @@ export async function setupAndExecuteLanguageModelChain(
                   emitVisibleAnswerToken(end.emit);
                 }
                 if (end.leakStopped && followUpGate.hasReleased()) {
-                  emitVisibleAnswerToken(`\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+                  emitVisibleAnswerToken(`\n\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
                 }
                 if (end.usedFullHoldEnd) {
                   const usableAnswer = stripLeadingRetrievalNarration(bufferedAnswer);

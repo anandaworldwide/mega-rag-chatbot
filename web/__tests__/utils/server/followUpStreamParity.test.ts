@@ -8,7 +8,9 @@ import {
   FollowUpStreamGate,
   containsConfirmedToolShapedText,
   countFollowUpWords,
+  namesFromToolDefinitions,
 } from "@/utils/server/followUpStreamGate";
+import { TOOL_DEFINITIONS } from "@/utils/server/tools";
 import { TECHNIQUE_REFUSAL_MARKER, TECHNIQUE_REFUSAL_SITE_ID } from "@/utils/server/techniqueRefusal";
 
 const STATUS_LINE = "Fetching more of the Brindaban account and other AY story passages.";
@@ -262,6 +264,7 @@ import { setupAndExecuteLanguageModelChain } from "@/utils/server/makechain";
 import {
   executeRetrievalTool,
   RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE,
+  RETRIEVAL_TOOL_DEFINITIONS,
 } from "@/utils/server/tools/retrievalTools";
 import type { SiteConfig } from "@/types/siteConfig";
 import type { StreamingResponseData } from "@/types/StreamingResponseData";
@@ -278,8 +281,21 @@ const fetchedDoc = new Document({
   id: "text||Ananda Library||pdf||Practice||Author||hash1||1",
 });
 
-const WIDE_TOOL_SHAPE =
-  /search_more_sources|get_adjacent_chunks|\{\s*"|\[\s*\{|<[A-Za-z/]|```/;
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const WIDE_QUOTE = `["'\u201C\u201D\u2018\u2019]`;
+const WIDE_TOOL_SHAPE = new RegExp(
+  [
+    "<[^\\s\\d]",
+    "`{3,}",
+    "~{3,}",
+    `\\{\\s*${WIDE_QUOTE}`,
+    `${WIDE_QUOTE}[A-Za-z_]\\w*${WIDE_QUOTE}\\s*:`,
+    ...namesFromToolDefinitions([...RETRIEVAL_TOOL_DEFINITIONS, ...TOOL_DEFINITIONS]).map(escapeRegExp),
+  ].join("|")
+);
 
 const HAWK_JSON_SPLIT = ['{"', "name", '":', ' "', "search", "_more", "_sources"];
 
@@ -878,7 +894,7 @@ describe("follow-up stream parity", () => {
       assertNoWideToolShape(events);
       assertNoVisibleProseRemoved(events);
       expect(result.fullResponse).toContain(CLEAN_LONG_ANSWER);
-      expect(result.fullResponse).toContain(`\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+      expect(result.fullResponse).toContain(`\n\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
       expect(result.fullResponse).not.toMatch(WIDE_TOOL_SHAPE);
       expect(followUpVisible(events).text).toBe(result.fullResponse);
     });
@@ -893,7 +909,7 @@ describe("follow-up stream parity", () => {
         const { result, events } = await runLoop({ streamFollowUp: true });
         assertNoWideToolShape(events);
         expect(result.fullResponse).toContain(CLEAN_LONG_ANSWER);
-        expect(result.fullResponse).toContain(`\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+        expect(result.fullResponse).toContain(`\n\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
         expect(result.fullResponse).not.toMatch(WIDE_TOOL_SHAPE);
         expect(followUpVisible(events).text).toBe(result.fullResponse);
       }
@@ -933,6 +949,76 @@ describe("follow-up stream parity", () => {
       expect(result.fullResponse).toContain("# Practice");
       assertNoVisibleProseRemoved(events);
       expect(followUpVisible(events).text).toBe(result.fullResponse);
+    });
+
+    const Z1_REMAINING_FORMS: Array<{ name: string; leak: string; natural: string[] }> = [
+      {
+        name: "pipe tag",
+        leak: "<|tool_call_begin|>functions.",
+        natural: ["<|", "tool_call_begin|>functions."],
+      },
+      {
+        name: "tilde fence",
+        leak: "~~~\nconsole.log(1);\n~~~",
+        natural: ["~~", "~\nconsole.log(1);\n~~~"],
+      },
+      {
+        name: "single-quote brace",
+        leak: "{'name': '",
+        natural: ["{'", "name': '"],
+      },
+      {
+        name: "curly-quote brace",
+        leak: "{“name”: “",
+        natural: ["{“", "name”: “"],
+      },
+      {
+        name: "json key tool_calls",
+        leak: '"tool_calls": [{',
+        natural: ['"tool_calls"', ": [{"],
+      },
+      {
+        name: "geo tool name",
+        leak: "get_user_location(",
+        natural: ["get_user_loc", "ation("],
+      },
+    ];
+
+    test.each(Z1_REMAINING_FORMS)(
+      "remaining Z1 $name never sends tool-shaped text and appends the flag-off fallback",
+      async ({ leak, natural }) => {
+        mockFollowUpChunks = [CLEAN_LONG_ANSWER, ...natural];
+        const naturalRun = await runLoop({ streamFollowUp: true });
+        assertNoWideToolShape(naturalRun.events);
+        expect(naturalRun.result.fullResponse).toContain(CLEAN_LONG_ANSWER);
+        expect(naturalRun.result.fullResponse).toContain(`\n\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+        expect(naturalRun.result.fullResponse).not.toMatch(WIDE_TOOL_SHAPE);
+        for (const size of [1, 2, 3, 4]) {
+          mockFollowUpInvocations = 0;
+          mockFollowUpStreamStarted = false;
+          mockFollowUpInvokeAfterStream = 0;
+          mockFollowUpChunks = [CLEAN_LONG_ANSWER, ...splitBySize(leak, size)];
+          const { result, events } = await runLoop({ streamFollowUp: true });
+          assertNoWideToolShape(events);
+          expect(result.fullResponse).toContain(CLEAN_LONG_ANSWER);
+          expect(result.fullResponse).toContain(`\n\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+          expect(result.fullResponse).not.toMatch(WIDE_TOOL_SHAPE);
+          expect(followUpVisible(events).text).toBe(result.fullResponse);
+        }
+      }
+    );
+
+    test("does not hold compare, digit tag, markdown link, citation, or task list", async () => {
+      const keep = " x < y. <3. See [Practice](https://example.com) and [1].\n- [ ] sit\n";
+      mockFollowUpChunks = [CLEAN_LONG_ANSWER, keep];
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      expect(result.fullResponse).toContain("x < y");
+      expect(result.fullResponse).toContain("<3");
+      expect(result.fullResponse).toContain("[Practice](https://example.com)");
+      expect(result.fullResponse).toContain("[1]");
+      expect(result.fullResponse).toContain("- [ ] sit");
+      expect(result.fullResponse).not.toContain(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+      assertNoVisibleProseRemoved(events);
     });
 
     test("WRITE_FLAG_OFF_FIXTURE", async () => {

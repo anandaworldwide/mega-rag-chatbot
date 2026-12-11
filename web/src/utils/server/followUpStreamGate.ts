@@ -12,29 +12,101 @@
  */
 
 import { isQuoteAttributionLine, stripQuotedTitlesFromAttributionLines } from "@/utils/server/quoteAttribution";
+import { TOOL_DEFINITIONS } from "@/utils/server/tools";
 import {
   isForcedRetryAnswerTooThin,
   isIncompleteRetrievalAnswer,
+  RETRIEVAL_TOOL_DEFINITIONS,
   stripLeadingRetrievalNarration,
 } from "@/utils/server/tools/retrievalTools";
 
 /** Hold all follow-up text until the raw prefix has this many words. */
 export const FOLLOW_UP_STREAM_PREFIX_WORD_COUNT = 80;
 
-const TOOL_NAMES = ["search_more_sources", "get_adjacent_chunks"] as const;
-const MAX_HOLD_PREFIX = Math.max(...TOOL_NAMES.map((name) => name.length), 8);
+/** Straight and curly quotes used in JSON and model tool payloads. */
+const QUOTE_CLASS = `["'\u201C\u201D\u2018\u2019]`;
 
-const CONFIRMED_TOOL_NAME = /\b(?:search_more_sources|get_adjacent_chunks)\b/i;
-const CONFIRMED_TOOL_TAG =
-  /<(?:function_call|parameter|tool_call|search_more_sources|get_adjacent_chunks)\b/i;
-const CONFIRMED_TOOL_JSON_NAME =
-  /\{\s*"name"\s*:\s*"(?:search_more_sources|get_adjacent_chunks)"/i;
-const CONFIRMED_TOOL_FENCE = /```[\s\S]*?(?:search_more_sources|get_adjacent_chunks)/i;
-const BRACE_THEN_QUOTE = /\{\s*"/;
+const TAG_START = /<(?:[A-Za-z/]|\|)/;
+const CODE_FENCE = /(?:`{3,}|~{3,})/;
+const BRACE_THEN_QUOTE = new RegExp(`\\{\\s*${QUOTE_CLASS}`);
 const BRACKET_THEN_BRACE = /\[\s*\{/;
-const TAG_START = /<[A-Za-z/]/;
-const CODE_FENCE = /```/;
+const JSON_KEY = new RegExp(`${QUOTE_CLASS}[A-Za-z_]\\w*${QUOTE_CLASS}\\s*:`);
+const JSON_KEY_PREFIX = new RegExp(`^${QUOTE_CLASS}(?:[A-Za-z_]\\w*${QUOTE_CLASS}?)?\\s*:?\\s*$`);
+const LONE_QUOTE = new RegExp(`^${QUOTE_CLASS}$`);
 const INCOMPLETE_MARKDOWN_PREFIX = /^(?:\s*>\s*)*(?:(?:[-*+]|\d+[.)])\s*)?$/;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Read function names from OpenAI-style tool definition objects.
+ * Empty or unknown input yields an empty list.
+ */
+export function namesFromToolDefinitions(defs: readonly unknown[] | undefined): string[] {
+  if (!Array.isArray(defs) || defs.length === 0) {
+    return [];
+  }
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const def of defs) {
+    if (!def || typeof def !== "object") {
+      continue;
+    }
+    const rec = def as { function?: { name?: unknown }; name?: unknown };
+    const fromFunction = rec.function && typeof rec.function.name === "string" ? rec.function.name : "";
+    const fromName = typeof rec.name === "string" ? rec.name : "";
+    const name = fromFunction || fromName;
+    if (!name || seen.has(name)) {
+      continue;
+    }
+    seen.add(name);
+    names.push(name);
+  }
+  return names;
+}
+
+const FALLBACK_TOOL_NAMES = namesFromToolDefinitions([...RETRIEVAL_TOOL_DEFINITIONS, ...TOOL_DEFINITIONS]);
+
+type ToolShapePatterns = {
+  names: string[];
+  confirmedName: RegExp;
+  confirmedTag: RegExp;
+  confirmedJsonName: RegExp;
+  confirmedFence: RegExp;
+  maxHoldPrefix: number;
+};
+
+function uniqueNames(names: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const name of names) {
+    if (!name || seen.has(name)) {
+      continue;
+    }
+    seen.add(name);
+    out.push(name);
+  }
+  return out;
+}
+
+function compileToolShapePatterns(toolNames: string[]): ToolShapePatterns {
+  const names = uniqueNames(toolNames.length > 0 ? toolNames : FALLBACK_TOOL_NAMES);
+  const alt = names.map(escapeRegExp).join("|");
+  return {
+    names,
+    confirmedName: new RegExp(`\\b(?:${alt})\\b`, "i"),
+    confirmedTag: new RegExp(`<(?:function_call|parameter|tool_call|${alt})\\b`, "i"),
+    confirmedJsonName: new RegExp(
+      `\\{\\s*${QUOTE_CLASS}name${QUOTE_CLASS}\\s*:\\s*${QUOTE_CLASS}(?:${alt})${QUOTE_CLASS}`,
+      "i"
+    ),
+    confirmedFence: new RegExp(`(?:\`{3,}|~{3,})[\\s\\S]*?(?:${alt})`, "i"),
+    maxHoldPrefix: Math.max(...names.map((name) => name.length), 64),
+  };
+}
+
+const DEFAULT_PATTERNS = compileToolShapePatterns(FALLBACK_TOOL_NAMES);
 
 export function countFollowUpWords(text: string): number {
   return text.split(/\s+/).filter(Boolean).length;
@@ -49,7 +121,19 @@ export function trimmedStartsWithFullHoldShape(text: string): boolean {
     trimmed.startsWith("{") ||
     trimmed.startsWith("[") ||
     trimmed.startsWith("<") ||
-    trimmed.startsWith("```")
+    /^(?:`{3,}|~{3,})/.test(trimmed)
+  );
+}
+
+function containsConfirmedWith(text: string, patterns: ToolShapePatterns): boolean {
+  if (!text) {
+    return false;
+  }
+  return (
+    patterns.confirmedName.test(text) ||
+    patterns.confirmedTag.test(text) ||
+    patterns.confirmedJsonName.test(text) ||
+    patterns.confirmedFence.test(text)
   );
 }
 
@@ -58,15 +142,7 @@ export function trimmedStartsWithFullHoldShape(text: string): boolean {
  * A harmless code fence that names no tool is not a leak.
  */
 export function containsConfirmedToolShapedText(text: string): boolean {
-  if (!text) {
-    return false;
-  }
-  return (
-    CONFIRMED_TOOL_NAME.test(text) ||
-    CONFIRMED_TOOL_TAG.test(text) ||
-    CONFIRMED_TOOL_JSON_NAME.test(text) ||
-    CONFIRMED_TOOL_FENCE.test(text)
-  );
+  return containsConfirmedWith(text, DEFAULT_PATTERNS);
 }
 
 function firstMatchIndex(text: string, pattern: RegExp): number {
@@ -83,20 +159,20 @@ function minIndex(...indexes: number[]): number {
   return Math.min(...found);
 }
 
-function findConfirmedToolIndex(text: string): number {
+function findConfirmedToolIndex(text: string, patterns: ToolShapePatterns): number {
   return minIndex(
-    firstMatchIndex(text, CONFIRMED_TOOL_NAME),
-    firstMatchIndex(text, CONFIRMED_TOOL_TAG),
-    firstMatchIndex(text, CONFIRMED_TOOL_JSON_NAME),
-    firstMatchIndex(text, CONFIRMED_TOOL_FENCE)
+    firstMatchIndex(text, patterns.confirmedName),
+    firstMatchIndex(text, patterns.confirmedTag),
+    firstMatchIndex(text, patterns.confirmedJsonName),
+    firstMatchIndex(text, patterns.confirmedFence)
   );
 }
 
-function findToolNameIndex(text: string): number {
+function findToolNameIndex(text: string, patterns: ToolShapePatterns): number {
   let first = -1;
   const lower = text.toLowerCase();
-  for (const name of TOOL_NAMES) {
-    const index = lower.indexOf(name);
+  for (const name of patterns.names) {
+    const index = lower.indexOf(name.toLowerCase());
     if (index !== -1 && (first === -1 || index < first)) {
       first = index;
     }
@@ -106,46 +182,51 @@ function findToolNameIndex(text: string): number {
 
 /**
  * First index of a stream hold: brace then quote, bracket then brace,
- * tag start, code fence, or a tool name.
+ * tag start, code fence, JSON key, or a tool name.
  */
-function findStreamHoldIndex(text: string): number {
+function findStreamHoldIndex(text: string, patterns: ToolShapePatterns): number {
   return minIndex(
     firstMatchIndex(text, BRACE_THEN_QUOTE),
     firstMatchIndex(text, BRACKET_THEN_BRACE),
     firstMatchIndex(text, TAG_START),
     firstMatchIndex(text, CODE_FENCE),
-    findToolNameIndex(text)
+    firstMatchIndex(text, JSON_KEY),
+    findToolNameIndex(text, patterns)
   );
 }
 
-function restFailsEndChecks(rest: string): boolean {
+function restFailsEndChecks(rest: string, patterns: ToolShapePatterns): boolean {
   if (!rest.trim()) {
     return false;
   }
-  if (containsConfirmedToolShapedText(rest)) {
+  if (containsConfirmedWith(rest, patterns)) {
     return true;
   }
   return (
     BRACE_THEN_QUOTE.test(rest) ||
     BRACKET_THEN_BRACE.test(rest) ||
     TAG_START.test(rest) ||
-    CODE_FENCE.test(rest)
+    CODE_FENCE.test(rest) ||
+    JSON_KEY.test(rest)
   );
 }
 
-function sliceBeforeStreamHold(text: string): string {
-  const cut = minIndex(findConfirmedToolIndex(text), findStreamHoldIndex(text));
+function sliceBeforeStreamHold(text: string, patterns: ToolShapePatterns): string {
+  const cut = minIndex(findConfirmedToolIndex(text, patterns), findStreamHoldIndex(text, patterns));
   if (cut === -1) {
     return text;
   }
   return text.slice(0, cut);
 }
 
-function isHoldPrefix(suffix: string): boolean {
+function isHoldPrefix(suffix: string, patterns: ToolShapePatterns): boolean {
   if (!suffix) {
     return false;
   }
   if (/^`{1,2}$/.test(suffix)) {
+    return true;
+  }
+  if (/^~{1,2}$/.test(suffix)) {
     return true;
   }
   if (/^\{[\s]*$/.test(suffix)) {
@@ -154,11 +235,25 @@ function isHoldPrefix(suffix: string): boolean {
   if (/^\[[\s]*$/.test(suffix)) {
     return true;
   }
-  if (suffix === "<") {
+  if (suffix === "<" || suffix === "<|") {
+    return true;
+  }
+  if (LONE_QUOTE.test(suffix) || JSON_KEY_PREFIX.test(suffix)) {
     return true;
   }
   const lower = suffix.toLowerCase();
-  return TOOL_NAMES.some((name) => name.startsWith(lower) && lower.length < name.length);
+  return patterns.names.some((name) => name.toLowerCase().startsWith(lower) && lower.length < name.length);
+}
+
+function longestHold(buffer: string, patterns: ToolShapePatterns): { emit: string; hold: string } {
+  const max = Math.min(buffer.length, patterns.maxHoldPrefix);
+  for (let length = max; length > 0; length -= 1) {
+    const suffix = buffer.slice(-length);
+    if (isHoldPrefix(suffix, patterns)) {
+      return { emit: buffer.slice(0, -length), hold: suffix };
+    }
+  }
+  return { emit: buffer, hold: "" };
 }
 
 /**
@@ -166,14 +261,7 @@ function isHoldPrefix(suffix: string): boolean {
  * This matches the TechniqueRefusalStreamFilter prefix hold pattern.
  */
 export function longestToolTriggerPrefixHold(buffer: string): { emit: string; hold: string } {
-  const max = Math.min(buffer.length, MAX_HOLD_PREFIX);
-  for (let length = max; length > 0; length -= 1) {
-    const suffix = buffer.slice(-length);
-    if (isHoldPrefix(suffix)) {
-      return { emit: buffer.slice(0, -length), hold: suffix };
-    }
-  }
-  return { emit: buffer, hold: "" };
+  return longestHold(buffer, DEFAULT_PATTERNS);
 }
 
 /**
@@ -221,6 +309,11 @@ export class FollowUpStreamGate {
   private released = false;
   private fullHold = false;
   private leakStopped = false;
+  private readonly patterns: ToolShapePatterns;
+
+  constructor(toolNames?: string[]) {
+    this.patterns = compileToolShapePatterns([...(toolNames ?? []), ...FALLBACK_TOOL_NAMES]);
+  }
 
   hasReleased(): boolean {
     return this.released;
@@ -281,7 +374,7 @@ export class FollowUpStreamGate {
       return { emit: "", usedFullHoldEnd: false, leakStopped: this.leakStopped };
     }
     const rest = flushed.slice(this.emitted.length);
-    if (this.leakStopped || restFailsEndChecks(rest)) {
+    if (this.leakStopped || restFailsEndChecks(rest, this.patterns)) {
       this.leakStopped = true;
       return { emit: "", usedFullHoldEnd: false, leakStopped: true };
     }
@@ -295,7 +388,7 @@ export class FollowUpStreamGate {
   }
 
   private prefixGateOpen(): boolean {
-    const safe = sliceBeforeStreamHold(this.raw);
+    const safe = sliceBeforeStreamHold(this.raw, this.patterns);
     if (countFollowUpWords(safe) < FOLLOW_UP_STREAM_PREFIX_WORD_COUNT) {
       return false;
     }
@@ -315,14 +408,14 @@ export class FollowUpStreamGate {
       return "";
     }
     const unsent = candidate.slice(this.emitted.length);
-    const confirmedAt = findConfirmedToolIndex(unsent);
-    const holdAt = findStreamHoldIndex(unsent);
+    const confirmedAt = findConfirmedToolIndex(unsent, this.patterns);
+    const holdAt = findStreamHoldIndex(unsent, this.patterns);
     const cut = minIndex(confirmedAt, holdAt);
     if (confirmedAt !== -1) {
       this.leakStopped = true;
     }
     const toSend = cut === -1 ? unsent : unsent.slice(0, cut);
-    const { emit } = longestToolTriggerPrefixHold(toSend);
+    const { emit } = longestHold(toSend, this.patterns);
     this.emitted += emit;
     return emit;
   }
