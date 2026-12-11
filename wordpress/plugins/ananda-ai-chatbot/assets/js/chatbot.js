@@ -1430,9 +1430,17 @@ function initChatbot() {
                   );
                 }
 
-                // Handle token updates
-                if (jsonData.token) {
-                  accumulatedResponse += jsonData.token;
+                // Replace-frame: clear prior visible answer, then apply this frame's token.
+                // Same order as web/src/pages/index.tsx handleStreamingResponse.
+                if (jsonData.status === "retrieving_more_sources") {
+                  accumulatedResponse = "";
+                }
+
+                // Handle token updates (and re-render after a replace-frame clear)
+                if (jsonData.status === "retrieving_more_sources" || jsonData.token) {
+                  if (jsonData.token) {
+                    accumulatedResponse += jsonData.token;
+                  }
 
                   // Check if we have actual visible content (not just whitespace)
                   hasContent = accumulatedResponse.trim().length > 0;
