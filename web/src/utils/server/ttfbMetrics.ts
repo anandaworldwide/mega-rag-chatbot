@@ -13,7 +13,8 @@
  * Hedge fields: hedgeFired (true if the backup call started), hedgeWinner ("primary"|"hedge").
  * Speculative retrieval: specRetrieval (kept|discarded|measure|off|not_used),
  * specSimilarity, specTop4Overlap (measure mode), specTop4Equal (measure mode),
- * specRetrievalMs. Never log question text, rewrite text, or source text.
+ * specRetrievalMs, specTop4Keys, normalTop4Keys, specKeyType, specCompareStage.
+ * Never log question text, rewrite text, source text, titles, or URLs.
  * Never log the question text. questionHash is SHA-256(trimmed question).slice(0, 12).
  * requestId is the value after the last "::" in x-vercel-id.
  * metricsId is the chat-page join id. It does not turn on the request lock.
@@ -23,7 +24,7 @@
 import fs from "fs";
 import path from "path";
 import { resolveGrokReasoningEffort, isGrokModel } from "@/utils/server/llmProvider";
-import type { SpecRetrievalStatus } from "@/utils/server/speculativeRetrieval";
+import type { SpecCompareStage, SpecKeyType, SpecRetrievalStatus } from "@/utils/server/speculativeRetrieval";
 
 /** Rough token estimate used elsewhere in makechain (~4 chars/token). */
 export function estimatePromptTokens(text: string): number {
@@ -98,7 +99,11 @@ export type TtfbMetricsPayload = {
   specTop4Overlap: number | null;
   specTop4Equal: boolean | null;
   specRetrievalMs: number | null;
-  [spanField: string]: string | number | boolean | null;
+  specTop4Keys: string[] | null;
+  specKeyType: SpecKeyType | "mixed" | null;
+  normalTop4Keys: string[] | null;
+  specCompareStage: SpecCompareStage | null;
+  [spanField: string]: string | number | boolean | null | string[];
 };
 
 export function resolveTtfbExperiment(): string {
@@ -245,6 +250,10 @@ export function buildTtfbMetricsPayload(params: {
   specTop4Overlap?: number | null;
   specTop4Equal?: boolean | null;
   specRetrievalMs?: number | null;
+  specTop4Keys?: string[] | null;
+  specKeyType?: SpecKeyType | "mixed" | null;
+  normalTop4Keys?: string[] | null;
+  specCompareStage?: SpecCompareStage | null;
   spanFields?: Record<string, number>;
 }): TtfbMetricsPayload {
   const reasoningEffort = isGrokModel(params.model) ? resolveGrokReasoningEffort() : null;
@@ -289,6 +298,10 @@ export function buildTtfbMetricsPayload(params: {
     specTop4Overlap: typeof params.specTop4Overlap === "number" ? params.specTop4Overlap : null,
     specTop4Equal: typeof params.specTop4Equal === "boolean" ? params.specTop4Equal : null,
     specRetrievalMs: typeof params.specRetrievalMs === "number" ? params.specRetrievalMs : null,
+    specTop4Keys: Array.isArray(params.specTop4Keys) ? params.specTop4Keys.slice(0, 4) : null,
+    specKeyType: params.specKeyType ?? null,
+    normalTop4Keys: Array.isArray(params.normalTop4Keys) ? params.normalTop4Keys.slice(0, 4) : null,
+    specCompareStage: params.specCompareStage ?? null,
     ...(params.spanFields || {}),
   };
 }

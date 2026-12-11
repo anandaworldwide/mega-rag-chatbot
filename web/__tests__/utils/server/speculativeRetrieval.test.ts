@@ -4,14 +4,17 @@ import { Document } from "@langchain/core/documents";
 import {
   cosineSimilarity,
   emptySpecRetrievalMetrics,
+  hashSourceKey,
   resolveFollowUpRetrieval,
   resolveSpecRetrievalMode,
   resolveSpecRetrievalThreshold,
+  sourceDocumentIdentity,
   sourceDocumentKey,
   top4Overlap,
   withTimeout,
   writeSpecRetrievalMetrics,
   DEFAULT_SPEC_RETRIEVAL_THRESHOLD,
+  SPEC_KEY_HASH_HEX_LENGTH,
 } from "@/utils/server/speculativeRetrieval";
 
 function fixtureDoc(id: string, snippet: string): Document {
@@ -74,9 +77,108 @@ describe("speculativeRetrieval helpers", () => {
       fixtureDoc("c", "charlie"),
       fixtureDoc("y", "yankee"),
     ];
-    expect(top4Overlap(spec, same)).toEqual({ fraction: 1, equal: true });
-    expect(top4Overlap(spec, partial)).toEqual({ fraction: 0.5, equal: false });
+    const sameOverlap = top4Overlap(spec, same);
+    const partialOverlap = top4Overlap(spec, partial);
+    expect(sameOverlap.fraction).toBe(1);
+    expect(sameOverlap.equal).toBe(true);
+    expect(partialOverlap.fraction).toBe(0.5);
+    expect(partialOverlap.equal).toBe(false);
     expect(sourceDocumentKey(spec[0])).toBe("a");
+  });
+
+  test("top4Overlap keys chunks by metadata.source plus chunk_index", () => {
+    const spec = new Document({
+      id: "vector-a",
+      pageContent: "speculative fixture body",
+      metadata: { source: "fixture-source-a", chunk_index: 3, title: "Fixture A" },
+    });
+    const normal = new Document({
+      id: "vector-b",
+      pageContent: "rewrite fixture body",
+      metadata: { source: "fixture-source-a", chunk_index: 3, title: "Fixture A" },
+    });
+    const overlap = top4Overlap([spec], [normal]);
+    const hashed = hashSourceKey("fixture-source-a#3");
+    expect(sourceDocumentIdentity(spec)).toEqual({ key: "fixture-source-a#3", type: "source_chunk" });
+    expect(overlap.fraction).toBe(0.25);
+    expect(overlap.equal).toBe(true);
+    expect(overlap.specKeyType).toBe("source_chunk");
+    expect(overlap.specTop4Keys).toEqual([hashed]);
+    expect(overlap.normalTop4Keys).toEqual([hashed]);
+    expect(hashed).toHaveLength(SPEC_KEY_HASH_HEX_LENGTH);
+    expect(JSON.stringify(overlap)).not.toContain("fixture-source-a");
+    expect(JSON.stringify(overlap)).not.toContain("speculative fixture body");
+  });
+
+  test("top4Overlap keys documents by id when source plus chunk_index is missing", () => {
+    const spec = new Document({
+      id: "vector-id-keep",
+      pageContent: "id key fixture body",
+      metadata: { title: "Fixture ID" },
+    });
+    const normal = new Document({
+      id: "vector-id-keep",
+      pageContent: "other id key fixture body",
+      metadata: { title: "Fixture ID" },
+    });
+    const overlap = top4Overlap([spec], [normal]);
+    expect(sourceDocumentIdentity(spec).type).toBe("id");
+    expect(overlap.specKeyType).toBe("id");
+    expect(overlap.fraction).toBe(0.25);
+    expect(overlap.equal).toBe(true);
+    expect(overlap.specTop4Keys).toEqual([hashSourceKey("vector-id-keep")]);
+  });
+
+  test("top4Overlap keys documents by title author snippet fallback when id is missing", () => {
+    const spec = new Document({
+      pageContent: "fallback fixture snippet one",
+      metadata: { title: "Fixture Title", author: "Fixture Author" },
+    });
+    const normal = new Document({
+      pageContent: "fallback fixture snippet one",
+      metadata: { title: "Fixture Title", author: "Fixture Author" },
+    });
+    const overlap = top4Overlap([spec], [normal]);
+    const key = "Fixture Title:Fixture Author:fallback fixture snippet one";
+    expect(sourceDocumentIdentity(spec)).toEqual({ key, type: "fallback" });
+    expect(overlap.specKeyType).toBe("fallback");
+    expect(overlap.fraction).toBe(0.25);
+    expect(overlap.equal).toBe(true);
+    expect(overlap.specTop4Keys).toEqual([hashSourceKey(key)]);
+    expect(JSON.stringify(overlap)).not.toContain("fallback fixture snippet one");
+  });
+
+  test("top4Overlap logs null overlap when either top-4 list is empty", () => {
+    const spec = [fixtureDoc("only-spec", "speculative only fixture")];
+    const emptyOverlap = top4Overlap(spec, []);
+    const bothEmpty = top4Overlap([], []);
+    expect(emptyOverlap.fraction).toBeNull();
+    expect(emptyOverlap.equal).toBeNull();
+    expect(emptyOverlap.specTop4Keys).toHaveLength(1);
+    expect(emptyOverlap.normalTop4Keys).toEqual([]);
+    expect(bothEmpty.fraction).toBeNull();
+    expect(bothEmpty.equal).toBeNull();
+    expect(bothEmpty.specKeyType).toBeNull();
+  });
+
+  test("top4Overlap treats the same chunk with different pageContent as the same source", () => {
+    const spec = new Document({
+      id: "ignored-vector-id",
+      pageContent: "first fixture wording of the same chunk",
+      metadata: { source: "fixture-source-same", chunk_index: 11, title: "Fixture Same" },
+    });
+    const normal = new Document({
+      id: "other-vector-id",
+      pageContent: "second fixture wording of the same chunk",
+      metadata: { source: "fixture-source-same", chunk_index: 11, title: "Fixture Same" },
+    });
+    const overlap = top4Overlap([spec], [normal]);
+    expect(sourceDocumentKey(spec)).toBe(sourceDocumentKey(normal));
+    expect(overlap.fraction).toBe(0.25);
+    expect(overlap.equal).toBe(true);
+    expect(overlap.specTop4Keys).toEqual(overlap.normalTop4Keys);
+    expect(JSON.stringify(overlap)).not.toContain("first fixture wording");
+    expect(JSON.stringify(overlap)).not.toContain("second fixture wording");
   });
 });
 
@@ -212,6 +314,10 @@ describe("resolveFollowUpRetrieval", () => {
       specTop4Overlap: 0.75,
       specTop4Equal: false,
       specRetrievalMs: 40,
+      specTop4Keys: ["aaaaaaaaaa"],
+      specKeyType: "id",
+      normalTop4Keys: ["bbbbbbbbbb"],
+      specCompareStage: "standard_retrieval",
     });
     expect(timing).toEqual({
       specRetrieval: "measure",
@@ -219,6 +325,10 @@ describe("resolveFollowUpRetrieval", () => {
       specTop4Overlap: 0.75,
       specTop4Equal: false,
       specRetrievalMs: 40,
+      specTop4Keys: ["aaaaaaaaaa"],
+      specKeyType: "id",
+      normalTop4Keys: ["bbbbbbbbbb"],
+      specCompareStage: "standard_retrieval",
     });
     expect(JSON.stringify(timing)).not.toContain(RAW_FOLLOW_UP);
     expect(JSON.stringify(timing)).not.toContain(REWRITE_FOLLOW_UP);

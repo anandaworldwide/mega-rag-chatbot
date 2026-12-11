@@ -94,7 +94,7 @@ import { firestoreUpdate } from "@/utils/server/firestoreRetryUtils";
 import { updateUserActivity } from "@/utils/server/userActivityUtils";
 import { ModelPerformanceRecordContext, ModelPerformanceTracker } from "@/utils/server/modelPerformanceUtils";
 import { buildTtfbMetricsPayload, logTtfbMetrics, resolveTtfbExperiment } from "@/utils/server/ttfbMetrics";
-import type { SpecRetrievalStatus } from "@/utils/server/speculativeRetrieval";
+import type { SpecCompareStage, SpecKeyType, SpecRetrievalStatus } from "@/utils/server/speculativeRetrieval";
 import { RequestSpanRecorder } from "@/utils/server/requestSpanRecorder";
 import { computeStreamRate } from "@/utils/server/streamRate";
 import { hashQuestion } from "@/utils/server/questionHash";
@@ -185,6 +185,10 @@ interface TimingMetrics {
   specTop4Overlap?: number | null;
   specTop4Equal?: boolean | null;
   specRetrievalMs?: number | null;
+  specTop4Keys?: string[] | null;
+  specKeyType?: SpecKeyType | "mixed" | null;
+  normalTop4Keys?: string[] | null;
+  specCompareStage?: SpecCompareStage | null;
   spanRecorder?: RequestSpanRecorder;
 }
 
@@ -1486,6 +1490,10 @@ async function logPerformanceMetrics(
       specTop4Overlap: metrics.specTop4Overlap,
       specTop4Equal: metrics.specTop4Equal,
       specRetrievalMs: metrics.specRetrievalMs,
+      specTop4Keys: metrics.specTop4Keys,
+      specKeyType: metrics.specKeyType,
+      normalTop4Keys: metrics.normalTop4Keys,
+      specCompareStage: metrics.specCompareStage,
       spanFields,
     });
     logTtfbMetrics(ttfbPayload);

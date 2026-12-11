@@ -48,6 +48,7 @@ import {
   evaluateSpeculativeKeep,
   resolveSpecRetrievalMode,
   resolveSpecRetrievalThreshold,
+  SPEC_COMPARE_STAGE_STANDARD_RETRIEVAL,
   top4Overlap,
   writeSpecRetrievalMetrics,
   type SpeculativeHandle,
@@ -1114,6 +1115,16 @@ Error details: ${errorString}`,
           retrievalFilterCapture.filter = buildRetrievalToolFilter(speculativeSearchFilter, includedLibraries);
         }
       }
+      const sameStageRewritePromise = specDecision.pendingMeasure
+        ? runStandardRetrieval(
+            retriever,
+            input.question,
+            sourceCount,
+            speculativeSearchFilter,
+            includedLibraries,
+            getEffectiveMinRetrievalScore(siteConfig, speculativeSearchFilter)
+          ).catch(() => ({ documents: [] as Document[], relevance: emptyRelevanceStats() }))
+        : null;
       if (!specDecision.keptResult) {
       const quoteRole =
         capturedQuoteRole ??
@@ -1320,11 +1331,14 @@ Error details: ${errorString}`,
       }
       }
 
-      if (specDecision.pendingMeasure) {
-        const specSettled = await specDecision.pendingMeasure;
+      if (specDecision.pendingMeasure && sameStageRewritePromise) {
+        const [specSettled, sameStage] = await Promise.all([
+          specDecision.pendingMeasure,
+          sameStageRewritePromise,
+        ]);
         const overlap =
           specSettled.value && !specSettled.failed
-            ? top4Overlap(specSettled.value.documents, allDocuments)
+            ? top4Overlap(specSettled.value.documents, sameStage.documents)
             : null;
         writeSpecRetrievalMetrics(timingMetrics, {
           specRetrieval: "measure",
@@ -1332,6 +1346,10 @@ Error details: ${errorString}`,
           specTop4Overlap: overlap ? overlap.fraction : null,
           specTop4Equal: overlap ? overlap.equal : null,
           specRetrievalMs: specSettled.durationMs,
+          specTop4Keys: overlap ? overlap.specTop4Keys : null,
+          specKeyType: overlap ? overlap.specKeyType : null,
+          normalTop4Keys: overlap ? overlap.normalTop4Keys : null,
+          specCompareStage: overlap ? SPEC_COMPARE_STAGE_STANDARD_RETRIEVAL : null,
         });
       } else {
         writeSpecRetrievalMetrics(timingMetrics, specDecision.metrics);

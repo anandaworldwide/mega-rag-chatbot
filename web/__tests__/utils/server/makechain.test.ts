@@ -5089,7 +5089,12 @@ describe("makeChain", () => {
         expect(timingMetrics.specTop4Overlap).toBe(0);
         expect(timingMetrics.specTop4Equal).toBe(false);
         expect(typeof timingMetrics.specRetrievalMs).toBe("number");
+        expect(timingMetrics.specCompareStage).toBe("standard_retrieval");
+        expect(Array.isArray(timingMetrics.specTop4Keys)).toBe(true);
+        expect(Array.isArray(timingMetrics.normalTop4Keys)).toBe(true);
         expect(JSON.stringify(timingMetrics)).not.toContain(RAW_FOLLOW_UP);
+        expect(JSON.stringify(timingMetrics)).not.toContain("speculative fixture source");
+        expect(JSON.stringify(timingMetrics)).not.toContain("rewrite fixture source");
       });
 
       test("first turn does not start speculative search", async () => {

@@ -5,6 +5,7 @@
  * Never log question text, rewrite text, or source text.
  */
 
+import { createHash } from "crypto";
 import type { Document } from "@langchain/core/documents";
 
 export const SPEC_RETRIEVAL_MODE_ENV = "SPEC_RETRIEVAL_MODE";
@@ -12,9 +13,13 @@ export const SPEC_RETRIEVAL_THRESHOLD_ENV = "SPEC_RETRIEVAL_THRESHOLD";
 export const DEFAULT_SPEC_RETRIEVAL_THRESHOLD = 0.95;
 export const SPEC_RETRIEVAL_TIMEOUT_MS = 10_000;
 export const SPEC_RETRIEVAL_TOP_K = 4;
+export const SPEC_KEY_HASH_HEX_LENGTH = 10;
+export const SPEC_COMPARE_STAGE_STANDARD_RETRIEVAL = "standard_retrieval";
 
 export type SpecRetrievalMode = "off" | "measure" | "on";
 export type SpecRetrievalStatus = "kept" | "discarded" | "measure" | "off" | "not_used";
+export type SpecKeyType = "source_chunk" | "id" | "fallback";
+export type SpecCompareStage = typeof SPEC_COMPARE_STAGE_STANDARD_RETRIEVAL;
 
 export type SpecRetrievalMetrics = {
   specRetrieval: SpecRetrievalStatus;
@@ -22,6 +27,10 @@ export type SpecRetrievalMetrics = {
   specTop4Overlap: number | null;
   specTop4Equal: boolean | null;
   specRetrievalMs: number | null;
+  specTop4Keys: string[] | null;
+  specKeyType: SpecKeyType | "mixed" | null;
+  normalTop4Keys: string[] | null;
+  specCompareStage: SpecCompareStage | null;
 };
 
 export type SpeculativeHandle<T> = {
@@ -74,19 +83,86 @@ export function cosineSimilarity(left: number[], right: number[]): number {
   return Number.isFinite(value) ? value : 0;
 }
 
-export function sourceDocumentKey(doc: Document): string {
+function metadataSource(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function metadataChunkIndex(value: unknown): string | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return String(value);
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? String(parsed) : null;
+  }
+  return null;
+}
+
+export function sourceDocumentIdentity(doc: Document): { key: string; type: SpecKeyType } {
+  const source = metadataSource(doc.metadata?.source);
+  const chunkIndex = metadataChunkIndex(doc.metadata?.chunk_index);
+  if (source && chunkIndex != null) {
+    return { key: `${source}#${chunkIndex}`, type: "source_chunk" };
+  }
   if (typeof doc.id === "string" && doc.id.length > 0) {
-    return doc.id;
+    return { key: doc.id, type: "id" };
   }
   const title = typeof doc.metadata?.title === "string" ? doc.metadata.title : "";
   const author = typeof doc.metadata?.author === "string" ? doc.metadata.author : "";
   const snippet = typeof doc.pageContent === "string" ? doc.pageContent.slice(0, 64) : "";
-  return `${title}:${author}:${snippet}`;
+  return { key: `${title}:${author}:${snippet}`, type: "fallback" };
 }
 
-export function top4Overlap(speculativeDocs: Document[], normalDocs: Document[]): { fraction: number; equal: boolean } {
-  const specKeys = speculativeDocs.slice(0, SPEC_RETRIEVAL_TOP_K).map(sourceDocumentKey);
-  const normalKeys = normalDocs.slice(0, SPEC_RETRIEVAL_TOP_K).map(sourceDocumentKey);
+export function sourceDocumentKey(doc: Document): string {
+  return sourceDocumentIdentity(doc).key;
+}
+
+export function hashSourceKey(key: string): string {
+  return createHash("sha256").update(key, "utf8").digest("hex").slice(0, SPEC_KEY_HASH_HEX_LENGTH);
+}
+
+function resolveSpecKeyType(types: SpecKeyType[]): SpecKeyType | "mixed" | null {
+  if (types.length === 0) {
+    return null;
+  }
+  const unique = new Set(types);
+  if (unique.size === 1) {
+    return types[0];
+  }
+  return "mixed";
+}
+
+export function top4Overlap(
+  speculativeDocs: Document[],
+  normalDocs: Document[]
+): {
+  fraction: number | null;
+  equal: boolean | null;
+  specTop4Keys: string[];
+  normalTop4Keys: string[];
+  specKeyType: SpecKeyType | "mixed" | null;
+} {
+  const specIdentities = speculativeDocs.slice(0, SPEC_RETRIEVAL_TOP_K).map(sourceDocumentIdentity);
+  const normalIdentities = normalDocs.slice(0, SPEC_RETRIEVAL_TOP_K).map(sourceDocumentIdentity);
+  const specTop4Keys = specIdentities.map((identity) => hashSourceKey(identity.key));
+  const normalTop4Keys = normalIdentities.map((identity) => hashSourceKey(identity.key));
+  const specKeyType = resolveSpecKeyType([
+    ...specIdentities.map((identity) => identity.type),
+    ...normalIdentities.map((identity) => identity.type),
+  ]);
+
+  if (specIdentities.length === 0 || normalIdentities.length === 0) {
+    return {
+      fraction: null,
+      equal: null,
+      specTop4Keys,
+      normalTop4Keys,
+      specKeyType,
+    };
+  }
+
+  const specKeys = specIdentities.map((identity) => identity.key);
+  const normalKeys = normalIdentities.map((identity) => identity.key);
   const normalSet = new Set(normalKeys);
   let overlap = 0;
   const seen = new Set<string>();
@@ -104,6 +180,9 @@ export function top4Overlap(speculativeDocs: Document[], normalDocs: Document[])
   return {
     fraction: overlap / SPEC_RETRIEVAL_TOP_K,
     equal,
+    specTop4Keys,
+    normalTop4Keys,
+    specKeyType,
   };
 }
 
@@ -114,6 +193,10 @@ export function emptySpecRetrievalMetrics(status: SpecRetrievalStatus): SpecRetr
     specTop4Overlap: null,
     specTop4Equal: null,
     specRetrievalMs: null,
+    specTop4Keys: null,
+    specKeyType: null,
+    normalTop4Keys: null,
+    specCompareStage: null,
   };
 }
 
@@ -129,6 +212,10 @@ export function writeSpecRetrievalMetrics(
   timingMetrics.specTop4Overlap = metrics.specTop4Overlap;
   timingMetrics.specTop4Equal = metrics.specTop4Equal;
   timingMetrics.specRetrievalMs = metrics.specRetrievalMs;
+  timingMetrics.specTop4Keys = metrics.specTop4Keys;
+  timingMetrics.specKeyType = metrics.specKeyType;
+  timingMetrics.normalTop4Keys = metrics.normalTop4Keys;
+  timingMetrics.specCompareStage = metrics.specCompareStage;
 }
 
 export function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
@@ -214,11 +301,8 @@ export async function evaluateSpeculativeKeep<T extends { documents: Document[] 
     return {
       keptResult: null,
       metrics: {
-        specRetrieval: "measure",
+        ...emptySpecRetrievalMetrics("measure"),
         specSimilarity,
-        specTop4Overlap: null,
-        specTop4Equal: null,
-        specRetrievalMs: null,
       },
       pendingMeasure: settleSpeculative(params.speculative, startedAt, timeoutMs),
     };
@@ -230,10 +314,8 @@ export async function evaluateSpeculativeKeep<T extends { documents: Document[] 
       return {
         keptResult: specSettled.value,
         metrics: {
-          specRetrieval: "kept",
+          ...emptySpecRetrievalMetrics("kept"),
           specSimilarity,
-          specTop4Overlap: null,
-          specTop4Equal: null,
           specRetrievalMs: specSettled.durationMs,
         },
         pendingMeasure: null,
@@ -242,10 +324,8 @@ export async function evaluateSpeculativeKeep<T extends { documents: Document[] 
     return {
       keptResult: null,
       metrics: {
-        specRetrieval: "discarded",
+        ...emptySpecRetrievalMetrics("discarded"),
         specSimilarity,
-        specTop4Overlap: null,
-        specTop4Equal: null,
         specRetrievalMs: specSettled.durationMs,
       },
       pendingMeasure: null,
@@ -257,10 +337,8 @@ export async function evaluateSpeculativeKeep<T extends { documents: Document[] 
   return {
     keptResult: null,
     metrics: {
-      specRetrieval: "discarded",
+      ...emptySpecRetrievalMetrics("discarded"),
       specSimilarity,
-      specTop4Overlap: null,
-      specTop4Equal: null,
       specRetrievalMs,
     },
     pendingMeasure: null,
@@ -302,6 +380,10 @@ export async function resolveFollowUpRetrieval<T extends { documents: Document[]
       specTop4Overlap: overlap ? overlap.fraction : null,
       specTop4Equal: overlap ? overlap.equal : null,
       specRetrievalMs: specSettled.durationMs,
+      specTop4Keys: overlap ? overlap.specTop4Keys : null,
+      specKeyType: overlap ? overlap.specKeyType : null,
+      normalTop4Keys: overlap ? overlap.normalTop4Keys : null,
+      specCompareStage: overlap ? SPEC_COMPARE_STAGE_STANDARD_RETRIEVAL : null,
     };
   }
 
