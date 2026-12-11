@@ -1,0 +1,815 @@
+/** @jest-environment node */
+
+import { consumeHedgedStream } from "@/utils/server/firstTokenHedge";
+import {
+  FOLLOW_UP_STREAM_PREFIX_WORD_COUNT,
+  FollowUpStreamGate,
+  containsConfirmedToolShapedText,
+  countFollowUpWords,
+} from "@/utils/server/followUpStreamGate";
+import { TECHNIQUE_REFUSAL_MARKER, TECHNIQUE_REFUSAL_SITE_ID } from "@/utils/server/techniqueRefusal";
+
+const STATUS_LINE = "Fetching more of the Brindaban account and other AY story passages.";
+const FINAL_ANSWER = `# Stories
+Here are three stories from a practice journal, including the quiet sit and the morning walk.`;
+
+function teachingWords(count: number): string {
+  const unit = [
+    "Daily",
+    "practice",
+    "is",
+    "a",
+    "quiet",
+    "path",
+    "that",
+    "taught",
+    "students",
+    "to",
+    "sit",
+    "with",
+    "a",
+    "calm",
+    "breath",
+    "because",
+    "the",
+    "lesson",
+    "means",
+    "steady",
+    "effort",
+  ];
+  const words: string[] = [];
+  while (words.length < count) {
+    words.push(...unit);
+  }
+  return words.slice(0, count).join(" ");
+}
+
+function headedAnswer(wordCount: number): string {
+  const heading = "# Practice";
+  const headingWords = countFollowUpWords(heading);
+  return `${heading}\n${teachingWords(Math.max(0, wordCount - headingWords))}`;
+}
+
+const CLEAN_LONG_ANSWER = headedAnswer(90);
+const LEADING_NARRATION_ANSWER = `I'll pull stronger teaching passages and a short story. ${headedAnswer(90)}`;
+const SHORT_UNDER_80 = headedAnswer(40);
+const THIN_UNDER_60 = teachingWords(50);
+const NARRATION_ONLY = "I'll pull stronger sources for this question.";
+const ATTRIBUTION_ANSWER = `${headedAnswer(90)}\n— "The Quiet Path" with a guest host, 1/12/2011\n`;
+const HARMLESS_FENCE_ANSWER = `${headedAnswer(90)}\n\`\`\`\nconsole.log(1);\n\`\`\`\n`;
+const LATE_TOOL_ANSWER = `${headedAnswer(90)}\nsearch_more_sources({ query: "more practice notes", k: 8 })`;
+const REFUSAL_ANSWER = `${headedAnswer(90)}\n${TECHNIQUE_REFUSAL_MARKER}`;
+const LEAK_FENCED_JSON = `\`\`\`json
+{"name": "search_more_sources", "parameters": {"query": "practice notes", "k": 8}}
+\`\`\``;
+const LEAK_TOOL_CALL = '<tool_call>\nsearch_more_sources({ query: "practice notes", k: 8 })\n</tool_call>';
+const LEAK_SEARCH_TAG = '<search_more_sources query="practice notes" k="8"></search_more_sources>';
+const LEAK_FUNCTION_CALL = '<function_call name="search_more_sources"></function_call>';
+const LEAK_PARAMETER = '<parameter name="query">practice notes</parameter>';
+const LEAK_TS_CALL = 'search_more_sources({ query: "practice notes", k: 8 })';
+const LEAK_ADJACENT = 'get_adjacent_chunks({ source_id: "abc", before: 1, after: 1 })';
+const LEAK_JSON_NAME = '{"name": "search_more_sources", "parameters": {"query": "practice notes", "k": 8}}';
+
+type Fixture = {
+  name: string;
+  text: string;
+  lateTool?: boolean;
+  empty?: boolean;
+  errorAfterGate?: boolean;
+  siteId?: string;
+};
+
+const FIXTURES: Fixture[] = [
+  { name: "clean long answer", text: CLEAN_LONG_ANSWER },
+  { name: "leading narration", text: LEADING_NARRATION_ANSWER },
+  { name: "short answer under 80 words", text: SHORT_UNDER_80 },
+  { name: "thin answer under 60 words", text: THIN_UNDER_60 },
+  { name: "narration-only reply", text: NARRATION_ONLY },
+  { name: "leak fenced json", text: LEAK_FENCED_JSON },
+  { name: "leak tool_call tag", text: LEAK_TOOL_CALL },
+  { name: "leak search_more_sources tag", text: LEAK_SEARCH_TAG },
+  { name: "leak function_call tag", text: LEAK_FUNCTION_CALL },
+  { name: "leak parameter tag", text: LEAK_PARAMETER },
+  { name: "leak typescript call", text: LEAK_TS_CALL },
+  { name: "leak adjacent call", text: LEAK_ADJACENT },
+  { name: "leak json name", text: LEAK_JSON_NAME },
+  { name: "attribution line with quoted work name", text: ATTRIBUTION_ANSWER },
+  { name: "technique-refusal marker", text: REFUSAL_ANSWER, siteId: TECHNIQUE_REFUSAL_SITE_ID },
+  { name: "harmless code fence", text: HARMLESS_FENCE_ANSWER },
+  { name: "empty stream", text: "", empty: true },
+  { name: "stream error after the gate", text: CLEAN_LONG_ANSWER, errorAfterGate: true },
+  { name: "late tool text after 80 words", text: LATE_TOOL_ANSWER, lateTool: true },
+];
+
+let mockFollowUpContent = FINAL_ANSWER;
+let mockFollowUpChunks: string[] | null = null;
+let mockFollowUpChunkDelayMs = 0;
+let mockFollowUpStreamDone = false;
+let mockFollowUpThrowAfterIndex = -1;
+let mockFirstPassInvoke: jest.Mock;
+let mockFollowUpToolCallArgs: string | null = null;
+let mockFollowUpToolCallText = "Fetching a complete list source.";
+let mockFollowUpInvocations = 0;
+
+function mockChatOpenAIStream(content: string) {
+  const chunks = mockFollowUpChunks && mockFollowUpChunks.length > 0 ? mockFollowUpChunks : [content];
+  let index = 0;
+  mockFollowUpStreamDone = false;
+  return {
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+    async next() {
+      if (mockFollowUpThrowAfterIndex >= 0 && index === mockFollowUpThrowAfterIndex) {
+        throw new Error("synthetic follow-up stream error");
+      }
+      if (index < chunks.length) {
+        if (index > 0 && mockFollowUpChunkDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, mockFollowUpChunkDelayMs));
+        }
+        const value = { content: chunks[index] };
+        index += 1;
+        return { value, done: false };
+      }
+      mockFollowUpStreamDone = true;
+      return { done: true, value: undefined };
+    },
+  };
+}
+
+function mockFollowUpToolCallStream(argsJson: string) {
+  let sent = false;
+  return {
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+    async next() {
+      if (!sent) {
+        sent = true;
+        return {
+          value: {
+            content: mockFollowUpToolCallText,
+            tool_call_chunks: [
+              {
+                id: "call_search_more_followup",
+                name: "search_more_sources",
+                args: argsJson,
+                index: 0,
+              },
+            ],
+          },
+          done: false,
+        };
+      }
+      return { done: true, value: undefined };
+    },
+  };
+}
+
+jest.mock("@langchain/openai", () => ({
+  ChatOpenAI: jest.fn().mockImplementation(() => ({
+    invoke: jest.fn().mockResolvedValue({ content: "[]" }),
+    stream: jest.fn().mockImplementation(() => mockChatOpenAIStream(mockFollowUpContent)),
+    bind: jest.fn().mockReturnThis(),
+  })),
+}));
+
+jest.mock("@/utils/server/llmProvider", () => ({
+  getChatModel: jest.fn().mockImplementation(() => ({
+    invoke: jest.fn().mockImplementation(() => Promise.resolve({ content: mockFollowUpContent })),
+    stream: jest.fn().mockImplementation(() => {
+      mockFollowUpInvocations += 1;
+      if (mockFollowUpToolCallArgs && mockFollowUpInvocations === 1) {
+        return mockFollowUpToolCallStream(mockFollowUpToolCallArgs);
+      }
+      return mockChatOpenAIStream(mockFollowUpContent);
+    }),
+    bindTools: jest.fn().mockReturnThis(),
+    bind: jest.fn().mockReturnThis(),
+  })),
+  isAnthropicModel: (model: string) => model.toLowerCase().startsWith("claude"),
+}));
+
+jest.mock("@/utils/server/tools/retrievalTools", () => {
+  const actual = jest.requireActual("@/utils/server/tools/retrievalTools");
+  return {
+    ...actual,
+    executeRetrievalTool: jest.fn(),
+  };
+});
+
+jest.mock("@/utils/server/emailOps", () => ({
+  sendOpsAlert: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock("@langchain/core/runnables", () => {
+  const actual = jest.requireActual("@langchain/core/runnables");
+  return {
+    ...actual,
+    RunnableSequence: {
+      ...actual.RunnableSequence,
+      from: (steps: unknown[]) => {
+        if (
+          Array.isArray(steps) &&
+          steps.length >= 2 &&
+          typeof steps[0] === "object" &&
+          steps[0] !== null &&
+          typeof (steps[0] as { question?: unknown }).question === "function"
+        ) {
+          return {
+            invoke: (...args: unknown[]) => mockFirstPassInvoke(...args),
+            pipe: jest.fn().mockReturnThis(),
+          };
+        }
+        return actual.RunnableSequence.from(steps);
+      },
+    },
+  };
+});
+
+import { Document } from "@langchain/core/documents";
+import { setupAndExecuteLanguageModelChain } from "@/utils/server/makechain";
+import { executeRetrievalTool, RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE } from "@/utils/server/tools/retrievalTools";
+import type { SiteConfig } from "@/types/siteConfig";
+import type { StreamingResponseData } from "@/types/StreamingResponseData";
+
+const initialDoc = new Document({
+  pageContent: "A student sat in silence at dawn.",
+  metadata: { title: "Practice notes", library: "Ananda Library" },
+  id: "text||Ananda Library||pdf||Practice||Author||hash1||0",
+});
+
+const fetchedDoc = new Document({
+  pageContent: "The next note describes a morning walk.",
+  metadata: { title: "Practice notes", library: "Ananda Library" },
+  id: "text||Ananda Library||pdf||Practice||Author||hash1||1",
+});
+
+function normalizeEvents(events: StreamingResponseData[]) {
+  return events.map((event) => {
+    const copy: Record<string, unknown> = { ...event };
+    if (event.timing) {
+      copy.timing = { present: true };
+    }
+    if (event.sourceDocs) {
+      copy.sourceDocs = event.sourceDocs.length;
+    }
+    return copy;
+  });
+}
+
+function followUpVisible(events: StreamingResponseData[]): { text: string; prefixes: string[] } {
+  let text = "";
+  let followUpStarted = false;
+  const prefixes: string[] = [];
+  for (const event of events) {
+    if (event.status === "retrieving_more_sources") {
+      followUpStarted = true;
+      text = event.token ?? "";
+      continue;
+    }
+    if (!followUpStarted) {
+      continue;
+    }
+    if (event.replace === true) {
+      text = event.token ?? "";
+    } else if (event.token) {
+      text += event.token;
+    }
+    prefixes.push(text);
+  }
+  return { text, prefixes };
+}
+
+function assertZ1Z2(events: StreamingResponseData[], saved: string) {
+  let followUpStarted = false;
+  let followUpTokenSent = false;
+  for (const event of events) {
+    if (typeof event.token === "string") {
+      expect(containsConfirmedToolShapedText(event.token)).toBe(false);
+    }
+    if (event.status === "retrieving_more_sources") {
+      followUpStarted = true;
+      expect(followUpTokenSent).toBe(false);
+      continue;
+    }
+    if (!followUpStarted) {
+      continue;
+    }
+    if (event.replace === true) {
+      expect(followUpTokenSent).toBe(false);
+    }
+    if (event.status && event.token && followUpTokenSent) {
+      throw new Error("status+token frame after the first follow-up token");
+    }
+    if (event.token) {
+      followUpTokenSent = true;
+    }
+  }
+  const join = followUpVisible(events);
+  expect(join.text).toBe(saved);
+  let seen = "";
+  for (const prefix of join.prefixes) {
+    if (!seen) {
+      seen = prefix;
+      continue;
+    }
+    expect(prefix.startsWith(seen) || seen === "").toBe(true);
+    seen = prefix;
+  }
+}
+
+function assertNoVisibleProseRemoved(events: StreamingResponseData[]) {
+  const join = followUpVisible(events);
+  let seen = "";
+  for (const prefix of join.prefixes) {
+    if (!seen) {
+      seen = prefix;
+      continue;
+    }
+    expect(prefix.startsWith(seen) || seen === "").toBe(true);
+    seen = prefix;
+  }
+}
+
+function runGate(chunks: string[]): { emitted: string; leakStopped: boolean; usedFullHoldEnd: boolean } {
+  const gate = new FollowUpStreamGate();
+  let emitted = "";
+  for (const chunk of chunks) {
+    emitted += gate.push(chunk);
+  }
+  const end = gate.finish();
+  emitted += end.emit;
+  return { emitted, leakStopped: gate.stoppedForLeak(), usedFullHoldEnd: end.usedFullHoldEnd };
+}
+
+async function runLoop(
+  options?: {
+    streamFollowUp?: boolean;
+    siteId?: string;
+    onEvent?: (data: StreamingResponseData) => void;
+  }
+) {
+  const events: StreamingResponseData[] = [];
+  const sendData = (data: StreamingResponseData) => {
+    events.push(data);
+    options?.onEvent?.(data);
+  };
+  const retriever = {
+    vectorStore: {
+      pineconeIndex: {
+        listPaginated: jest.fn().mockResolvedValue({ vectors: [] }),
+        fetch: jest.fn().mockResolvedValue({ records: {} }),
+      },
+      similaritySearch: jest.fn().mockResolvedValue([initialDoc]),
+      similaritySearchWithScore: jest.fn().mockResolvedValue([[initialDoc, 0.9]]),
+    },
+  };
+  const siteConfig = {
+    siteId: options?.siteId || "default",
+    name: "Test",
+    modelName: "grok-4.5",
+    temperature: 0.3,
+    enableRetrievalTools: true,
+    enableGeoAwareness: false,
+    includedLibraries: ["Ananda Library"],
+    collectionConfig: { whole_library: "Whole library" },
+  } as SiteConfig;
+
+  const result = await setupAndExecuteLanguageModelChain(
+    retriever as never,
+    "How do I keep a steady home practice?",
+    [],
+    sendData,
+    4,
+    undefined,
+    siteConfig,
+    Date.now(),
+    true,
+    undefined,
+    {},
+    "grok-4.5",
+    undefined,
+    "whole_library",
+    undefined,
+    200,
+    "loop-test",
+    options?.streamFollowUp === true ? { streamFollowUp: true } : undefined
+  );
+  return { result, events };
+}
+
+function stubFirstPass() {
+  const argsJson = '{"query":"home practice notes","k":8}';
+  mockFirstPassInvoke = jest.fn().mockImplementation(async (_input, invokeOptions) => {
+    const onToken = invokeOptions?.callbacks?.[0]?.handleLLMNewToken;
+    if (typeof onToken === "function") {
+      onToken(STATUS_LINE);
+    }
+    return {
+      answer: {
+        content: STATUS_LINE,
+        tool_call_chunks: [
+          {
+            id: "call_search_more",
+            name: "search_more_sources",
+            args: argsJson,
+            index: 0,
+          },
+        ],
+      },
+      sourceDocuments: [initialDoc],
+      question: "How do I keep a steady home practice?",
+    };
+  });
+}
+
+function stubFirstPassCompleteList() {
+  const argsJson = '{"query":"home practice notes","k":8,"complete_list":true}';
+  mockFirstPassInvoke = jest.fn().mockImplementation(async (_input, invokeOptions) => {
+    const onToken = invokeOptions?.callbacks?.[0]?.handleLLMNewToken;
+    if (typeof onToken === "function") {
+      onToken(STATUS_LINE);
+    }
+    return {
+      answer: {
+        content: STATUS_LINE,
+        tool_call_chunks: [
+          {
+            id: "call_search_more",
+            name: "search_more_sources",
+            args: argsJson,
+            index: 0,
+          },
+        ],
+      },
+      sourceDocuments: [initialDoc],
+      question: "How do I keep a steady home practice?",
+    };
+  });
+}
+
+describe("follow-up stream parity", () => {
+  const previousSiteId = process.env.SITE_ID;
+
+  beforeEach(() => {
+    process.env.SITE_ID = "default";
+    mockFollowUpContent = FINAL_ANSWER;
+    mockFollowUpChunks = null;
+    mockFollowUpChunkDelayMs = 0;
+    mockFollowUpStreamDone = false;
+    mockFollowUpThrowAfterIndex = -1;
+    mockFollowUpToolCallArgs = null;
+    mockFollowUpToolCallText = "Fetching a complete list source.";
+    mockFollowUpInvocations = 0;
+    stubFirstPass();
+    (executeRetrievalTool as jest.Mock).mockReset();
+    (executeRetrievalTool as jest.Mock).mockResolvedValue({
+      ok: true,
+      documents: [fetchedDoc],
+      content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+    });
+  });
+
+  afterEach(() => {
+    process.env.SITE_ID = previousSiteId;
+  });
+
+  describe.each(FIXTURES)("fixture: $name", (fixture) => {
+    async function runBoth() {
+      mockFollowUpContent = fixture.empty ? "" : fixture.text;
+      mockFollowUpChunks = fixture.empty ? [] : null;
+      mockFollowUpThrowAfterIndex = -1;
+      if (fixture.siteId) {
+        process.env.SITE_ID = fixture.siteId;
+      }
+      const off = await runLoop({ streamFollowUp: false, siteId: fixture.siteId });
+      mockFollowUpInvocations = 0;
+      mockFollowUpContent = fixture.empty ? "" : fixture.text;
+      mockFollowUpChunks = fixture.empty ? [] : null;
+      if (fixture.errorAfterGate) {
+        mockFollowUpChunks = [CLEAN_LONG_ANSWER, " more words after the gate"];
+        mockFollowUpThrowAfterIndex = 1;
+      }
+      const on = await runLoop({ streamFollowUp: true, siteId: fixture.siteId });
+      return { off, on };
+    }
+
+    test("flag-off events match a second flag-off run (golden hold)", async () => {
+      mockFollowUpContent = fixture.empty ? "" : fixture.text;
+      mockFollowUpChunks = fixture.empty ? [] : null;
+      if (fixture.errorAfterGate) {
+        return;
+      }
+      const first = await runLoop({ streamFollowUp: false, siteId: fixture.siteId });
+      mockFollowUpInvocations = 0;
+      const second = await runLoop({ streamFollowUp: false, siteId: fixture.siteId });
+      expect(normalizeEvents(first.events)).toEqual(normalizeEvents(second.events));
+      expect(first.result.fullResponse).toBe(second.result.fullResponse);
+    });
+
+    test("flag-on saved text and zero-leak rules", async () => {
+      if (fixture.errorAfterGate) {
+        mockFollowUpChunks = [CLEAN_LONG_ANSWER, " more words after the gate"];
+        mockFollowUpThrowAfterIndex = 1;
+        mockFollowUpContent = CLEAN_LONG_ANSWER;
+        const on = await runLoop({ streamFollowUp: true, siteId: fixture.siteId });
+        assertZ1Z2(on.events, on.result.fullResponse);
+        assertNoVisibleProseRemoved(on.events);
+        expect(on.result.fullResponse.length).toBeGreaterThan(0);
+        return;
+      }
+      const { off, on } = await runBoth();
+      assertNoVisibleProseRemoved(on.events);
+      if (fixture.lateTool) {
+        assertZ1Z2(on.events, on.result.fullResponse);
+        expect(containsConfirmedToolShapedText(on.result.fullResponse)).toBe(false);
+        expect(on.result.fullResponse).not.toBe(off.result.fullResponse);
+        return;
+      }
+      expect(on.result.fullResponse).toBe(off.result.fullResponse);
+      assertZ1Z2(on.events, on.result.fullResponse);
+    });
+  });
+
+  test("chunk-split property: same final text and Z1/Z2 for 2-chunk, 3-chunk, and seeded random splits", () => {
+    const propertyFixtures = [
+      CLEAN_LONG_ANSWER,
+      LEADING_NARRATION_ANSWER,
+      SHORT_UNDER_80,
+      ATTRIBUTION_ANSWER,
+      HARMLESS_FENCE_ANSWER,
+      LATE_TOOL_ANSWER,
+      LEAK_TS_CALL,
+      `${headedAnswer(90)}\n[[TECH`,
+    ];
+    const seed = 42;
+    function random(max: number, n: number): number {
+      const x = Math.sin(seed + n) * 10000;
+      return Math.floor((x - Math.floor(x)) * max);
+    }
+
+    for (const text of propertyFixtures) {
+      const baseline = runGate([text]);
+      for (let offset = 1; offset < text.length; offset += 1) {
+        const split2 = runGate([text.slice(0, offset), text.slice(offset)]);
+        expect(split2.emitted).toBe(baseline.emitted);
+        expect(split2.leakStopped).toBe(baseline.leakStopped);
+        expect(split2.usedFullHoldEnd).toBe(baseline.usedFullHoldEnd);
+      }
+      for (let i = 1; i < text.length - 1; i += Math.max(1, Math.floor(text.length / 12))) {
+        for (let j = i + 1; j < text.length; j += Math.max(1, Math.floor(text.length / 12))) {
+          const split3 = runGate([text.slice(0, i), text.slice(i, j), text.slice(j)]);
+          expect(split3.emitted).toBe(baseline.emitted);
+          expect(split3.leakStopped).toBe(baseline.leakStopped);
+          expect(split3.usedFullHoldEnd).toBe(baseline.usedFullHoldEnd);
+        }
+      }
+      for (let n = 0; n < 5; n += 1) {
+        const a = 1 + random(text.length - 2, n);
+        const b = a + 1 + random(text.length - a - 1, n + 17);
+        const random3 = runGate([text.slice(0, a), text.slice(a, b), text.slice(b)]);
+        expect(random3.emitted).toBe(baseline.emitted);
+      }
+    }
+  });
+
+  test("retrieving_more_sources is sent once per round and before the first follow-up token", async () => {
+    mockFollowUpContent = CLEAN_LONG_ANSWER;
+    mockFollowUpChunks = CLEAN_LONG_ANSWER.split(/(?=#)|(?<=\n)/).filter((part) => part.length > 0);
+    const { events } = await runLoop({ streamFollowUp: true });
+    const statusIndexes = events
+      .map((event, index) => (event.status === "retrieving_more_sources" ? index : -1))
+      .filter((index) => index >= 0);
+    expect(statusIndexes).toHaveLength(1);
+    const firstFollowUpToken = events.findIndex(
+      (event, index) => index > statusIndexes[0] && typeof event.token === "string" && event.token.length > 0
+    );
+    expect(firstFollowUpToken).toBeGreaterThan(statusIndexes[0]);
+  });
+
+  test("bound-tools round holds in full", async () => {
+    stubFirstPassCompleteList();
+    mockFollowUpContent = CLEAN_LONG_ANSWER;
+    mockFollowUpChunks = teachingWords(90).split(" ").map((word, index, all) => (index === all.length - 1 ? word : `${word} `));
+    mockFollowUpChunkDelayMs = 2;
+    let sawStatus = false;
+    let tokenWhileOpen = false;
+    const { result, events } = await runLoop({
+      streamFollowUp: true,
+      onEvent: (event) => {
+        if (event.status === "retrieving_more_sources") {
+          sawStatus = true;
+          return;
+        }
+        if (sawStatus && event.token && !tokenWhileOpen) {
+          tokenWhileOpen = mockFollowUpStreamDone === false;
+        }
+      },
+    });
+    expect(tokenWhileOpen).toBe(false);
+    expect(result.fullResponse.length).toBeGreaterThan(0);
+    assertZ1Z2(events, result.fullResponse);
+  });
+
+  test("empty stream falls back as today", async () => {
+    mockFollowUpContent = "";
+    mockFollowUpChunks = [];
+    const off = await runLoop({ streamFollowUp: false });
+    mockFollowUpInvocations = 0;
+    mockFollowUpChunks = [];
+    const on = await runLoop({ streamFollowUp: true });
+    expect(on.result.fullResponse).toBe(off.result.fullResponse);
+    expect(on.result.fullResponse).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+  });
+
+  test("releases at exactly 80 words, not at 79", async () => {
+    const words79 = headedAnswer(79);
+    const words80 = headedAnswer(80);
+    expect(countFollowUpWords(words79)).toBe(79);
+    expect(countFollowUpWords(words80)).toBe(80);
+
+    mockFollowUpContent = words79;
+    mockFollowUpChunks = words79.split(/(\s+)/).filter((part) => part.length > 0);
+    mockFollowUpChunkDelayMs = 1;
+    let sawStatus79 = false;
+    let tokenWhileOpen79 = false;
+    await runLoop({
+      streamFollowUp: true,
+      onEvent: (event) => {
+        if (event.status === "retrieving_more_sources") {
+          sawStatus79 = true;
+          return;
+        }
+        if (sawStatus79 && event.token && !tokenWhileOpen79) {
+          tokenWhileOpen79 = mockFollowUpStreamDone === false;
+        }
+      },
+    });
+    expect(tokenWhileOpen79).toBe(false);
+
+    mockFollowUpInvocations = 0;
+    mockFollowUpStreamDone = false;
+    mockFollowUpContent = `${words80} extra closing line.`;
+    mockFollowUpChunks = [words80, " extra closing line."];
+    mockFollowUpChunkDelayMs = 8;
+    let sawStatus80 = false;
+    let tokenWhileOpen80 = false;
+    const on80 = await runLoop({
+      streamFollowUp: true,
+      onEvent: (event) => {
+        if (event.status === "retrieving_more_sources") {
+          sawStatus80 = true;
+          return;
+        }
+        if (sawStatus80 && event.token && !tokenWhileOpen80) {
+          tokenWhileOpen80 = mockFollowUpStreamDone === false;
+        }
+      },
+    });
+    expect(tokenWhileOpen80).toBe(true);
+    expect(on80.result.fullResponse).toContain("# Practice");
+  });
+
+  test("does not send a tool name split across chunks after the gate", async () => {
+    mockFollowUpChunks = [headedAnswer(80), "\nsearch_more", '_sources({ query: "x", k: 8 })'];
+    const { result, events } = await runLoop({ streamFollowUp: true });
+    assertZ1Z2(events, result.fullResponse);
+    expect(result.fullResponse).not.toContain("search_more_sources");
+    expect(followUpVisible(events).text).not.toContain("search_more_sources");
+  });
+
+  test("removes a technique-refusal marker split across chunks", async () => {
+    process.env.SITE_ID = TECHNIQUE_REFUSAL_SITE_ID;
+    const prefix = headedAnswer(90);
+    const marker = `\n${TECHNIQUE_REFUSAL_MARKER}`;
+    mockFollowUpChunks = [prefix, marker.slice(0, 6), marker.slice(6)];
+    const { result, events } = await runLoop({
+      streamFollowUp: true,
+      siteId: TECHNIQUE_REFUSAL_SITE_ID,
+    });
+    expect(result.fullResponse).toBe(prefix);
+    expect(result.fullResponse).not.toContain(TECHNIQUE_REFUSAL_MARKER);
+    for (const event of events) {
+      if (typeof event.token === "string") {
+        expect(event.token).not.toContain(TECHNIQUE_REFUSAL_MARKER);
+      }
+    }
+  });
+
+  test("flag omitted holds like main; flag on holds a short follow-up and never sends replace after a token", async () => {
+    const heldAnswer = SHORT_UNDER_80;
+    expect(countFollowUpWords(heldAnswer)).toBeLessThan(FOLLOW_UP_STREAM_PREFIX_WORD_COUNT);
+    mockFollowUpContent = heldAnswer;
+    mockFollowUpChunks = heldAnswer.split(/(\s+)/).filter((part) => part.length > 0);
+    mockFollowUpChunkDelayMs = 4;
+
+    let sawStatusOmitted = false;
+    let tokenWhileOpenOmitted = false;
+    const omitted = await runLoop({
+      onEvent: (event) => {
+        if (event.status === "retrieving_more_sources") {
+          sawStatusOmitted = true;
+          return;
+        }
+        if (sawStatusOmitted && event.token && !tokenWhileOpenOmitted) {
+          tokenWhileOpenOmitted = mockFollowUpStreamDone === false;
+        }
+      },
+    });
+
+    mockFollowUpInvocations = 0;
+    mockFollowUpStreamDone = false;
+    mockFollowUpChunks = heldAnswer.split(/(\s+)/).filter((part) => part.length > 0);
+    const omittedAgain = await runLoop();
+
+    expect(tokenWhileOpenOmitted).toBe(false);
+    expect(normalizeEvents(omitted.events)).toEqual(normalizeEvents(omittedAgain.events));
+    expect(omitted.result.fullResponse).toBe(omittedAgain.result.fullResponse);
+    expect(omitted.result.fullResponse).toBe(heldAnswer);
+    expect(omitted.events.some((event) => event.replace === true)).toBe(false);
+
+    mockFollowUpInvocations = 0;
+    mockFollowUpStreamDone = false;
+    mockFollowUpChunks = heldAnswer.split(/(\s+)/).filter((part) => part.length > 0);
+    let sawStatusOn = false;
+    let tokenWhileOpenOn = false;
+    const on = await runLoop({
+      streamFollowUp: true,
+      onEvent: (event) => {
+        if (event.status === "retrieving_more_sources") {
+          sawStatusOn = true;
+          return;
+        }
+        if (sawStatusOn && event.token && !tokenWhileOpenOn) {
+          tokenWhileOpenOn = mockFollowUpStreamDone === false;
+        }
+      },
+    });
+
+    expect(tokenWhileOpenOn).toBe(false);
+    expect(on.result.fullResponse).toBe(omitted.result.fullResponse);
+    assertZ1Z2(on.events, on.result.fullResponse);
+    assertNoVisibleProseRemoved(on.events);
+    let followUpTokenSent = false;
+    for (const event of on.events) {
+      if (event.status === "retrieving_more_sources") {
+        followUpTokenSent = false;
+        continue;
+      }
+      if (event.token) {
+        followUpTokenSent = true;
+      }
+      if (followUpTokenSent && event.replace === true) {
+        throw new Error("replace after a visible follow-up token");
+      }
+    }
+  });
+
+  test("hedge winner change releases nothing from the aborted call", async () => {
+    function abortError(): Error {
+      const error = new Error("aborted");
+      error.name = "AbortError";
+      return error;
+    }
+    async function* hangThenLeak(signal: AbortSignal): AsyncGenerator<string> {
+      await new Promise<void>((_resolve, reject) => {
+        const onAbort = () => reject(abortError());
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      yield `search_more_sources({ query: "leak", k: 8 })`;
+    }
+    async function* hedgeWinner(signal: AbortSignal): AsyncGenerator<string> {
+      if (signal.aborted) {
+        throw abortError();
+      }
+      yield CLEAN_LONG_ANSWER;
+    }
+    const gate = new FollowUpStreamGate();
+    let started = 0;
+    await consumeHedgedStream({
+      delayMs: 20,
+      extractText: (chunk: string) => chunk,
+      onChunk: (chunk: string) => {
+        gate.push(chunk);
+      },
+      startStream: (signal) => {
+        started += 1;
+        if (started === 1) {
+          return hangThenLeak(signal);
+        }
+        return hedgeWinner(signal);
+      },
+    });
+    const end = gate.finish();
+    const emitted = gate.emittedText() + end.emit;
+    expect(started).toBe(2);
+    expect(emitted).not.toContain("search_more_sources");
+    expect(containsConfirmedToolShapedText(emitted)).toBe(false);
+    expect(countFollowUpWords(CLEAN_LONG_ANSWER)).toBeGreaterThanOrEqual(FOLLOW_UP_STREAM_PREFIX_WORD_COUNT);
+  });
+});
