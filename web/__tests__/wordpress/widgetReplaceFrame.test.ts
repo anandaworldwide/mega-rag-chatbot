@@ -15,6 +15,7 @@ const CHATBOT_JS = path.resolve(__dirname, "../../../wordpress/plugins/ananda-ai
 const INDEX_TSX = path.resolve(__dirname, "../../src/pages/index.tsx");
 
 const ALPHA = "Alpha answer.";
+const ALPHA_NARRATION = "Alpha narration.";
 const BETA = "Beta answer.";
 const PROBE_INPUT = "Probe text.";
 
@@ -37,6 +38,13 @@ const STATUS_WITHOUT_TOKEN_STREAM: StreamFrame[] = [
   { token: "Alpha " },
   { token: "answer." },
   { status: "retrieving_more_sources" },
+  { done: true },
+];
+
+const NARRATION_THEN_STATUS_THEN_BETA: StreamFrame[] = [
+  { token: ALPHA_NARRATION },
+  { status: "retrieving_more_sources" },
+  { token: BETA },
   { done: true },
 ];
 
@@ -231,5 +239,17 @@ describe("replace frame: retrieving_more_sources plus token", () => {
     expect(renderedText).not.toContain(ALPHA);
     expect(applyWebClientStreamFrames(STATUS_WITHOUT_TOKEN_STREAM)).toBe("");
     expect(applyWebClientStreamFrames(STATUS_WITHOUT_TOKEN_STREAM)).not.toContain("undefined");
+  });
+
+  it("status frame with no token then Beta keeps Beta only in widget text and history", async () => {
+    const renderedText = await renderWidgetFromStream(NARRATION_THEN_STATUS_THEN_BETA, true);
+    expect(renderedText).toBe(BETA);
+
+    const rawHistory = sessionStorage.getItem("aichatbot_history");
+    expect(rawHistory).toEqual(expect.any(String));
+    const history = JSON.parse(rawHistory as string) as Array<{ botMessage: string }>;
+    expect(history).toHaveLength(1);
+    expect(history[0].botMessage).toBe(BETA);
+    expect(JSON.stringify(history)).not.toContain(ALPHA_NARRATION);
   });
 });
