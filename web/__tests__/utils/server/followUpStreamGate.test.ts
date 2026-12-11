@@ -3,10 +3,12 @@
 import {
   FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT,
   FOLLOW_UP_STREAM_PREFIX_WORD_COUNT,
+  FirstPassCleanupHold,
   FollowUpStreamGate,
   containsConfirmedToolShapedText,
   countFollowUpWords,
   namesFromToolDefinitions,
+  shouldHoldFirstPassOpenLine,
   trimmedStartsWithFullHoldShape,
 } from "@/utils/server/followUpStreamGate";
 import { TOOL_DEFINITIONS } from "@/utils/server/tools";
@@ -608,5 +610,67 @@ describe("FollowUpStreamGate buffer edges", () => {
     expect(emitted).toContain(prefix);
     expect(emitted.endsWith("y".repeat(20))).toBe(true);
     expect(emitted.length).toBe(prefix.length + extra.length);
+  });
+});
+
+function splitBySize(text: string, size: number): string[] {
+  const parts: string[] = [];
+  for (let i = 0; i < text.length; i += size) {
+    parts.push(text.slice(i, i + size));
+  }
+  return parts;
+}
+
+function emitFirstPass(chunks: string[]): string {
+  const hold = new FirstPassCleanupHold();
+  let emitted = "";
+  for (const chunk of chunks) {
+    emitted += hold.push(chunk);
+  }
+  emitted += hold.finish();
+  return emitted;
+}
+
+describe("FirstPassCleanupHold", () => {
+  test("item a: 2,000 dots in 1-character pushes finish under 100 ms", () => {
+    const dots = ".".repeat(2000);
+    const hold = new FirstPassCleanupHold();
+    const started = process.hrtime.bigint();
+    let emitted = "";
+    for (const ch of dots) {
+      emitted += hold.push(ch);
+    }
+    emitted += hold.finish();
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    expect(ms).toBeLessThan(100);
+    expect(emitted).toBe(dots);
+  });
+
+  test("item a: 20,000 characters of prose in 1-character pushes finish under 100 ms", () => {
+    const prose = teachingWords(4000);
+    expect(prose.length).toBeGreaterThan(20000);
+    const hold = new FirstPassCleanupHold();
+    const started = process.hrtime.bigint();
+    let emitted = "";
+    for (let i = 0; i < prose.length; i += 1) {
+      emitted += hold.push(prose[i]);
+    }
+    emitted += hold.finish();
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    expect(ms).toBeLessThan(100);
+    expect(emitted).toBe(prose);
+  });
+
+  test.each([1, 3])("item c: attribution line hold at chunk size %s", (size) => {
+    const text = `${headedAnswer(40)}\n— "The Quiet Path" with a guest host, 1/12/2011\nMore teaching follows.\n`;
+    const emitted = emitFirstPass(splitBySize(text, size));
+    expect(emitted).toContain("— The Quiet Path with a guest host, 1/12/2011");
+    expect(emitted).not.toContain('— "The Quiet Path"');
+    expect(emitted).toContain("More teaching follows.");
+  });
+
+  test("item c: open quoted work name stays in the line hold", () => {
+    expect(shouldHoldFirstPassOpenLine('— "The Quiet Path', false)).toBe(true);
+    expect(shouldHoldFirstPassOpenLine('— "The Quiet Path" with a guest host, 1/12/2011', false)).toBe(false);
   });
 });

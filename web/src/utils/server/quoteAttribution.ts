@@ -80,3 +80,42 @@ export function stripQuotedTitlesFromAttributionLines(text: string): string {
 
   return text.split("\n").map(stripWorkNameQuotesOnAttributionLine).join("\n");
 }
+
+/**
+ * True when more characters on this dash line cannot change quote-title cleanup.
+ * isQuoteAttributionLine has no length bound. This is the real release bound.
+ */
+export function attributionLineCleanupSettled(line: string): boolean {
+  const prefixMatch = line.match(MARKDOWN_LINE_PREFIX);
+  const prefix = prefixMatch ? prefixMatch[0] : "";
+  const restOfLine = line.slice(prefix.length);
+  const dashMatch = restOfLine.match(/^(\s*)([—–]\s*)/);
+  if (!dashMatch) {
+    return true;
+  }
+  const after = restOfLine.slice(dashMatch[0].length);
+  if (!after) {
+    return false;
+  }
+  const closer = QUOTE_CLOSERS[after[0]];
+  if (!closer) {
+    return true;
+  }
+  const end = after.indexOf(closer, 1);
+  if (end === -1) {
+    return false;
+  }
+  const rest = after.slice(end + 1);
+  const trimmed = rest.trimStart();
+  if (!trimmed) {
+    return false;
+  }
+  if (trimmed.startsWith(",") || /^with\b/i.test(trimmed)) {
+    return true;
+  }
+  const lower = trimmed.toLowerCase();
+  if ("with".startsWith(lower) && lower.length < 4) {
+    return false;
+  }
+  return true;
+}

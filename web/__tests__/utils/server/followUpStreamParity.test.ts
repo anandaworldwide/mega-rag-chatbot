@@ -1568,6 +1568,111 @@ describe("follow-up stream parity", () => {
       assertNoWideToolShape(events);
     });
 
+    const CHINESE_FULL_STOP =
+      "静坐是每日修行的安静道路学生以平稳的呼吸坐着并且保持诚实的步伐每天早晨都这样练习这是一条安静而坚定的道路需要诚实的努力和稳定的呼吸。";
+    const HINDI_DANDA =
+      "दैनिक अभ्यास एक शांत मार्ग है जो छात्रों को शांत श्वास के साथ बैठना सिखाता है और यह पाठ स्थिर प्रयास का अर्थ है यह मार्ग सुबह की सैर से पहले चलता है।";
+    const NO_PERIOD_PROSE = teachingWords(40);
+    const LONG_DASH_PARAGRAPH = `— ${teachingWords(80)}`;
+
+    test.each([1, 3, 20])("item b: Chinese with only 。 streams before end at chunk size %s", async (size) => {
+      expect(CHINESE_FULL_STOP.includes("。")).toBe(true);
+      expect(CHINESE_FULL_STOP.includes(".")).toBe(false);
+      const { off, on } = await runFirstPassCleanupParity(CHINESE_FULL_STOP, size);
+      expect(on.result.fullResponse).toBe(off.result.fullResponse);
+      expect(widgetJoinTokens(on.events)).toBe(on.result.fullResponse);
+      const { tokenFrames, replaceFrames } = statusAndTokenFrames(on.events);
+      expect(replaceFrames).toHaveLength(0);
+      expect(tokenFrames.length).toBeGreaterThan(1);
+    });
+
+    test.each([1, 3, 20])("item b: Hindi with only । streams before end at chunk size %s", async (size) => {
+      expect(HINDI_DANDA.includes("।")).toBe(true);
+      expect(HINDI_DANDA.includes(".")).toBe(false);
+      const { off, on } = await runFirstPassCleanupParity(HINDI_DANDA, size);
+      expect(on.result.fullResponse).toBe(off.result.fullResponse);
+      expect(widgetJoinTokens(on.events)).toBe(on.result.fullResponse);
+      const { tokenFrames, replaceFrames } = statusAndTokenFrames(on.events);
+      expect(replaceFrames).toHaveLength(0);
+      expect(tokenFrames.length).toBeGreaterThan(1);
+    });
+
+    test.each([1, 3, 20])("item b: text with no period streams before end at chunk size %s", async (size) => {
+      expect(NO_PERIOD_PROSE.includes(".")).toBe(false);
+      const { off, on } = await runFirstPassCleanupParity(NO_PERIOD_PROSE, size);
+      expect(on.result.fullResponse).toBe(off.result.fullResponse);
+      expect(widgetJoinTokens(on.events)).toBe(on.result.fullResponse);
+      const { tokenFrames, replaceFrames } = statusAndTokenFrames(on.events);
+      expect(replaceFrames).toHaveLength(0);
+      expect(tokenFrames.length).toBeGreaterThan(1);
+    });
+
+    test.each([1, 3, 20])("item b: long dash paragraph with no line break streams before end at chunk size %s", async (size) => {
+      expect(LONG_DASH_PARAGRAPH.includes("\n")).toBe(false);
+      const { off, on } = await runFirstPassCleanupParity(LONG_DASH_PARAGRAPH, size);
+      expect(on.result.fullResponse).toBe(off.result.fullResponse);
+      expect(widgetJoinTokens(on.events)).toBe(on.result.fullResponse);
+      const { tokenFrames, replaceFrames } = statusAndTokenFrames(on.events);
+      expect(replaceFrames).toHaveLength(0);
+      expect(tokenFrames.length).toBeGreaterThan(1);
+    });
+
+    test("item c: attribution line then more text at chunk sizes 1 and 3", async () => {
+      const text = `${headedAnswer(40)}\n— "The Quiet Path" with a guest host, 1/12/2011\nMore teaching follows.\n`;
+      for (const size of [1, 3]) {
+        const { on } = await runFirstPassCleanupParity(text, size);
+        expect(on.result.fullResponse).toContain("— The Quiet Path with a guest host, 1/12/2011");
+        expect(on.result.fullResponse).not.toContain('— "The Quiet Path"');
+        expect(on.result.fullResponse).toContain("More teaching follows.");
+        expect(widgetJoinTokens(on.events)).toBe(on.result.fullResponse);
+      }
+    });
+
+    test("first-pass error while text is in the hold shows nothing and does not save", async () => {
+      stubFirstPassTextOnly("I'll pull stronger sources");
+      mockFirstPassInvoke = jest.fn().mockImplementation(async (_input, invokeOptions) => {
+        const onToken = invokeOptions?.callbacks?.[0]?.handleLLMNewToken;
+        if (typeof onToken === "function") {
+          onToken("I'll pull stronger sources");
+        }
+        throw new Error("synthetic first-pass stream error");
+      });
+      const events: StreamingResponseData[] = [];
+      await expect(
+        runLoop({
+          streamFollowUp: true,
+          onEvent: (event) => {
+            events.push(event);
+          },
+        })
+      ).rejects.toThrow("synthetic first-pass stream error");
+      expect(widgetJoinTokens(events)).toBe("");
+      expect(events.some((event) => event.replace === true)).toBe(false);
+    });
+
+    test("first-pass abort while text is in the hold shows nothing and does not save", async () => {
+      const abortError = new Error("aborted");
+      abortError.name = "AbortError";
+      mockFirstPassInvoke = jest.fn().mockImplementation(async (_input, invokeOptions) => {
+        const onToken = invokeOptions?.callbacks?.[0]?.handleLLMNewToken;
+        if (typeof onToken === "function") {
+          onToken("I'll pull stronger sources");
+        }
+        throw abortError;
+      });
+      const events: StreamingResponseData[] = [];
+      await expect(
+        runLoop({
+          streamFollowUp: true,
+          onEvent: (event) => {
+            events.push(event);
+          },
+        })
+      ).rejects.toMatchObject({ name: "AbortError" });
+      expect(widgetJoinTokens(events)).toBe("");
+      expect(events.some((event) => event.replace === true)).toBe(false);
+    });
+
     test("gap e: forced stream abort after release keeps sent text", async () => {
       planForcedTurn(THIN_UNDER_60, CLEAN_LONG_ANSWER, [CLEAN_LONG_ANSWER, " extra closing line."]);
       mockFollowUpAbortAfterIndex = 1;
