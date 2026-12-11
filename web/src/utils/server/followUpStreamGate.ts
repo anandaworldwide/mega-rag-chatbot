@@ -8,7 +8,7 @@
  * Z1. Do not send tool-shaped text. Not even for a short time.
  * Z2. Do not remove or replace text that was already sent.
  * Z3. If tool-shaped text appears after release, stop. Do not send that text.
- *     A safe remainder may be appended only as new text.
+ *     After a late leak, append a safe end as new text.
  */
 
 import { isQuoteAttributionLine, stripQuotedTitlesFromAttributionLines } from "@/utils/server/quoteAttribution";
@@ -21,24 +21,8 @@ import {
 /** Hold all follow-up text until the raw prefix has this many words. */
 export const FOLLOW_UP_STREAM_PREFIX_WORD_COUNT = 80;
 
-/**
- * Complete forms that must never go to the client during the stream.
- * A suffix that can still grow into one of these is held.
- */
-const STREAM_HOLD_TRIGGERS = [
-  "search_more_sources",
-  "get_adjacent_chunks",
-  "<function_call",
-  "<parameter",
-  "<tool_call",
-  "<search_more_sources",
-  "<get_adjacent_chunks",
-  '{"name',
-  '{ "name',
-  "```",
-];
-
-const MAX_TRIGGER_PREFIX = Math.max(...STREAM_HOLD_TRIGGERS.map((trigger) => trigger.length));
+const TOOL_NAMES = ["search_more_sources", "get_adjacent_chunks"] as const;
+const MAX_HOLD_PREFIX = Math.max(...TOOL_NAMES.map((name) => name.length), 8);
 
 const CONFIRMED_TOOL_NAME = /\b(?:search_more_sources|get_adjacent_chunks)\b/i;
 const CONFIRMED_TOOL_TAG =
@@ -46,6 +30,10 @@ const CONFIRMED_TOOL_TAG =
 const CONFIRMED_TOOL_JSON_NAME =
   /\{\s*"name"\s*:\s*"(?:search_more_sources|get_adjacent_chunks)"/i;
 const CONFIRMED_TOOL_FENCE = /```[\s\S]*?(?:search_more_sources|get_adjacent_chunks)/i;
+const BRACE_THEN_QUOTE = /\{\s*"/;
+const BRACKET_THEN_BRACE = /\[\s*\{/;
+const TAG_START = /<[A-Za-z/]/;
+const CODE_FENCE = /```/;
 const INCOMPLETE_MARKDOWN_PREFIX = /^(?:\s*>\s*)*(?:(?:[-*+]|\d+[.)])\s*)?$/;
 
 export function countFollowUpWords(text: string): number {
@@ -81,11 +69,34 @@ export function containsConfirmedToolShapedText(text: string): boolean {
   );
 }
 
-function findFirstHoldTriggerIndex(text: string): number {
+function firstMatchIndex(text: string, pattern: RegExp): number {
+  pattern.lastIndex = 0;
+  const match = pattern.exec(text);
+  return match && typeof match.index === "number" ? match.index : -1;
+}
+
+function minIndex(...indexes: number[]): number {
+  const found = indexes.filter((index) => index !== -1);
+  if (found.length === 0) {
+    return -1;
+  }
+  return Math.min(...found);
+}
+
+function findConfirmedToolIndex(text: string): number {
+  return minIndex(
+    firstMatchIndex(text, CONFIRMED_TOOL_NAME),
+    firstMatchIndex(text, CONFIRMED_TOOL_TAG),
+    firstMatchIndex(text, CONFIRMED_TOOL_JSON_NAME),
+    firstMatchIndex(text, CONFIRMED_TOOL_FENCE)
+  );
+}
+
+function findToolNameIndex(text: string): number {
   let first = -1;
   const lower = text.toLowerCase();
-  for (const trigger of STREAM_HOLD_TRIGGERS) {
-    const index = lower.indexOf(trigger.toLowerCase());
+  for (const name of TOOL_NAMES) {
+    const index = lower.indexOf(name);
     if (index !== -1 && (first === -1 || index < first)) {
       first = index;
     }
@@ -93,40 +104,61 @@ function findFirstHoldTriggerIndex(text: string): number {
   return first;
 }
 
-function findConfirmedToolIndex(text: string): number {
-  const patterns = [CONFIRMED_TOOL_NAME, CONFIRMED_TOOL_TAG, CONFIRMED_TOOL_JSON_NAME, CONFIRMED_TOOL_FENCE];
-  let first = -1;
-  for (const pattern of patterns) {
-    pattern.lastIndex = 0;
-    const match = pattern.exec(text);
-    if (match && typeof match.index === "number" && (first === -1 || match.index < first)) {
-      first = match.index;
-    }
+/**
+ * First index of a stream hold: brace then quote, bracket then brace,
+ * tag start, code fence, or a tool name.
+ */
+function findStreamHoldIndex(text: string): number {
+  return minIndex(
+    firstMatchIndex(text, BRACE_THEN_QUOTE),
+    firstMatchIndex(text, BRACKET_THEN_BRACE),
+    firstMatchIndex(text, TAG_START),
+    firstMatchIndex(text, CODE_FENCE),
+    findToolNameIndex(text)
+  );
+}
+
+function restFailsEndChecks(rest: string): boolean {
+  if (!rest.trim()) {
+    return false;
   }
-  return first;
+  if (containsConfirmedToolShapedText(rest)) {
+    return true;
+  }
+  return (
+    BRACE_THEN_QUOTE.test(rest) ||
+    BRACKET_THEN_BRACE.test(rest) ||
+    TAG_START.test(rest) ||
+    CODE_FENCE.test(rest)
+  );
 }
 
 function sliceBeforeStreamHold(text: string): string {
-  const confirmedAt = findConfirmedToolIndex(text);
-  const holdAt = findFirstHoldTriggerIndex(text);
-  let end = text.length;
-  if (confirmedAt !== -1) {
-    end = Math.min(end, confirmedAt);
+  const cut = minIndex(findConfirmedToolIndex(text), findStreamHoldIndex(text));
+  if (cut === -1) {
+    return text;
   }
-  if (holdAt !== -1) {
-    end = Math.min(end, holdAt);
-  }
-  return text.slice(0, end);
+  return text.slice(0, cut);
 }
 
-function isTriggerPrefix(suffix: string): boolean {
+function isHoldPrefix(suffix: string): boolean {
   if (!suffix) {
     return false;
   }
+  if (/^`{1,2}$/.test(suffix)) {
+    return true;
+  }
+  if (/^\{[\s]*$/.test(suffix)) {
+    return true;
+  }
+  if (/^\[[\s]*$/.test(suffix)) {
+    return true;
+  }
+  if (suffix === "<") {
+    return true;
+  }
   const lower = suffix.toLowerCase();
-  return STREAM_HOLD_TRIGGERS.some(
-    (trigger) => trigger.toLowerCase().startsWith(lower) && suffix.length <= trigger.length
-  );
+  return TOOL_NAMES.some((name) => name.startsWith(lower) && lower.length < name.length);
 }
 
 /**
@@ -134,10 +166,10 @@ function isTriggerPrefix(suffix: string): boolean {
  * This matches the TechniqueRefusalStreamFilter prefix hold pattern.
  */
 export function longestToolTriggerPrefixHold(buffer: string): { emit: string; hold: string } {
-  const max = Math.min(buffer.length, MAX_TRIGGER_PREFIX);
+  const max = Math.min(buffer.length, MAX_HOLD_PREFIX);
   for (let length = max; length > 0; length -= 1) {
     const suffix = buffer.slice(-length);
-    if (isTriggerPrefix(suffix)) {
+    if (isHoldPrefix(suffix)) {
       return { emit: buffer.slice(0, -length), hold: suffix };
     }
   }
@@ -249,15 +281,15 @@ export class FollowUpStreamGate {
       return { emit: "", usedFullHoldEnd: false, leakStopped: this.leakStopped };
     }
     const rest = flushed.slice(this.emitted.length);
-    const fullChecksPass =
-      !isIncompleteRetrievalAnswer(stripped) && !isForcedRetryAnswerTooThin(stripped);
-    if (fullChecksPass && !containsConfirmedToolShapedText(rest)) {
-      this.emitted += rest;
-      return { emit: rest, usedFullHoldEnd: false, leakStopped: false };
-    }
-    if (containsConfirmedToolShapedText(rest)) {
+    if (this.leakStopped || restFailsEndChecks(rest)) {
       this.leakStopped = true;
       return { emit: "", usedFullHoldEnd: false, leakStopped: true };
+    }
+    const fullChecksPass =
+      !isIncompleteRetrievalAnswer(stripped) && !isForcedRetryAnswerTooThin(stripped);
+    if (fullChecksPass) {
+      this.emitted += rest;
+      return { emit: rest, usedFullHoldEnd: false, leakStopped: false };
     }
     return { emit: "", usedFullHoldEnd: false, leakStopped: this.leakStopped };
   }
@@ -284,14 +316,12 @@ export class FollowUpStreamGate {
     }
     const unsent = candidate.slice(this.emitted.length);
     const confirmedAt = findConfirmedToolIndex(unsent);
-    const holdAt = findFirstHoldTriggerIndex(unsent);
-    let toSend = unsent;
+    const holdAt = findStreamHoldIndex(unsent);
+    const cut = minIndex(confirmedAt, holdAt);
     if (confirmedAt !== -1) {
-      toSend = unsent.slice(0, confirmedAt);
       this.leakStopped = true;
-    } else if (holdAt !== -1) {
-      toSend = unsent.slice(0, holdAt);
     }
+    const toSend = cut === -1 ? unsent : unsent.slice(0, cut);
     const { emit } = longestToolTriggerPrefixHold(toSend);
     this.emitted += emit;
     return emit;

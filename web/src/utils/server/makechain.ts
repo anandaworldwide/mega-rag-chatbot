@@ -168,6 +168,7 @@ import {
   stripLeadingRetrievalNarration,
   MAX_RETRIEVAL_TOOL_ITERATIONS,
   parseCompleteListFlag,
+  RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE,
   RETRIEVAL_TOOL_DEFINITIONS,
   RetrievalToolContext,
   shouldAllowAnotherRetrievalRound,
@@ -2196,7 +2197,7 @@ export async function setupAndExecuteLanguageModelChain(
         let retrievalAnswerForced = false;
         let retrievalFetchFailed = false;
         let retrievalRoundLimitHit = false;
-        /** Last retrieval follow-up buffer. Stream mode may emit from this at the full-hold end. */
+        /** Last retrieval follow-up buffer. Stream mode uses this at the full-hold end. */
         let lastRetrievalFollowUpBuffer = "";
         const quoteRoleSiteId = siteConfig?.siteId || process.env.SITE_ID || "";
         const restatedQuestionForTools =
@@ -2601,6 +2602,7 @@ export async function setupAndExecuteLanguageModelChain(
 
             let toolResponse: any = null;
             let bufferedAnswer = "";
+            let followUpStreamFailedAfterRelease = false;
             try {
               toolResponse = await streamHedgedAnswer(
                 nextModel as unknown as {
@@ -2630,10 +2632,11 @@ export async function setupAndExecuteLanguageModelChain(
               if (!followUpGate?.hasReleased()) {
                 throw error;
               }
-              console.warn("⚠️ Follow-up stream error after prefix release; keeping sent text");
+              followUpStreamFailedAfterRelease = true;
+              console.warn("⚠️ Follow-up stream error after prefix release. Keep the sent text.");
             }
 
-            if (!toolResponse) {
+            if (!toolResponse && !followUpStreamFailedAfterRelease) {
               toolResponse = await nextModel.invoke(messages);
               const fallbackText =
                 typeof toolResponse?.content === "string"
@@ -2662,6 +2665,17 @@ export async function setupAndExecuteLanguageModelChain(
 
             if (bufferRetrievalFollowUp) {
               const hasFurtherRetrievalCalls = pendingToolCalls.some((call) => isRetrievalToolName(call.name));
+              if (followUpGate?.hasReleased() && hasFurtherRetrievalCalls) {
+                const end = followUpGate.finish();
+                if (end.emit) {
+                  emitVisibleAnswerToken(end.emit);
+                }
+                if (end.leakStopped) {
+                  emitVisibleAnswerToken(`\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+                }
+                pendingToolCalls = [];
+                break;
+              }
               if (hasFurtherRetrievalCalls && allowMoreRetrievalTools) {
                 continue;
               }
@@ -2669,6 +2683,9 @@ export async function setupAndExecuteLanguageModelChain(
                 const end = followUpGate.finish();
                 if (end.emit) {
                   emitVisibleAnswerToken(end.emit);
+                }
+                if (end.leakStopped && followUpGate.hasReleased()) {
+                  emitVisibleAnswerToken(`\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
                 }
                 if (end.usedFullHoldEnd) {
                   const usableAnswer = stripLeadingRetrievalNarration(bufferedAnswer);
@@ -2678,7 +2695,7 @@ export async function setupAndExecuteLanguageModelChain(
                     isForcedRetryAnswerTooThin(usableAnswer)
                   ) {
                     console.warn(
-                      `⚠️ Discarding incomplete post-retrieval answer (${bufferedAnswer.length} chars); forcing answer-only recovery`
+                      `⚠️ Discarding incomplete post-retrieval answer (${bufferedAnswer.length} chars). Forcing answer-only recovery.`
                     );
                     await forceRetrievalAnswerOnly(
                       hasFurtherRetrievalCalls
@@ -2697,7 +2714,7 @@ export async function setupAndExecuteLanguageModelChain(
                   isForcedRetryAnswerTooThin(usableAnswer)
                 ) {
                   console.warn(
-                    `⚠️ Discarding incomplete post-retrieval answer (${bufferedAnswer.length} chars); forcing answer-only recovery`
+                    `⚠️ Discarding incomplete post-retrieval answer (${bufferedAnswer.length} chars). Forcing answer-only recovery.`
                   );
                   await forceRetrievalAnswerOnly(
                     hasFurtherRetrievalCalls
