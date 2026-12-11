@@ -46,8 +46,7 @@ export function resolveSpecRetrievalMode(
   if (value === "on" || value === "measure" || value === "off") {
     return value;
   }
-  // Temporary for preview tuning. The final commit sets the default to the tuned mode and threshold.
-  return "measure";
+  return "off";
 }
 
 export function resolveSpecRetrievalThreshold(
