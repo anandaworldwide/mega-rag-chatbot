@@ -14,6 +14,7 @@
 import { isQuoteAttributionLine, stripQuotedTitlesFromAttributionLines } from "@/utils/server/quoteAttribution";
 import { TOOL_DEFINITIONS } from "@/utils/server/tools";
 import {
+  firstPassNarrationStableText,
   isForcedRetryAnswerTooThin,
   isIncompleteRetrievalAnswer,
   RETRIEVAL_TOOL_DEFINITIONS,
@@ -768,6 +769,59 @@ export function couldBeAttributionLine(line: string): boolean {
     return true;
   }
   return false;
+}
+
+/**
+ * First-pass hold for the two flag-off end cleanups.
+ * Hold until stripLeadingRetrievalNarration can decide, and hold a dash
+ * attribution line until the line ends. Then apply the same two functions
+ * flag off uses. No 80-word prefix. No replace frame.
+ */
+export class FirstPassCleanupHold {
+  private raw = "";
+  private emitted = "";
+
+  rawText(): string {
+    return this.raw;
+  }
+
+  emittedText(): string {
+    return this.emitted;
+  }
+
+  push(chunk: string): string {
+    if (!chunk) {
+      return "";
+    }
+    this.raw += chunk;
+    return this.release(false);
+  }
+
+  finish(): string {
+    return this.release(true);
+  }
+
+  private release(atEnd: boolean): string {
+    const stripped = firstPassNarrationStableText(this.raw, atEnd);
+    if (stripped === null) {
+      return "";
+    }
+    let visible = stripped;
+    if (!atEnd) {
+      const lastNl = stripped.lastIndexOf("\n");
+      const lastLine = lastNl === -1 ? stripped : stripped.slice(lastNl + 1);
+      if (couldBeAttributionLine(lastLine)) {
+        visible = lastNl === -1 ? "" : stripped.slice(0, lastNl + 1);
+      }
+    }
+    visible = stripQuotedTitlesFromAttributionLines(visible);
+    if (!visible.startsWith(this.emitted)) {
+      return "";
+    }
+    const slice = visible.slice(this.emitted.length);
+    this.emitted += slice;
+    return slice;
+  }
 }
 
 export type FollowUpStreamFinish = {

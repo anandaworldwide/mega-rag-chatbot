@@ -604,6 +604,27 @@ export function stripLeadingRetrievalNarration(text: string): string {
   return remaining;
 }
 
+/**
+ * First-pass stream prefix after stripLeadingRetrievalNarration, when that
+ * result cannot change as more tokens arrive.
+ * Return null to hold: the first sentence is still open, or the text is still
+ * only a leading narration sentence that a real answer can follow.
+ */
+export function firstPassNarrationStableText(raw: string, atEnd: boolean): string | null {
+  const stripped = stripLeadingRetrievalNarration(raw);
+  if (atEnd) {
+    return stripped;
+  }
+  const split = splitFirstSentence(stripped);
+  if (!split) {
+    return null;
+  }
+  if (isLeadingRetrievalNarrationSentence(split.lead) && !split.rest.trim()) {
+    return null;
+  }
+  return stripped;
+}
+
 /** Fill site-template placeholders used by the normal RAG answer path. */
 export function fillRetrievalAnswerTemplate(
   siteTemplate: string,

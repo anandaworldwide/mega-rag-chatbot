@@ -145,7 +145,11 @@ import { Readable } from "stream";
 import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { initializeLocationIntentDetector, hasLocationIntentAsync } from "@/utils/server/locationIntentDetector";
 import { TechniqueRefusalStreamFilter } from "@/utils/server/techniqueRefusal";
-import { FollowUpStreamGate, namesFromToolDefinitions } from "@/utils/server/followUpStreamGate";
+import {
+  FirstPassCleanupHold,
+  FollowUpStreamGate,
+  namesFromToolDefinitions,
+} from "@/utils/server/followUpStreamGate";
 import { PineconeStore } from "@langchain/pinecone";
 import { TypedSuggestion } from "@/types/Suggestion";
 import { v4 as uuidv4 } from "uuid";
@@ -2080,6 +2084,37 @@ export async function setupAndExecuteLanguageModelChain(
       let tokenBuffer = "";
       let markerChecked = false;
       let _suppressSources = false; // Prefixed with _ to indicate intentionally unused (actual suppression via sendData)
+      const firstPassCleanupHold = streamFollowUp ? new FirstPassCleanupHold() : null;
+      let firstPassHoldActive = Boolean(firstPassCleanupHold);
+
+      const emitFirstPassVisible = (text: string) => {
+        if (!text) {
+          return;
+        }
+        if (!firstPassCleanupHold || !firstPassHoldActive) {
+          emitVisibleAnswerToken(text);
+          return;
+        }
+        const slice = firstPassCleanupHold.push(text);
+        if (slice) {
+          emitVisibleAnswerToken(slice);
+        }
+      };
+
+      const discardFirstPassHold = () => {
+        firstPassHoldActive = false;
+      };
+
+      const finishFirstPassHold = () => {
+        if (!firstPassCleanupHold || !firstPassHoldActive) {
+          return;
+        }
+        firstPassHoldActive = false;
+        const slice = firstPassCleanupHold.finish();
+        if (slice) {
+          emitVisibleAnswerToken(slice);
+        }
+      };
 
       const chainPromise = chain.invoke(
         {
@@ -2117,7 +2152,7 @@ export async function setupAndExecuteLanguageModelChain(
 
                     // Now flush the buffer
                     if (tokenBuffer.length > 0) {
-                      emitVisibleAnswerToken(tokenBuffer);
+                      emitFirstPassVisible(tokenBuffer);
                     }
                     tokenBuffer = "";
                   }
@@ -2125,7 +2160,7 @@ export async function setupAndExecuteLanguageModelChain(
                 }
 
                 // Normal token streaming (after marker check)
-                emitVisibleAnswerToken(token);
+                emitFirstPassVisible(token);
               },
               async handleToolStart(tool: any, input: string) {
                 streamingDeadline.touchStreamingActivity();
@@ -2164,11 +2199,22 @@ export async function setupAndExecuteLanguageModelChain(
       const retrievalToolsEnabled = shouldBindRetrievalTools(siteConfig, modelName, isAnthropicModel);
       // Plain-text "I'll search…" with no tool_calls never entered this loop, so the leak became the answer.
       // Strip a glued narration prefix first so a real answer is not treated as incomplete.
-      const firstPassWithoutNarration = stripLeadingRetrievalNarration(fullResponse);
+      // Flag-on first-pass tokens sit in the cleanup hold until narration and attribution
+      // lines are stable. Classify from that raw text, not from the still-empty emit buffer.
+      const firstPassRawForClass =
+        firstPassCleanupHold && firstPassCleanupHold.rawText()
+          ? firstPassCleanupHold.rawText()
+          : fullResponse;
+      const firstPassWithoutNarration = stripLeadingRetrievalNarration(firstPassRawForClass);
       const firstPassIsSearchNarration =
         retrievalToolsEnabled &&
         (isIncompleteRetrievalAnswer(firstPassWithoutNarration) ||
-          isStrippedRemainderTooThin(fullResponse, firstPassWithoutNarration));
+          isStrippedRemainderTooThin(firstPassRawForClass, firstPassWithoutNarration));
+      if (pendingToolCalls.length > 0 || firstPassIsSearchNarration) {
+        discardFirstPassHold();
+      } else {
+        finishFirstPassHold();
+      }
       let retrievalRoundHappened = false;
       if (pendingToolCalls.length > 0 || firstPassIsSearchNarration) {
         markSpanStart(timingMetrics, "retrievalTool");
@@ -2351,28 +2397,37 @@ export async function setupAndExecuteLanguageModelChain(
               }
             }
           };
-          recoveryResponse = await streamHedgedAnswer(
-            answerOnlyModel as unknown as {
-              stream: (
-                messages: unknown,
-                options?: { signal?: AbortSignal }
-              ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
-            },
-            recoveryMessages,
-            timingMetrics,
-            async (chunk) => {
-              const text = extractStreamedTextDelta(chunk);
-              if (!text) {
-                return;
+          let forcedStreamFailedAfterRelease = false;
+          try {
+            recoveryResponse = await streamHedgedAnswer(
+              answerOnlyModel as unknown as {
+                stream: (
+                  messages: unknown,
+                  options?: { signal?: AbortSignal }
+                ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
+              },
+              recoveryMessages,
+              timingMetrics,
+              async (chunk) => {
+                const text = extractStreamedTextDelta(chunk);
+                if (!text) {
+                  return;
+                }
+                if (forcedGate) {
+                  emitForcedSlice(text);
+                } else {
+                  recoveryBuffered += text;
+                }
               }
-              if (forcedGate) {
-                emitForcedSlice(text);
-              } else {
-                recoveryBuffered += text;
-              }
+            );
+          } catch (error) {
+            if (!forcedGate?.hasReleased()) {
+              throw error;
             }
-          );
-          if (!recoveryResponse) {
+            forcedStreamFailedAfterRelease = true;
+            console.warn("⚠️ Forced answer stream error after prefix release. Keep the sent text.");
+          }
+          if (!recoveryResponse && !forcedStreamFailedAfterRelease) {
             recoveryResponse = await answerOnlyModel.invoke(recoveryMessages);
             const fallbackText =
               typeof recoveryResponse?.content === "string"
@@ -2877,11 +2932,12 @@ export async function setupAndExecuteLanguageModelChain(
           console.log("🔇 Sources suppressed - AI indicated answer came from system prompt only");
         }
         if (tokenBuffer.length > 0) {
-          emitVisibleAnswerToken(tokenBuffer);
+          emitFirstPassVisible(tokenBuffer);
         }
         tokenBuffer = "";
         markerChecked = true;
       }
+      finishFirstPassHold();
 
       flushTechniqueRefusalHoldback();
 
