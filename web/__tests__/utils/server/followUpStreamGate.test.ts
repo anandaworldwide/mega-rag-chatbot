@@ -130,4 +130,72 @@ describe("FollowUpStreamGate buffer edges", () => {
     expect(containsConfirmedToolShapedText('{"name": "search_more_sources", "parameters": {}}')).toBe(true);
     expect(containsConfirmedToolShapedText("```\nconsole.log(1);\n```")).toBe(false);
   });
+
+  const WIDE_TOOL_SHAPE =
+    /search_more_sources|get_adjacent_chunks|\{\s*"|\[\s*\{|<[A-Za-z/]|```/;
+
+  const HAWK_JSON_SPLIT = ['{"', "name", '":', ' "', "search", "_more", "_sources"];
+
+  function splitBySize(text: string, size: number): string[] {
+    const parts: string[] = [];
+    for (let i = 0; i < text.length; i += size) {
+      parts.push(text.slice(i, i + size));
+    }
+    return parts;
+  }
+
+  function emitThrough(chunks: string[]): { emitted: string; leakStopped: boolean } {
+    const gate = new FollowUpStreamGate();
+    let emitted = "";
+    for (const chunk of chunks) {
+      emitted += gate.push(chunk);
+    }
+    const end = gate.finish();
+    emitted += end.emit;
+    return { emitted, leakStopped: gate.stoppedForLeak() || end.leakStopped };
+  }
+
+  test("cuts at the earlier {\"name hold, not at the tool name (Hawk split)", () => {
+    const prefix = headedAnswer(80);
+    const { emitted, leakStopped } = emitThrough([prefix, ...HAWK_JSON_SPLIT]);
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+    expect(emitted).not.toContain('{"name');
+    expect(leakStopped).toBe(true);
+  });
+
+  test("holds brace then quote, bracket then brace, tag start, and raw JSON after release", () => {
+    const prefix = headedAnswer(80);
+    const leaks = [
+      ['{\n', '"name": "', "search_more_sources"],
+      ['{"function": ', '"search_more_sources"}'],
+      ['<invoke name="', "tool>"],
+      ["[", '{"name": "search_more_sources"}]'],
+      ['{"query": "x", "k": 8}'],
+    ];
+    for (const leak of leaks) {
+      const { emitted, leakStopped } = emitThrough([prefix, ...leak]);
+      expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+      expect(leakStopped).toBe(true);
+    }
+  });
+
+  test("holds leak forms split into 1 to 4 character tokens", () => {
+    const prefix = headedAnswer(80);
+    const leaks = [
+      '{"name": "search_more_sources", "parameters": {"query": "x", "k": 8}}',
+      '{\n"name": "search_more_sources"}',
+      '{"function": "search_more_sources"}',
+      '<invoke name="search_more_sources">',
+      '[{"name": "search_more_sources"}]',
+      '{"query": "x", "k": 8}',
+      "```\nconsole.log(1);\n```",
+    ];
+    for (const leak of leaks) {
+      for (const size of [1, 2, 3, 4]) {
+        const { emitted, leakStopped } = emitThrough([prefix, ...splitBySize(leak, size)]);
+        expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+        expect(leakStopped).toBe(true);
+      }
+    }
+  });
 });

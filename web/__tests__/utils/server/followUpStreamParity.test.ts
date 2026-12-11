@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+import fs from "fs";
+import path from "path";
 import { consumeHedgedStream } from "@/utils/server/firstTokenHedge";
 import {
   FOLLOW_UP_STREAM_PREFIX_WORD_COUNT,
@@ -74,6 +76,7 @@ type Fixture = {
   name: string;
   text: string;
   lateTool?: boolean;
+  lateFence?: boolean;
   empty?: boolean;
   errorAfterGate?: boolean;
   siteId?: string;
@@ -95,7 +98,7 @@ const FIXTURES: Fixture[] = [
   { name: "leak json name", text: LEAK_JSON_NAME },
   { name: "attribution line with quoted work name", text: ATTRIBUTION_ANSWER },
   { name: "technique-refusal marker", text: REFUSAL_ANSWER, siteId: TECHNIQUE_REFUSAL_SITE_ID },
-  { name: "harmless code fence", text: HARMLESS_FENCE_ANSWER },
+  { name: "harmless code fence", text: HARMLESS_FENCE_ANSWER, lateFence: true },
   { name: "empty stream", text: "", empty: true },
   { name: "stream error after the gate", text: CLEAN_LONG_ANSWER, errorAfterGate: true },
   { name: "late tool text after 80 words", text: LATE_TOOL_ANSWER, lateTool: true },
@@ -110,10 +113,14 @@ let mockFirstPassInvoke: jest.Mock;
 let mockFollowUpToolCallArgs: string | null = null;
 let mockFollowUpToolCallText = "Fetching a complete list source.";
 let mockFollowUpInvocations = 0;
+let mockFollowUpStreamStarted = false;
+let mockFollowUpInvokeAfterStream = 0;
+let mockFollowUpToolCallAfterChunks = false;
 
 function mockChatOpenAIStream(content: string) {
   const chunks = mockFollowUpChunks && mockFollowUpChunks.length > 0 ? mockFollowUpChunks : [content];
   let index = 0;
+  let sentFollowUpToolCall = false;
   mockFollowUpStreamDone = false;
   return {
     [Symbol.asyncIterator]() {
@@ -130,6 +137,23 @@ function mockChatOpenAIStream(content: string) {
         const value = { content: chunks[index] };
         index += 1;
         return { value, done: false };
+      }
+      if (mockFollowUpToolCallAfterChunks && !sentFollowUpToolCall) {
+        sentFollowUpToolCall = true;
+        return {
+          value: {
+            content: "",
+            tool_call_chunks: [
+              {
+                id: "call_search_more_after_release",
+                name: "search_more_sources",
+                args: '{"query":"more practice notes","k":8}',
+                index: 0,
+              },
+            ],
+          },
+          done: false,
+        };
       }
       mockFollowUpStreamDone = true;
       return { done: true, value: undefined };
@@ -176,8 +200,14 @@ jest.mock("@langchain/openai", () => ({
 
 jest.mock("@/utils/server/llmProvider", () => ({
   getChatModel: jest.fn().mockImplementation(() => ({
-    invoke: jest.fn().mockImplementation(() => Promise.resolve({ content: mockFollowUpContent })),
+    invoke: jest.fn().mockImplementation(() => {
+      if (mockFollowUpStreamStarted) {
+        mockFollowUpInvokeAfterStream += 1;
+      }
+      return Promise.resolve({ content: mockFollowUpContent });
+    }),
     stream: jest.fn().mockImplementation(() => {
+      mockFollowUpStreamStarted = true;
       mockFollowUpInvocations += 1;
       if (mockFollowUpToolCallArgs && mockFollowUpInvocations === 1) {
         return mockFollowUpToolCallStream(mockFollowUpToolCallArgs);
@@ -229,7 +259,10 @@ jest.mock("@langchain/core/runnables", () => {
 
 import { Document } from "@langchain/core/documents";
 import { setupAndExecuteLanguageModelChain } from "@/utils/server/makechain";
-import { executeRetrievalTool, RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE } from "@/utils/server/tools/retrievalTools";
+import {
+  executeRetrievalTool,
+  RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE,
+} from "@/utils/server/tools/retrievalTools";
 import type { SiteConfig } from "@/types/siteConfig";
 import type { StreamingResponseData } from "@/types/StreamingResponseData";
 
@@ -244,6 +277,27 @@ const fetchedDoc = new Document({
   metadata: { title: "Practice notes", library: "Ananda Library" },
   id: "text||Ananda Library||pdf||Practice||Author||hash1||1",
 });
+
+const WIDE_TOOL_SHAPE =
+  /search_more_sources|get_adjacent_chunks|\{\s*"|\[\s*\{|<[A-Za-z/]|```/;
+
+const HAWK_JSON_SPLIT = ['{"', "name", '":', ' "', "search", "_more", "_sources"];
+
+function splitBySize(text: string, size: number): string[] {
+  const parts: string[] = [];
+  for (let i = 0; i < text.length; i += size) {
+    parts.push(text.slice(i, i + size));
+  }
+  return parts;
+}
+
+function assertNoWideToolShape(events: StreamingResponseData[]) {
+  for (const event of events) {
+    if (typeof event.token === "string") {
+      expect(event.token).not.toMatch(WIDE_TOOL_SHAPE);
+    }
+  }
+}
 
 function normalizeEvents(events: StreamingResponseData[]) {
   return events.map((event) => {
@@ -462,6 +516,9 @@ describe("follow-up stream parity", () => {
     mockFollowUpToolCallArgs = null;
     mockFollowUpToolCallText = "Fetching a complete list source.";
     mockFollowUpInvocations = 0;
+    mockFollowUpStreamStarted = false;
+    mockFollowUpInvokeAfterStream = 0;
+    mockFollowUpToolCallAfterChunks = false;
     stubFirstPass();
     (executeRetrievalTool as jest.Mock).mockReset();
     (executeRetrievalTool as jest.Mock).mockResolvedValue({
@@ -495,19 +552,6 @@ describe("follow-up stream parity", () => {
       return { off, on };
     }
 
-    test("flag-off events match a second flag-off run (golden hold)", async () => {
-      mockFollowUpContent = fixture.empty ? "" : fixture.text;
-      mockFollowUpChunks = fixture.empty ? [] : null;
-      if (fixture.errorAfterGate) {
-        return;
-      }
-      const first = await runLoop({ streamFollowUp: false, siteId: fixture.siteId });
-      mockFollowUpInvocations = 0;
-      const second = await runLoop({ streamFollowUp: false, siteId: fixture.siteId });
-      expect(normalizeEvents(first.events)).toEqual(normalizeEvents(second.events));
-      expect(first.result.fullResponse).toBe(second.result.fullResponse);
-    });
-
     test("flag-on saved text and zero-leak rules", async () => {
       if (fixture.errorAfterGate) {
         mockFollowUpChunks = [CLEAN_LONG_ANSWER, " more words after the gate"];
@@ -521,9 +565,11 @@ describe("follow-up stream parity", () => {
       }
       const { off, on } = await runBoth();
       assertNoVisibleProseRemoved(on.events);
-      if (fixture.lateTool) {
+      if (fixture.lateTool || fixture.lateFence) {
         assertZ1Z2(on.events, on.result.fullResponse);
-        expect(containsConfirmedToolShapedText(on.result.fullResponse)).toBe(false);
+        assertNoWideToolShape(on.events);
+        expect(on.result.fullResponse).toContain(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+        expect(on.result.fullResponse).not.toMatch(WIDE_TOOL_SHAPE);
         expect(on.result.fullResponse).not.toBe(off.result.fullResponse);
         return;
       }
@@ -811,5 +857,114 @@ describe("follow-up stream parity", () => {
     expect(emitted).not.toContain("search_more_sources");
     expect(containsConfirmedToolShapedText(emitted)).toBe(false);
     expect(countFollowUpWords(CLEAN_LONG_ANSWER)).toBeGreaterThanOrEqual(FOLLOW_UP_STREAM_PREFIX_WORD_COUNT);
+  });
+
+  describe("Hawk a-h hold and recovery", () => {
+    const lateLeaks: Array<{ name: string; chunks: string[] }> = [
+      { name: "Hawk json split", chunks: [...HAWK_JSON_SPLIT, '", "parameters": {"query": "x", "k": 8}}'] },
+      { name: "brace newline quote", chunks: ["{\n", '"name": "', "search_more_sources"] },
+      { name: "function json", chunks: ['{"function": ', '"search_more_sources"}'] },
+      { name: "invoke tag", chunks: ['<invoke name="', "search_more_sources>"] },
+      { name: "bracket then brace", chunks: ["[", '{"name": "search_more_sources"}]'] },
+      { name: "raw query json", chunks: ['{"query": "x", "k": 8}'] },
+      { name: "late fence", chunks: ["\n```\nconsole.log(1);\n```\n"] },
+    ];
+
+    test.each(lateLeaks)("a-c/f: $name never sends tool-shaped text and appends the flag-off fallback", async ({
+      chunks,
+    }) => {
+      mockFollowUpChunks = [CLEAN_LONG_ANSWER, ...chunks];
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      assertNoWideToolShape(events);
+      assertNoVisibleProseRemoved(events);
+      expect(result.fullResponse).toContain(CLEAN_LONG_ANSWER);
+      expect(result.fullResponse).toContain(`\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+      expect(result.fullResponse).not.toMatch(WIDE_TOOL_SHAPE);
+      expect(followUpVisible(events).text).toBe(result.fullResponse);
+    });
+
+    test("g: late fence with 1 to 4 character splits appends the flag-off fallback", async () => {
+      const fence = "\n```\nconsole.log(1);\n```\n";
+      for (const size of [1, 2, 3, 4]) {
+        mockFollowUpInvocations = 0;
+        mockFollowUpStreamStarted = false;
+        mockFollowUpInvokeAfterStream = 0;
+        mockFollowUpChunks = [CLEAN_LONG_ANSWER, ...splitBySize(fence, size)];
+        const { result, events } = await runLoop({ streamFollowUp: true });
+        assertNoWideToolShape(events);
+        expect(result.fullResponse).toContain(CLEAN_LONG_ANSWER);
+        expect(result.fullResponse).toContain(`\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+        expect(result.fullResponse).not.toMatch(WIDE_TOOL_SHAPE);
+        expect(followUpVisible(events).text).toBe(result.fullResponse);
+      }
+    });
+
+    test("d: tool calls after release end the loop with no second status and no replace", async () => {
+      mockFollowUpChunks = [CLEAN_LONG_ANSWER];
+      mockFollowUpToolCallAfterChunks = true;
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      const statusFrames = events.filter((event) => event.status === "retrieving_more_sources");
+      expect(statusFrames).toHaveLength(1);
+      expect(statusFrames[0].token).toBeUndefined();
+      assertNoVisibleProseRemoved(events);
+      let followUpTokenSent = false;
+      for (const event of events) {
+        if (event.status === "retrieving_more_sources") {
+          followUpTokenSent = false;
+          continue;
+        }
+        if (event.token) {
+          followUpTokenSent = true;
+        }
+        if (followUpTokenSent && event.replace === true) {
+          throw new Error("replace after a visible follow-up token");
+        }
+      }
+      expect(result.fullResponse).toBe(CLEAN_LONG_ANSWER);
+      expect(followUpVisible(events).text).toBe(result.fullResponse);
+      expect(executeRetrievalTool).toHaveBeenCalledTimes(1);
+    });
+
+    test("e: post-release stream error does not call invoke again", async () => {
+      mockFollowUpChunks = [CLEAN_LONG_ANSWER, " extra closing line."];
+      mockFollowUpThrowAfterIndex = 1;
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      expect(mockFollowUpInvokeAfterStream).toBe(0);
+      expect(result.fullResponse).toContain("# Practice");
+      assertNoVisibleProseRemoved(events);
+      expect(followUpVisible(events).text).toBe(result.fullResponse);
+    });
+
+    test("WRITE_FLAG_OFF_FIXTURE", async () => {
+      if (process.env.WRITE_FLAG_OFF_FIXTURE !== "1") {
+        return;
+      }
+      mockFollowUpContent = SHORT_UNDER_80;
+      mockFollowUpChunks = null;
+      const off = await runLoop();
+      const fixturePath = path.resolve(__dirname, "fixtures/followUpFlagOffMain.json");
+      fs.mkdirSync(path.dirname(fixturePath), { recursive: true });
+      fs.writeFileSync(
+        fixturePath,
+        `${JSON.stringify(
+          { events: normalizeEvents(off.events), fullResponse: off.result.fullResponse },
+          null,
+          2
+        )}\n`
+      );
+    });
+
+    test("flag-off events match the recorded main hold fixture", async () => {
+      const fixturePath = path.resolve(__dirname, "fixtures/followUpFlagOffMain.json");
+      const recorded = JSON.parse(fs.readFileSync(fixturePath, "utf8")) as {
+        events: ReturnType<typeof normalizeEvents>;
+        fullResponse: string;
+      };
+      mockFollowUpContent = SHORT_UNDER_80;
+      mockFollowUpChunks = null;
+      const off = await runLoop();
+      expect(normalizeEvents(off.events)).toEqual(recorded.events);
+      expect(off.result.fullResponse).toBe(recorded.fullResponse);
+    });
   });
 });
