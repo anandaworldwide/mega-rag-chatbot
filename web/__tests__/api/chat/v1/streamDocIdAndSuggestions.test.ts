@@ -294,4 +294,74 @@ describe("client stream save events", () => {
     expect(docIdIndex).toBeGreaterThan(doneIndex);
     expect(suggestionsIndex).toBeGreaterThan(docIdIndex);
   });
+
+  test("flag-on twin: sends doc id and suggestions after done and before the stream closes", async () => {
+    mockFirestoreAdd.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve({ id: SAVED_DOC_ID }), 20);
+        })
+    );
+
+    (makeChainModule.setupAndExecuteLanguageModelChain as jest.Mock).mockImplementationOnce(
+      async (
+        _retriever: unknown,
+        _question: unknown,
+        _history: unknown,
+        sendData: (data: Record<string, unknown>) => void
+      ) => {
+        sendData({
+          sourceDocs: [{ pageContent: "Mock source", metadata: { source: "source-1" } }],
+        });
+        sendData({ token: "Last token" });
+        sendData({ done: true });
+        return {
+          fullResponse: "Last token",
+          finalDocs: [],
+          restatedQuestion: "What is mindfulness in practice?",
+          suggestionsPromise: new Promise((resolve) => {
+            setTimeout(() => resolve([SUGGESTION]), 40);
+          }),
+          model: "gpt-4",
+          temperature: 0.3,
+          isLocationQuery: false,
+        };
+      }
+    );
+
+    const response = await POST(
+      buildStreamingRequest({
+        question: "What is mindfulness?",
+        collection: "master_swami",
+        history: [],
+        temporarySession: false,
+        mediaTypes: { text: true },
+        sourceCount: 3,
+        uuid: BODY_UUID,
+        streamFollowUp: true,
+      })
+    );
+    expect(response.status).toBe(200);
+
+    const events = await collectSseObjects(response);
+    const tokenIndex = events.findIndex((event) => event.token === "Last token");
+    const doneIndex = events.findIndex((event) => event.done === true);
+    const docIdIndex = events.findIndex((event) => event.docId === SAVED_DOC_ID);
+    const suggestionsIndex = events.findIndex(
+      (event) => Array.isArray(event.suggestions) && event.suggestions[0]?.id === SUGGESTION.id
+    );
+    const replaceAfterToken = events.some(
+      (event, index) => index > tokenIndex && (event.replace === true || (event.status && event.token))
+    );
+    expect(tokenIndex).toBeGreaterThanOrEqual(0);
+    expect(doneIndex).toBeGreaterThan(tokenIndex);
+    expect(docIdIndex).toBeGreaterThan(doneIndex);
+    expect(suggestionsIndex).toBeGreaterThan(docIdIndex);
+    expect(replaceAfterToken).toBe(false);
+    for (const event of events) {
+      if (typeof event.token === "string") {
+        expect(event.token).not.toMatch(/search_more_sources|get_adjacent_chunks|<tool_call/);
+      }
+    }
+  });
 });

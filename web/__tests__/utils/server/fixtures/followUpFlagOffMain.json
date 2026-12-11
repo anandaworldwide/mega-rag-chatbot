@@ -1,0 +1,35 @@
+{
+  "events": [
+    {
+      "model": "grok-4.5"
+    },
+    {
+      "siteId": "default"
+    },
+    {
+      "token": "Fetching more of the Brindaban account and other AY story passages.",
+      "timing": {
+        "present": true
+      }
+    },
+    {
+      "status": "retrieving_more_sources"
+    },
+    {
+      "sourceDocs": 2
+    },
+    {
+      "token": "# Practice\nDaily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the",
+      "timing": {
+        "present": true
+      }
+    },
+    {
+      "done": true,
+      "timing": {
+        "present": true
+      }
+    }
+  ],
+  "fullResponse": "# Practice\nDaily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the"
+}
