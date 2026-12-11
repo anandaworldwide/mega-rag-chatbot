@@ -1,7 +1,8 @@
 /**
  * Measure-only tool-decision router.
  * This route does not change the chat answer path.
- * Production returns 404 before any other work.
+ * The route runs only when VERCEL_ENV is preview or development.
+ * Any other VERCEL_ENV value, including unset or empty, returns 404 first.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -11,9 +12,11 @@ import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
 import * as corsMiddleware from "@/utils/server/corsMiddleware";
 import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
 import { getClientIp } from "@/utils/server/ipUtils";
-import { resolveQueryRateLimitMax } from "@/utils/server/queryRateLimit";
 import {
   ROUTER_MEASURE_MODEL,
+  ROUTER_MEASURE_RATE_LIMIT_MAX,
+  ROUTER_MEASURE_RATE_LIMIT_NAME,
+  ROUTER_MEASURE_RATE_LIMIT_WINDOW_MS,
   ROUTER_MEASURE_TEXT_MAX_CHARS,
   buildRouterMeasureLogFields,
   buildRouterMeasureUserMessage,
@@ -23,11 +26,11 @@ import {
 
 export const runtime = "nodejs";
 
-function isProductionEnv(): boolean {
-  return process.env.VERCEL_ENV === "production";
+function isRouterMeasureEnvAllowed(): boolean {
+  return process.env.VERCEL_ENV === "preview" || process.env.VERCEL_ENV === "development";
 }
 
-function productionNotFound(): NextResponse {
+function envNotFound(): NextResponse {
   return NextResponse.json({ error: "Not found" }, { status: 404 });
 }
 
@@ -51,8 +54,8 @@ function readOptionalText(value: unknown, field: string): string | null {
 }
 
 export const OPTIONS = async (req: NextRequest) => {
-  if (isProductionEnv()) {
-    return productionNotFound();
+  if (!isRouterMeasureEnvAllowed()) {
+    return envNotFound();
   }
 
   const siteConfig = loadSiteConfigSync();
@@ -79,14 +82,14 @@ async function handleRouterMeasure(req: NextRequest, _context: unknown, _token: 
     req,
     null,
     {
-      windowMs: 24 * 60 * 60 * 1000,
-      max: resolveQueryRateLimitMax(siteConfig.queriesPerUserPerDay),
-      name: "query",
+      windowMs: ROUTER_MEASURE_RATE_LIMIT_WINDOW_MS,
+      max: ROUTER_MEASURE_RATE_LIMIT_MAX,
+      name: ROUTER_MEASURE_RATE_LIMIT_NAME,
     },
     getClientIp(req)
   );
   if (!isAllowed) {
-    return jsonResponse(req, { error: "Daily query limit reached. Please try again tomorrow." }, 429);
+    return jsonResponse(req, { error: "Daily router-measure limit reached. Please try again tomorrow." }, 429);
   }
 
   let body: unknown;
@@ -180,8 +183,8 @@ async function handleRouterMeasure(req: NextRequest, _context: unknown, _token: 
 }
 
 export const POST = async (req: NextRequest, context: unknown = {}) => {
-  if (isProductionEnv()) {
-    return productionNotFound();
+  if (!isRouterMeasureEnvAllowed()) {
+    return envNotFound();
   }
   return withAppRouterJwtAuth(handleRouterMeasure)(req, context);
 };

@@ -35,11 +35,19 @@ jest.mock("@/utils/server/routerMeasure", () => {
 
 process.env.SECURE_TOKEN = "test-secure-token";
 
-import { POST } from "@/app/api/router-measure/route";
+import { OPTIONS, POST } from "@/app/api/router-measure/route";
 import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
-import { invokeRouterMeasureModel, ROUTER_MEASURE_MODEL } from "@/utils/server/routerMeasure";
+import {
+  invokeRouterMeasureModel,
+  ROUTER_MEASURE_MODEL,
+  ROUTER_MEASURE_RATE_LIMIT_MAX,
+  ROUTER_MEASURE_RATE_LIMIT_NAME,
+  ROUTER_MEASURE_RATE_LIMIT_WINDOW_MS,
+  ROUTER_MEASURE_TEXT_MAX_CHARS,
+} from "@/utils/server/routerMeasure";
 
 const mockInvoke = invokeRouterMeasureModel as jest.MockedFunction<typeof invokeRouterMeasureModel>;
+const mockRateLimiter = genericRateLimiter as jest.MockedFunction<typeof genericRateLimiter>;
 
 function signToken(): string {
   return jwt.sign({ client: "web" }, process.env.SECURE_TOKEN as string, {
@@ -50,10 +58,14 @@ function signToken(): string {
   });
 }
 
-function createMockRequest(options: { body?: unknown; authorization?: string | null }): NextRequest {
+function createMockRequest(options: {
+  body?: unknown;
+  authorization?: string | null;
+  method?: string;
+}): NextRequest {
   const body = options.body ?? {};
   return {
-    method: "POST",
+    method: options.method ?? "POST",
     json: jest.fn().mockResolvedValue(body),
     cookies: {
       get: jest.fn(() => undefined),
@@ -70,12 +82,24 @@ function createMockRequest(options: { body?: unknown; authorization?: string | n
   } as unknown as NextRequest;
 }
 
+function loggedText(spies: Array<jest.SpyInstance>): string {
+  return spies
+    .flatMap((spy) => spy.mock.calls)
+    .map((args) =>
+      args
+        .map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg)))
+        .join(" ")
+    )
+    .join("\n");
+}
+
 describe("/api/router-measure", () => {
   const originalVercelEnv = process.env.VERCEL_ENV;
 
   beforeEach(() => {
     jest.clearAllMocks();
     process.env.VERCEL_ENV = "preview";
+    mockRateLimiter.mockResolvedValue(true);
     mockInvoke.mockResolvedValue(
       JSON.stringify({
         expand_sources: false,
@@ -98,7 +122,7 @@ describe("/api/router-measure", () => {
     }
   });
 
-  it("returns 404 in production before auth or a model call", async () => {
+  it("returns 404 when VERCEL_ENV is production", async () => {
     process.env.VERCEL_ENV = "production";
     const req = createMockRequest({
       body: { current: "hello", priorUser: null, priorAnswer: null },
@@ -109,8 +133,89 @@ describe("/api/router-measure", () => {
 
     expect(response.status).toBe(404);
     expect(data.error).toBe("Not found");
-    expect(genericRateLimiter).not.toHaveBeenCalled();
+    expect(mockRateLimiter).not.toHaveBeenCalled();
     expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 when VERCEL_ENV is unset", async () => {
+    delete process.env.VERCEL_ENV;
+    const req = createMockRequest({
+      authorization: `Bearer ${signToken()}`,
+      body: { current: "hello", priorUser: null, priorAnswer: null },
+    });
+
+    const response = await POST(req);
+
+    expect(response.status).toBe(404);
+    expect(mockRateLimiter).not.toHaveBeenCalled();
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 when VERCEL_ENV is empty", async () => {
+    process.env.VERCEL_ENV = "";
+    const req = createMockRequest({
+      authorization: `Bearer ${signToken()}`,
+      body: { current: "hello", priorUser: null, priorAnswer: null },
+    });
+
+    const response = await POST(req);
+
+    expect(response.status).toBe(404);
+    expect(mockRateLimiter).not.toHaveBeenCalled();
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it("runs when VERCEL_ENV is preview", async () => {
+    process.env.VERCEL_ENV = "preview";
+    const req = createMockRequest({
+      authorization: `Bearer ${signToken()}`,
+      body: { current: "hello", priorUser: null, priorAnswer: null },
+    });
+
+    const response = await POST(req);
+
+    expect(response.status).toBe(200);
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs when VERCEL_ENV is development", async () => {
+    process.env.VERCEL_ENV = "development";
+    const req = createMockRequest({
+      authorization: `Bearer ${signToken()}`,
+      body: { current: "hello", priorUser: null, priorAnswer: null },
+    });
+
+    const response = await POST(req);
+
+    expect(response.status).toBe(200);
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the router-measure bucket with limit 500 and does not use query", async () => {
+    const req = createMockRequest({
+      authorization: `Bearer ${signToken()}`,
+      body: { current: "hello", priorUser: null, priorAnswer: null },
+    });
+
+    const response = await POST(req);
+
+    expect(response.status).toBe(200);
+    expect(mockRateLimiter).toHaveBeenCalledTimes(1);
+    expect(mockRateLimiter).toHaveBeenCalledWith(
+      req,
+      null,
+      {
+        windowMs: ROUTER_MEASURE_RATE_LIMIT_WINDOW_MS,
+        max: ROUTER_MEASURE_RATE_LIMIT_MAX,
+        name: ROUTER_MEASURE_RATE_LIMIT_NAME,
+      },
+      expect.anything()
+    );
+    expect(ROUTER_MEASURE_RATE_LIMIT_NAME).toBe("router-measure");
+    expect(ROUTER_MEASURE_RATE_LIMIT_MAX).toBe(500);
+    const config = mockRateLimiter.mock.calls[0][2] as { name: string; max: number };
+    expect(config.name).not.toBe("query");
+    expect(config.max).toBe(500);
   });
 
   it("refuses an unauthenticated call", async () => {
@@ -124,7 +229,7 @@ describe("/api/router-measure", () => {
     expect(response.status).toBe(401);
     expect(data.error).toBeDefined();
     expect(mockInvoke).not.toHaveBeenCalled();
-    expect(genericRateLimiter).not.toHaveBeenCalled();
+    expect(mockRateLimiter).not.toHaveBeenCalled();
   });
 
   it("truncates priorAnswer before the model call", async () => {
@@ -144,12 +249,6 @@ describe("/api/router-measure", () => {
     const userMessage = mockInvoke.mock.calls[0][0];
     expect(userMessage).toContain(`Prior answer (first 300 characters): ${"b".repeat(300)}`);
     expect(userMessage).not.toContain("KEEP_OUT");
-    expect(genericRateLimiter).toHaveBeenCalledWith(
-      req,
-      null,
-      expect.objectContaining({ name: "query" }),
-      expect.anything()
-    );
   });
 
   it("returns parseOk false and rawLength only when the model text is not JSON", async () => {
@@ -170,5 +269,82 @@ describe("/api/router-measure", () => {
     expect(typeof data.latencyMs).toBe("number");
     expect(data.router).toEqual({ rawLength: raw.length });
     expect(JSON.stringify(data)).not.toContain(raw);
+  });
+
+  it("returns 404 for OPTIONS in production", async () => {
+    process.env.VERCEL_ENV = "production";
+    const req = createMockRequest({ method: "OPTIONS" });
+
+    const response = await OPTIONS(req);
+    const data = await response.json();
+
+    expect(response.status).toBe(404);
+    expect(data.error).toBe("Not found");
+    expect(mockRateLimiter).not.toHaveBeenCalled();
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it("returns 400 when current text is over the length limit", async () => {
+    const req = createMockRequest({
+      authorization: `Bearer ${signToken()}`,
+      body: {
+        current: "x".repeat(ROUTER_MEASURE_TEXT_MAX_CHARS + 1),
+        priorUser: null,
+        priorAnswer: null,
+      },
+    });
+
+    const response = await POST(req);
+    const data = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(data.error).toContain("current exceeds maximum length");
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it("returns 429 when the router-measure limit is reached", async () => {
+    mockRateLimiter.mockResolvedValueOnce(false);
+    const req = createMockRequest({
+      authorization: `Bearer ${signToken()}`,
+      body: { current: "hello", priorUser: null, priorAnswer: null },
+    });
+
+    const response = await POST(req);
+    const data = await response.json();
+
+    expect(response.status).toBe(429);
+    expect(data.error).toContain("router-measure");
+    expect(mockInvoke).not.toHaveBeenCalled();
+    expect(mockRateLimiter).toHaveBeenCalledWith(
+      req,
+      null,
+      expect.objectContaining({ name: "router-measure", max: 500 }),
+      expect.anything()
+    );
+  });
+
+  it("returns 502 without question text in the body or logs", async () => {
+    const secretQuestion = "UNIQUE_QUESTION_XYZ_SHOULD_NOT_LEAK";
+    mockInvoke.mockRejectedValueOnce(new Error(`model failed for ${secretQuestion}`));
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const infoSpy = jest.spyOn(console, "info").mockImplementation(() => undefined);
+
+    try {
+      const req = createMockRequest({
+        authorization: `Bearer ${signToken()}`,
+        body: { current: secretQuestion, priorUser: null, priorAnswer: null },
+      });
+
+      const response = await POST(req);
+      const data = await response.json();
+      const logs = loggedText([errorSpy, infoSpy]);
+
+      expect(response.status).toBe(502);
+      expect(JSON.stringify(data)).not.toContain(secretQuestion);
+      expect(logs).not.toContain(secretQuestion);
+    } finally {
+      errorSpy.mockRestore();
+      infoSpy.mockRestore();
+    }
   });
 });

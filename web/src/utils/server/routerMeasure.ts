@@ -9,6 +9,9 @@ import { ChatOpenAI } from "@langchain/openai";
 export const ROUTER_MEASURE_MODEL = "gpt-4.1-mini";
 export const ROUTER_MEASURE_PRIOR_ANSWER_MAX_CHARS = 300;
 export const ROUTER_MEASURE_TEXT_MAX_CHARS = 4000;
+export const ROUTER_MEASURE_RATE_LIMIT_NAME = "router-measure";
+export const ROUTER_MEASURE_RATE_LIMIT_MAX = 500;
+export const ROUTER_MEASURE_RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export const ROUTER_MEASURE_SYSTEM_PROMPT = `You classify one user turn sent to a spiritual library chatbot.
 You do not answer the question. You only return one JSON object.

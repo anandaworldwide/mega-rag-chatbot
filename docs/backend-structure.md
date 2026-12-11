@@ -136,10 +136,10 @@ API endpoints are defined in `pages/api/` and `app/api/`. Most endpoints are pro
 
 - **`POST /api/router-measure`** (`app/api/router-measure/route.ts`)
   - **Purpose:** Measure-only tool-decision router. This route does not change the chat answer path.
-  - **Auth:** Same JWT wrapper as chat (`withAppRouterJwtAuth`). Same CORS checks. Same chat query rate limit (`genericRateLimiter`, name `query`).
-  - **Guard:** If `VERCEL_ENV` is `production`, the route returns 404 before auth, rate limit, or a model call.
+  - **Auth:** Same JWT wrapper as chat (`withAppRouterJwtAuth`). Same CORS checks. Own rate limit bucket (`genericRateLimiter`, name `router-measure`, 500 per day per IP). This bucket is not the chat `query` bucket.
+  - **Guard:** The route runs only when `VERCEL_ENV` is `preview` or `development`. Any other value, including unset or empty, returns 404 before auth, rate limit, or a model call.
   - **Model:** `gpt-4.1-mini` through `ChatOpenAI` and `OPENAI_API_KEY`. Temperature 0. JSON response format.
-  - **Logic:** No retrieval, no Pinecone, no geocoding. The route does not write measure data to Firestore. Rate limit uses the chat query helper. Logs counts, latency, `parseOk`, and flag booleans only.
+  - **Logic:** No retrieval, no Pinecone, no geocoding. The route does not write measure data to Firestore. Logs counts, latency, `parseOk`, and flag booleans only.
 
 **Authentication & Authorization:**
 
