@@ -51,18 +51,35 @@ if (typeof window !== "undefined") {
 /**
  * Apply one SSE answer frame to the widget buffer.
  * A frame with replace=true sets the text to the token. It does not append.
+ * A retrieving_more_sources status also clears the buffer.
  * Unknown status and unknown fields are ignored.
  * Zero-leak rule: use replace only when the client has no visible answer prose yet.
  */
 function applyWidgetAnswerFrame(accumulatedResponse, jsonData) {
   var next = typeof accumulatedResponse === "string" ? accumulatedResponse : "";
-  if (jsonData && jsonData.replace === true) {
+  if (jsonData && (jsonData.replace === true || jsonData.status === "retrieving_more_sources")) {
     next = "";
   }
-  if (jsonData && jsonData.token) {
+  if (jsonData && typeof jsonData.token === "string" && jsonData.token) {
     next += jsonData.token;
   }
   return next;
+}
+
+function shouldRedraw(jsonData) {
+  if (!jsonData) {
+    return false;
+  }
+  if (jsonData.status === "retrieving_more_sources") {
+    return true;
+  }
+  if (jsonData.replace === true) {
+    return true;
+  }
+  if (typeof jsonData.token === "string" && jsonData.token) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -72,7 +89,7 @@ function applyWidgetAnswerFrame(accumulatedResponse, jsonData) {
 function renderWidgetAnswerFrame(accumulatedResponse, jsonData, renderMarkdown) {
   var next = applyWidgetAnswerFrame(accumulatedResponse, jsonData);
   var html = null;
-  if (jsonData && jsonData.token && typeof renderMarkdown === "function") {
+  if (shouldRedraw(jsonData) && typeof renderMarkdown === "function") {
     html = renderMarkdown(next);
   }
   return { accumulatedResponse: next, html: html };
@@ -1470,7 +1487,12 @@ function initChatbot() {
                 }
 
                 // Handle token updates. replace=true sets the buffer. It does not append.
-                if (jsonData.replace === true || jsonData.token) {
+                // retrieving_more_sources also clears the buffer, also with no token.
+                if (
+                  jsonData.replace === true ||
+                  jsonData.status === "retrieving_more_sources" ||
+                  jsonData.token
+                ) {
                   const frameResult = renderWidgetAnswerFrame(
                     accumulatedResponse,
                     jsonData,
@@ -1478,7 +1500,6 @@ function initChatbot() {
                   );
                   accumulatedResponse = frameResult.accumulatedResponse;
 
-                  if (jsonData.token) {
                   // Check if we have actual visible content (not just whitespace)
                   hasContent = accumulatedResponse.trim().length > 0;
 
@@ -1497,20 +1518,21 @@ function initChatbot() {
                     }
                   }
 
-                  // Render markdown once for this frame
-                  messageContent.innerHTML = frameResult.html;
+                  if (frameResult.html !== null) {
+                    // Render markdown once for this frame
+                    messageContent.innerHTML = frameResult.html;
 
-                  // Update the last history item with the current accumulated response
-                  const lastItem = chatHistory[chatHistory.length - 1];
-                  if (Array.isArray(lastItem)) {
-                    // Back-compat: old array format [userMsg, botMsg]
-                    lastItem[1] = accumulatedResponse;
-                    if (lastItem[1].length % 100 === 0) saveChatState();
-                  } else {
-                    // New object format { userMessage, botMessage, … }
-                    lastItem.botMessage = accumulatedResponse;
-                    if (lastItem.botMessage.length % 100 === 0) saveChatState();
-                  }
+                    // Update the last history item with the current accumulated response
+                    const lastItem = chatHistory[chatHistory.length - 1];
+                    if (Array.isArray(lastItem)) {
+                      // Back-compat: old array format [userMsg, botMsg]
+                      lastItem[1] = accumulatedResponse;
+                      if (lastItem[1].length % 100 === 0) saveChatState();
+                    } else {
+                      // New object format { userMessage, botMessage, … }
+                      lastItem.botMessage = accumulatedResponse;
+                      if (lastItem.botMessage.length % 100 === 0) saveChatState();
+                    }
                   }
                 }
 
