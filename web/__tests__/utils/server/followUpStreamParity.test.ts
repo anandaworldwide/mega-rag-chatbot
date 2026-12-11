@@ -1008,6 +1008,18 @@ describe("follow-up stream parity", () => {
       }
     );
 
+    test("prose quoted keys and angle links stream in full", async () => {
+      const keep = ' He said "yes": then left. The word "karma": a law. a<b and <https://example.com>';
+      mockFollowUpChunks = [CLEAN_LONG_ANSWER, keep];
+      const { result, events } = await runLoop({ streamFollowUp: true });
+      expect(result.fullResponse).toContain('He said "yes": then left.');
+      expect(result.fullResponse).toContain('The word "karma": a law.');
+      expect(result.fullResponse).toContain("a<b");
+      expect(result.fullResponse).toContain("<https://example.com>");
+      expect(result.fullResponse).not.toContain(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+      assertNoVisibleProseRemoved(events);
+    });
+
     test("does not hold compare, digit tag, markdown link, citation, or task list", async () => {
       const keep = " x < y. <3. See [Practice](https://example.com) and [1].\n- [ ] sit\n";
       mockFollowUpChunks = [CLEAN_LONG_ANSWER, keep];

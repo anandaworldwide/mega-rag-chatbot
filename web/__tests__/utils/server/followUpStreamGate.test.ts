@@ -287,4 +287,70 @@ describe("FollowUpStreamGate buffer edges", () => {
     expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
     expect(leakStopped).toBe(true);
   });
+
+  test.each([
+    { name: 'prose "yes": colon', text: ' He said "yes": then left.', expectHold: false },
+    { name: 'prose "karma": colon', text: ' The word "karma": a law.', expectHold: false },
+    { name: "html <b>", text: " <b>bold</b>", expectHold: true },
+    { name: "compare a<b", text: " a<b for a count.", expectHold: false },
+    { name: "angle-bracket link", text: " <https://example.com>", expectHold: false },
+    { name: "code fence with no tool name", text: "\n```\nconsole.log(1);\n```\n", expectHold: true },
+  ])("$name holds=$expectHold", ({ text, expectHold, name }) => {
+    const prefix = headedAnswer(80);
+    const { emitted, leakStopped } = emitThrough([prefix, text]);
+    if (expectHold) {
+      expect(`${name} holds`).toBe(`${name} holds`);
+      expect(leakStopped).toBe(true);
+      expect(emitted).not.toContain(text.trim());
+    } else {
+      expect(`${name} streams in full`).toBe(`${name} streams in full`);
+      expect(leakStopped).toBe(false);
+      expect(emitted).toContain(text);
+      expect(emitted).toBe(prefix + text);
+    }
+  });
+
+  test("quoted tool_calls key still holds after the JSON-context rule", () => {
+    const prefix = headedAnswer(80);
+    const { emitted, leakStopped } = emitThrough([prefix, '"tool_calls": [{']);
+    expect(leakStopped).toBe(true);
+    expect(emitted).not.toMatch(WIDE_TOOL_SHAPE);
+  });
+
+  function timeChunks(chunks: string[]): number {
+    const started = Date.now();
+    emitThrough(chunks);
+    return Date.now() - started;
+  }
+
+  test("8,000 backticks after release finish in under 1 s", () => {
+    const prefix = headedAnswer(80);
+    const ms = timeChunks([prefix, ...splitBySize("`".repeat(8000), 20)]);
+    expect(ms).toBeLessThan(1000);
+  }, 10000);
+
+  test("8,000 tildes after release finish in under 1 s", () => {
+    const prefix = headedAnswer(80);
+    const ms = timeChunks([prefix, ...splitBySize("~".repeat(8000), 20)]);
+    expect(ms).toBeLessThan(1000);
+  }, 10000);
+
+  test("8,000 backticks before release finish in under 1 s", () => {
+    const ms = timeChunks([`${teachingWords(40)} `, ...splitBySize("`".repeat(8000), 20)]);
+    expect(ms).toBeLessThan(1000);
+  }, 10000);
+
+  test("8,000 tildes before release finish in under 1 s", () => {
+    const ms = timeChunks([`${teachingWords(40)} `, ...splitBySize("~".repeat(8000), 20)]);
+    expect(ms).toBeLessThan(1000);
+  }, 10000);
+
+  test("long runs of < { quotes and colons finish in under 1 s", () => {
+    const prefix = headedAnswer(80);
+    const runs = ["<".repeat(8000), "{".repeat(8000), '"'.repeat(8000), ":".repeat(8000)];
+    for (const run of runs) {
+      const ms = timeChunks([prefix, ...splitBySize(run, 20)]);
+      expect(ms).toBeLessThan(1000);
+    }
+  }, 15000);
 });
