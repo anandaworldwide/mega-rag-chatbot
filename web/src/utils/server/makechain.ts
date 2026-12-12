@@ -42,7 +42,17 @@ import {
 import { markSpanEnd, markSpanStart } from "@/utils/server/requestSpanRecorder";
 import { computeStreamRate } from "@/utils/server/streamRate";
 import { consumeHedgedStream, HEDGE_FIRST_TOKEN_MS, type HedgeDecision } from "@/utils/server/firstTokenHedge";
-import { runWithQueryEmbeddingCache } from "@/utils/server/queryEmbedding";
+import { embedQueryText, runWithQueryEmbeddingCache } from "@/utils/server/queryEmbedding";
+import {
+  emptySpecRetrievalMetrics,
+  evaluateSpeculativeKeep,
+  resolveSpecRetrievalMode,
+  resolveSpecRetrievalThreshold,
+  SPEC_COMPARE_STAGE_STANDARD_RETRIEVAL,
+  top4Overlap,
+  writeSpecRetrievalMetrics,
+  type SpeculativeHandle,
+} from "@/utils/server/speculativeRetrieval";
 
 /** Fast OpenAI model used for geo tool selection + formatting when the primary model is Anthropic. */
 export const GEO_FAST_MODEL = "gpt-4.1-mini";
@@ -701,6 +711,9 @@ export const makeChain = async (
   let retrievalReturnedNoDocuments = false;
   const useAutoAuthorScope = isAutoAuthorScopeActive(siteConfig, selectedCollectionKey);
   const useCachePromptLayout = isCachePromptLayoutEnabled();
+  const specRetrievalMode = resolveSpecRetrievalMode();
+  const specRetrievalThreshold = resolveSpecRetrievalThreshold();
+  let speculativeHandle: SpeculativeHandle<{ documents: Document[]; relevance: RelevanceStats }> | null = null;
 
   // Get site ID from siteConfig if available
   const siteId = siteConfig?.siteId || process.env.SITE_ID;
@@ -1016,6 +1029,30 @@ Error details: ${errorString}`,
     new StringOutputParser(),
   ]);
 
+  const speculativeSearchFilter =
+    !useAutoAuthorScope && selectedCollectionKey === "master_swami" ? buildMasterSwamiFilter(baseFilter) : baseFilter;
+
+  const startSpeculativeFollowUpSearch = (rawQuestion: string) => {
+    if (specRetrievalMode === "off" || isLocationQuery || !rawQuestion.trim()) {
+      return;
+    }
+    const minScore = getEffectiveMinRetrievalScore(siteConfig, speculativeSearchFilter);
+    const promise = runStandardRetrieval(
+      retriever,
+      rawQuestion,
+      sourceCount,
+      speculativeSearchFilter,
+      includedLibraries,
+      minScore
+    );
+    void promise.catch(() => undefined);
+    speculativeHandle = {
+      query: rawQuestion,
+      startedAt: Date.now(),
+      promise,
+    };
+  };
+
   // Runnable sequence for retrieving documents
   const retrievalSequence = RunnableSequence.from([
     async (input: AnswerChainInput) => {
@@ -1024,6 +1061,10 @@ Error details: ${errorString}`,
       retrievalReturnedNoDocuments = false;
       try {
       if (cachedRag?.documents) {
+        writeSpecRetrievalMetrics(
+          timingMetrics,
+          emptySpecRetrievalMetrics(specRetrievalMode === "off" ? "off" : "not_used")
+        );
         if (timingMetrics) {
           timingMetrics.retrievalMs = 0;
         }
@@ -1032,6 +1073,10 @@ Error details: ${errorString}`,
       // Early return for location queries - skip Pinecone entirely for performance.
       // Drafting still retrieves; it only skips the empty-retrieval lecture and named-author / geo binds.
       if (isLocationQuery) {
+        writeSpecRetrievalMetrics(
+          timingMetrics,
+          emptySpecRetrievalMetrics(specRetrievalMode === "off" ? "off" : "not_used")
+        );
         if (sendData) {
           sendData({ sourceDocs: [], isLocationQuery: true });
         }
@@ -1044,6 +1089,43 @@ Error details: ${errorString}`,
       const allDocuments: Document[] = [];
       const minRetrievalScore = getEffectiveMinRetrievalScore(siteConfig, baseFilter);
       let retrievalRelevance = emptyRelevanceStats();
+      let embeddingQuery = input.question;
+      const specHandle = speculativeHandle;
+      speculativeHandle = null;
+      const specDecision = await evaluateSpeculativeKeep({
+        mode: specRetrievalMode,
+        threshold: specRetrievalThreshold,
+        speculative: specHandle?.promise ?? null,
+        speculativeStartedAt: specHandle?.startedAt ?? null,
+        rawEmbedding: () => embedQueryText(specHandle?.query ?? input.question),
+        rewriteEmbedding: () => embedQueryText(input.question),
+      });
+      if (specDecision.keptResult) {
+        allDocuments.push(...specDecision.keptResult.documents);
+        retrievalRelevance = specDecision.keptResult.relevance;
+        refreshActiveFilterPromptData(
+          activeFilterPromptData,
+          siteConfig,
+          baseFilter,
+          selectedCollectionKey,
+          selectedLibraries,
+          selectedTitleScopeLabel
+        );
+        if (retrievalFilterCapture) {
+          retrievalFilterCapture.filter = buildRetrievalToolFilter(speculativeSearchFilter, includedLibraries);
+        }
+      }
+      const sameStageRewritePromise = specDecision.pendingMeasure
+        ? runStandardRetrieval(
+            retriever,
+            input.question,
+            sourceCount,
+            speculativeSearchFilter,
+            includedLibraries,
+            getEffectiveMinRetrievalScore(siteConfig, speculativeSearchFilter)
+          ).catch(() => ({ documents: [] as Document[], relevance: emptyRelevanceStats() }))
+        : null;
+      if (!specDecision.keptResult) {
       const quoteRole =
         capturedQuoteRole ??
         (await resolveQuoteRoleForSite(
@@ -1052,7 +1134,7 @@ Error details: ${errorString}`,
           input.question
         ));
       capturedQuoteRole = quoteRole;
-      const embeddingQuery = searchQueryForQuoteRole(quoteRole, input.question);
+      embeddingQuery = searchQueryForQuoteRole(quoteRole, input.question);
       if (!temporarySession) {
         console.log(`🔍 SEARCH QUERY: "${embeddingQuery}"`);
       }
@@ -1246,6 +1328,31 @@ Error details: ${errorString}`,
       } catch (err) {
         console.error(`[RAG] Error retrieving documents: ${err}`);
         throw err;
+      }
+      }
+
+      if (specDecision.pendingMeasure && sameStageRewritePromise) {
+        const [specSettled, sameStage] = await Promise.all([
+          specDecision.pendingMeasure,
+          sameStageRewritePromise,
+        ]);
+        const overlap =
+          specSettled.value && !specSettled.failed
+            ? top4Overlap(specSettled.value.documents, sameStage.documents)
+            : null;
+        writeSpecRetrievalMetrics(timingMetrics, {
+          specRetrieval: "measure",
+          specSimilarity: specDecision.metrics.specSimilarity,
+          specTop4Overlap: overlap ? overlap.fraction : null,
+          specTop4Equal: overlap ? overlap.equal : null,
+          specRetrievalMs: specSettled.durationMs,
+          specTop4Keys: overlap ? overlap.specTop4Keys : null,
+          specKeyType: overlap ? overlap.specKeyType : null,
+          normalTop4Keys: overlap ? overlap.normalTop4Keys : null,
+          specCompareStage: overlap ? SPEC_COMPARE_STAGE_STANDARD_RETRIEVAL : null,
+        });
+      } else {
+        writeSpecRetrievalMetrics(timingMetrics, specDecision.metrics);
       }
 
       // No retrieved documents: continue to generation with empty context so the system
@@ -1585,6 +1692,9 @@ Error details: ${errorString}`,
           capturedRestatedQuestion = englishRetrievalQuery || input.question;
           return capturedRestatedQuestion;
         }
+
+        // Follow-up: start vector search with the raw question. Do not wait for rewrite.
+        startSpeculativeFollowUpSearch(input.question);
 
         // Get the reformulated standalone question
         let standaloneQuestion: string;
