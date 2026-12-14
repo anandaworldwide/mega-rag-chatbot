@@ -1622,6 +1622,7 @@ describe("Retry Mechanism", () => {
       const errorEvent = events.find((e) => typeof e.error === "string");
 
       expect(errorEvent?.error).toBe(CHATBOT_UNAVAILABLE_USER_MESSAGE);
+      expect(errorEvent?.type).toBe("llm_quota");
 
       expect(sendOpsAlert).toHaveBeenCalledWith(
         expect.stringContaining("Credits / Quota / Rate Limit"),

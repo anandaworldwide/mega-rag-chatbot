@@ -80,6 +80,19 @@ describe("errorSanitization LLM provider quota errors", () => {
     expect(isLlmProviderQuotaError(new Error('403 "Forbidden"'))).toBe(false);
   });
 
+  test("detects nested xAI 403 credit text when the top message is only Forbidden", () => {
+    const error = Object.assign(new Error("403 Forbidden"), {
+      status: 403,
+      error: {
+        message:
+          "Your team 9bd216ec-d39a-4422-81a3-5a0f430a2d56 has either used all available credits or reached its monthly spending limit.",
+      },
+    });
+    expect(isLlmProviderQuotaError(error)).toBe(true);
+    expect(classifyLlmProviderChatFailure(error)?.kind).toBe("quota");
+    expect(classifyLlmProviderChatFailure(error)?.userMessage).toBe(CHATBOT_UNAVAILABLE_USER_MESSAGE);
+  });
+
   test("detects rate limit / 429 as rate-limit class", () => {
     expect(isLlmProviderRateLimitError(new Error("429 Too Many Requests"))).toBe(true);
     expect(isLlmProviderRateLimitError(new Error("OpenAI rate_limit exceeded"))).toBe(true);

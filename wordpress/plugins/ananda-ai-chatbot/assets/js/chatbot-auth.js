@@ -125,7 +125,7 @@ function buildChatNonceUrl(ajaxUrl) {
 const INVALID_NONCE_USER_MESSAGE =
   'Invalid security token. Please reload the page to continue.';
 const TOKEN_ENDPOINT_BLOCKED_MESSAGE =
-  'The chatbot could not reach WordPress. Please try again later.';
+  'The chatbot is temporarily unavailable. Please try again later.';
 
 function getResponseContentType(response) {
   if (!response || !response.headers || typeof response.headers.get !== 'function') {
