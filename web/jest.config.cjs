@@ -84,8 +84,6 @@ const serverConfig = {
   detectOpenHandles: true,
   moduleNameMapper: sharedModuleNameMapper,
   transform: sharedTransform,
-  // css-what 8 ships ESM only. Server tests that load juice must transform it.
-  transformIgnorePatterns: ["/node_modules/(?!css-what)/"],
   collectCoverageFrom: coverageCollectFrom,
   coverageDirectory: "coverage/server",
   coverageReporters,
