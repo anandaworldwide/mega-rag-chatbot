@@ -59,19 +59,6 @@ export function quotaOpsAlert(provider: string, site = getOpsAlertSiteContext())
   });
 }
 
-export function tokenBlockedOpsAlert(
-  httpStatus: number | string,
-  contentType: string,
-  site = getOpsAlertSiteContext()
-): ChatOpsAlertCopy {
-  const type = contentType || "unknown";
-  return buildChatOpsAlert({
-    failureType: `WordPress token endpoint blocked (HTTP ${httpStatus}, ${type})`,
-    nextStep: "Check Cloudflare WAF and security events for admin-ajax.php at this time.",
-    ...site,
-  });
-}
-
 export function backend5xxOpsAlert(
   httpStatus: number | string,
   route: string,

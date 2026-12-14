@@ -72,7 +72,8 @@ $quota = aichatbot_build_ops_error_email(
 expect_true($quota['subject'] === 'provider credit or quota exhausted', 'quota subject is the failure type');
 expect_true(strpos($quota['body'], 'Failure type: provider credit or quota exhausted') !== false, 'quota body names failure type');
 expect_true(strpos($quota['body'], 'Site: test-public (vivek.example.test)') !== false, 'quota body names site');
-expect_true(strpos($quota['body'], 'Time (UTC): 2026-12-14T17:32:00.000Z') !== false, 'quota body names UTC time');
+expect_true(preg_match('/Time \(UTC\): \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z/', $quota['body']) === 1, 'quota body names server UTC time');
+expect_true(strpos($quota['body'], '2026-12-14T17:32:00.000Z') === false, 'quota body ignores visitor timestamp');
 expect_true(strpos($quota['body'], 'Add credits or raise the spending limit for the LLM provider.') !== false, 'quota next step');
 expect_true(strpos($quota['body'], $question) === false, 'quota body omits question text');
 expect_true(strpos($quota['body'], $secret) === false, 'quota body omits secrets');

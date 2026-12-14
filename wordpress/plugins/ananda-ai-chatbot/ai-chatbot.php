@@ -954,7 +954,7 @@ function aichatbot_ajax_send_error_email() {
         return;
     }
 
-    $fields = aichatbot_sanitize_error_email_fields($_POST);
+    $fields = aichatbot_normalize_ops_error_email_fields(aichatbot_sanitize_error_email_fields($_POST));
     $error_type = $fields['error_type'];
     $site_host = parse_url(get_site_url(), PHP_URL_HOST);
     if (!is_string($site_host) || $site_host === '') {
