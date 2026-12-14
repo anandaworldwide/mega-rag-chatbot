@@ -61,6 +61,58 @@ class SendErrorEmailSecurityTest extends PluginTestCase {
         $this->assertSame(300, strlen($capped['user_agent']));
         $this->assertLessThanOrEqual(500, strlen($capped['current_url']));
         $this->assertSame(80, strlen($capped['timestamp']));
+        $this->assertSame(10, $max['http_status']);
+        $this->assertSame(100, $max['content_type']);
+        $this->assertSame(120, $max['route']);
+    }
+
+    public function test_ops_email_copy_is_specific_and_omits_question_and_secrets() {
+        $question = 'How do I meditate?';
+        $secret = 'sk-live-super-secret-quota-key-1234567890';
+        $quota = aichatbot_build_ops_error_email(
+            array(
+                'error_type' => 'provider credit or quota exhausted',
+                'timestamp' => '2026-12-14T17:32:00.000Z',
+                'user_message' => $question,
+                'error_message' => $secret,
+            ),
+            'test-public',
+            'vivek.example.test'
+        );
+        $this->assertSame('provider credit or quota exhausted', $quota['subject']);
+        $this->assertStringContainsString('Add credits or raise the spending limit for the LLM provider.', $quota['body']);
+        $this->assertStringNotContainsString($question, $quota['body']);
+        $this->assertStringNotContainsString($secret, $quota['body']);
+
+        $token = aichatbot_build_ops_error_email(
+            array(
+                'error_type' => 'WordPress token endpoint blocked',
+                'http_status' => '403',
+                'content_type' => 'text/html',
+                'timestamp' => '2026-12-14T17:32:00.000Z',
+                'user_message' => $question,
+            ),
+            'wordpress',
+            'www.example.test'
+        );
+        $this->assertSame('WordPress token endpoint blocked (HTTP 403, text/html)', $token['subject']);
+        $this->assertStringContainsString('Check Cloudflare WAF and security events for admin-ajax.php at this time.', $token['body']);
+        $this->assertStringNotContainsString($question, $token['subject'] . $token['body']);
+
+        $backend = aichatbot_build_ops_error_email(
+            array(
+                'error_type' => 'backend 5xx',
+                'http_status' => '502',
+                'route' => '/api/chat/v1',
+                'timestamp' => '2026-12-14T17:32:00.000Z',
+                'user_message' => $question,
+            ),
+            'wordpress',
+            'www.example.test'
+        );
+        $this->assertSame('backend 5xx (HTTP 502, /api/chat/v1)', $backend['subject']);
+        $this->assertStringContainsString('Check the Vercel logs for /api/chat/v1 at this time.', $backend['body']);
+        $this->assertStringNotContainsString($question, $backend['body']);
     }
 
     public function test_client_ip_uses_remote_addr_unless_remote_is_a_trusted_proxy() {

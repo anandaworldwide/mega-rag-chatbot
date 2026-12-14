@@ -32,6 +32,7 @@ import { isDevelopment } from "@/utils/env";
 import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
 import { ensureAnonymousVisitorUuidCookie } from "@/utils/server/uuidUtils";
 import { sendOpsAlert } from "@/utils/server/emailOps";
+import { backend5xxOpsAlert } from "@/utils/server/chatOpsAlertCopy";
 import { buildTokenServiceFailureResponse } from "@/utils/server/tokenServiceErrors";
 
 function clearInvalidAuthCookies(req: NextApiRequest, res: NextApiResponse): void {
@@ -176,13 +177,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
 function notifyWebTokenFailure(error: unknown, stage: string): void {
   const err = error instanceof Error ? error : new Error(String(error));
+  const failure = buildTokenServiceFailureResponse(error);
+  const ops = backend5xxOpsAlert(failure.status, "/api/web-token");
   sendOpsAlert(
-    `/api/web-token failure (${stage})`,
-    `Token issuance failed (${stage}): ${err.message}`,
+    ops.subject,
+    ops.body,
     {
-      error: err,
-      stack: err.stack,
-      context: { endpoint: "/api/web-token", stage },
+      context: { endpoint: "/api/web-token", stage, httpStatus: failure.status },
     },
     {
       throttleKey: `web-token:${stage}:${(err as NodeJS.ErrnoException).code || err.name}`,

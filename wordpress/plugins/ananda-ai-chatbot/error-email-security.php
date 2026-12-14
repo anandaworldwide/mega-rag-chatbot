@@ -12,6 +12,9 @@ function aichatbot_error_email_field_max_lengths() {
         'user_agent' => 300,
         'current_url' => 500,
         'timestamp' => 80,
+        'http_status' => 10,
+        'content_type' => 100,
+        'route' => 120,
     );
 }
 
@@ -171,4 +174,56 @@ function aichatbot_error_email_client_ip($server = null, $trusted_proxies = null
 
 function aichatbot_error_email_rate_limit_key($ip) {
     return 'aichatbot_err_email_' . md5((string) $ip);
+}
+
+/**
+ * Ops-email subject and body for chatbot failures.
+ * Do not include question text, tokens, nonces, or cookies.
+ *
+ * @param array  $fields Sanitized POST fields.
+ * @param string $site_id Site id (WordPress uses "wordpress").
+ * @param string $host Site host.
+ * @return array{subject:string,body:string}
+ */
+function aichatbot_build_ops_error_email($fields, $site_id, $host) {
+    $type = isset($fields['error_type']) ? (string) $fields['error_type'] : 'Unknown Error';
+    $status = isset($fields['http_status']) ? trim((string) $fields['http_status']) : '';
+    $content_type = isset($fields['content_type']) ? trim((string) $fields['content_type']) : '';
+    $route = isset($fields['route']) ? trim((string) $fields['route']) : '';
+    $time = isset($fields['timestamp']) ? (string) $fields['timestamp'] : 'unknown';
+
+    $failure = $type;
+    $details = array();
+    if ($status !== '') {
+        $details[] = 'HTTP ' . $status;
+    }
+    if ($content_type !== '') {
+        $details[] = $content_type;
+    }
+    if ($route !== '') {
+        $details[] = $route;
+    }
+    if ($details) {
+        $failure .= ' (' . implode(', ', $details) . ')';
+    }
+
+    $next = 'Investigate the error type and recent logs at this time.';
+    if (stripos($type, 'credit') !== false || stripos($type, 'quota') !== false) {
+        $next = 'Add credits or raise the spending limit for the LLM provider.';
+    } elseif (stripos($type, 'token endpoint blocked') !== false) {
+        $next = 'Check Cloudflare WAF and security events for admin-ajax.php at this time.';
+    } elseif (stripos($type, '5xx') !== false) {
+        $log_route = $route !== '' ? $route : '/api/chat/v1';
+        $next = 'Check the Vercel logs for ' . $log_route . ' at this time.';
+    }
+
+    $body = "Failure type: {$failure}\n";
+    $body .= 'Site: ' . $site_id . ' (' . $host . ")\n";
+    $body .= 'Time (UTC): ' . $time . "\n";
+    $body .= 'Next step: ' . $next . "\n";
+
+    return array(
+        'subject' => $failure,
+        'body' => $body,
+    );
 }

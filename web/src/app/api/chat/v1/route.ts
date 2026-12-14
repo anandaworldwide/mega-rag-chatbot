@@ -745,7 +745,6 @@ Error details: ${error.message}`,
         llmFailure.opsSubject,
         llmFailure.opsBody,
         {
-          error,
           context: {
             errorType: llmFailure.errorType,
             provider: llmFailure.provider,

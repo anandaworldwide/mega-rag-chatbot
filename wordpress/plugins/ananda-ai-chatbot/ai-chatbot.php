@@ -728,6 +728,9 @@ function aichatbot_sanitize_error_email_fields($post) {
         'current_url' => aichatbot_cap_text($current_url !== '' ? $current_url : 'Unknown', $max['current_url']),
         'timestamp' => aichatbot_cap_text(sanitize_text_field($post['timestamp'] ?? 'Unknown'), $max['timestamp']),
         'chat_history_count' => intval($post['chat_history_count'] ?? 0),
+        'http_status' => aichatbot_cap_text(sanitize_text_field($post['http_status'] ?? ''), $max['http_status']),
+        'content_type' => aichatbot_cap_text(sanitize_text_field($post['content_type'] ?? ''), $max['content_type']),
+        'route' => aichatbot_cap_text(sanitize_text_field($post['route'] ?? ''), $max['route']),
     );
 }
 
@@ -953,33 +956,13 @@ function aichatbot_ajax_send_error_email() {
 
     $fields = aichatbot_sanitize_error_email_fields($_POST);
     $error_type = $fields['error_type'];
-    $error_message = $fields['error_message'];
-    $error_stack = $fields['error_stack'];
-    $user_message = $fields['user_message'];
-    $user_agent = $fields['user_agent'];
-    $current_url = $fields['current_url'];
-    $timestamp = $fields['timestamp'];
-    $chat_history_count = $fields['chat_history_count'];
-
-    // Prepare email content
-    $subject = "Ananda AI Chatbot Error Report: " . $error_type;
-    
-    $message_body = "An error has occurred in the Ananda AI Chatbot:\n\n";
-    $message_body .= "Error Type: " . $error_type . "\n";
-    $message_body .= "Error Message: " . $error_message . "\n";
-    $message_body .= "User Message: " . $user_message . "\n";
-    $message_body .= "Current URL: " . $current_url . "\n";
-    $message_body .= "Timestamp: " . $timestamp . "\n";
-    $message_body .= "Chat History Count: " . $chat_history_count . "\n";
-    $message_body .= "User Agent: " . $user_agent . "\n\n";
-    
-    if (!empty($error_stack)) {
-        $message_body .= "Error Stack Trace:\n" . $error_stack . "\n\n";
+    $site_host = parse_url(get_site_url(), PHP_URL_HOST);
+    if (!is_string($site_host) || $site_host === '') {
+        $site_host = 'unknown';
     }
-    
-    $message_body .= "This is an automated error report from the Ananda AI Chatbot WordPress plugin.\n";
-    $message_body .= "Please investigate and resolve the issue as soon as possible.\n";
-    $message_body = aichatbot_cap_text($message_body, aichatbot_error_email_body_max_length());
+    $email = aichatbot_build_ops_error_email($fields, 'wordpress', $site_host);
+    $subject = $email['subject'];
+    $message_body = aichatbot_cap_text($email['body'], aichatbot_error_email_body_max_length());
 
     // Email headers
     $headers = array(
@@ -1024,7 +1007,7 @@ function aichatbot_ajax_send_error_email() {
     }
 
     // Log the error for debugging
-    error_log("Ananda AI Chatbot Error: " . $error_type . " - " . $error_message . " (User: " . $user_message . ")");
+    error_log("Chatbot ops error: " . $error_type);
 
     // Return response
     if ($emails_sent > 0) {
