@@ -1152,6 +1152,37 @@ function initChatbot() {
   }
 
   /**
+   * Luca and the chat API use this sentence for LLM auth/quota outages.
+   * Do not treat the WordPress plugin's "alert email has been sent" copy as the same case.
+   */
+  const LUCA_UNAVAILABLE_MESSAGE =
+    "The chatbot is temporarily unavailable. Please try again later.";
+
+  function isProviderQuotaOrUnavailableError(error) {
+    if (!error) {
+      return false;
+    }
+    if (error.code === "llm_quota") {
+      return true;
+    }
+    const message = typeof error.message === "string" ? error.message : "";
+    if (message.includes(LUCA_UNAVAILABLE_MESSAGE)) {
+      return true;
+    }
+    const lower = message.toLowerCase();
+    return (
+      lower.includes("used all available credits") ||
+      lower.includes("purchase more credits") ||
+      lower.includes("spending limit") ||
+      lower.includes("monthly spending") ||
+      lower.includes("insufficient_quota") ||
+      lower.includes("insufficient credits") ||
+      lower.includes("credit balance") ||
+      lower.includes("exceeded your current quota")
+    );
+  }
+
+  /**
    * Handle error display in the chat interface
    * @param {Error} error - The error object
    * @param {HTMLElement} messagesContainer - The messages container element
@@ -1180,6 +1211,10 @@ function initChatbot() {
         <strong>Configuration Error:</strong> ${error.message}<br>
         <small>Please contact the site administrator to update the chatbot settings.</small>
       `);
+    } else if (isProviderQuotaOrUnavailableError(error)) {
+      errorMessage.innerHTML = formatErrorWithIntercomSupport(
+        `<strong>An error occurred:</strong> ${LUCA_UNAVAILABLE_MESSAGE}`
+      );
     } else if (
       error.message.includes("temporarily unavailable") ||
       error.code === "backend_unavailable"
@@ -1544,6 +1579,9 @@ function initChatbot() {
                   isStreaming = false;
 
                   const streamError = new Error(jsonData.error);
+                  if (typeof jsonData.type === "string") {
+                    streamError.code = jsonData.type;
+                  }
                   handleChatError(streamError, messages, typingIndicator);
 
                   try {

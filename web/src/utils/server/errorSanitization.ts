@@ -185,7 +185,7 @@ export function isLlmProviderAuthError(error: unknown): boolean {
  * Includes xAI 403 spending-limit messages that mention team UUIDs (never show those to users).
  */
 export function isLlmProviderQuotaError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? "");
+  const { message } = getLlmProviderErrorFields(error);
   const lower = message.toLowerCase();
   return (
     lower.includes("used all available credits") ||

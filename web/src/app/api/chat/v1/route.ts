@@ -725,6 +725,7 @@ Error details: ${error.message}`,
     sendData({
       error: llmFailure.userMessage,
       ...(llmFailure.kind === "capacity" ? { type: "llm_capacity" } : {}),
+      ...(llmFailure.kind === "quota" ? { type: "llm_quota" } : {}),
     });
 
     const sanitizedError = sanitizeErrorForLogging(error);
