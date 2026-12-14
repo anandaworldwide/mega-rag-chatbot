@@ -185,7 +185,7 @@ function aichatbot_ops_error_unknown_route() {
 }
 
 /**
- * Failure types the widget may post. Any other value maps to the generic type.
+ * Failure types the widget can post. Any other value maps to the generic type.
  *
  * @return string[]
  */
@@ -198,7 +198,7 @@ function aichatbot_ops_error_types() {
 }
 
 /**
- * Backend routes the widget may post. Any other value maps to "unknown".
+ * Backend routes the widget can post. Any other value maps to "unknown".
  *
  * @return string[]
  */
