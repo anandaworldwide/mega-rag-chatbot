@@ -1625,8 +1625,8 @@ describe("Retry Mechanism", () => {
       expect(errorEvent?.type).toBe("llm_quota");
 
       expect(sendOpsAlert).toHaveBeenCalledWith(
-        expect.stringContaining("Credits / Quota / Rate Limit"),
-        expect.stringContaining("9bd216ec"),
+        expect.stringContaining("provider credit or quota exhausted"),
+        expect.stringContaining("Add credits or raise the spending limit for xAI (Grok)."),
         expect.objectContaining({
           context: expect.objectContaining({
             errorType: "llm_provider_quota_failure",
@@ -1639,6 +1639,9 @@ describe("Retry Mechanism", () => {
           throttleMs: 15 * 60 * 1000,
         })
       );
+      const [, quotaBody, quotaDetails] = (sendOpsAlert as jest.Mock).mock.calls[0];
+      expect(quotaBody).not.toContain("9bd216ec");
+      expect(quotaDetails).not.toHaveProperty("error");
     });
 
     test("LLM capacity failure streams llm_capacity type and busy message", async () => {

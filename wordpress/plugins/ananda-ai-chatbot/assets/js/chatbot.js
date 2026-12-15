@@ -24,23 +24,46 @@
  * Build the admin-ajax payload for an error-report email.
  * Returns null when the WordPress nonce is missing so the request is not sent.
  */
+function resolveOpsErrorEmailFields(error, errorType) {
+  const code = error && error.code;
+  let type = errorType || "Unknown Error";
+  let httpStatus = error && error.httpStatus;
+  let contentType = (error && error.contentType) || "";
+  let route = (error && error.route) || "";
+
+  if (code === "token_endpoint_blocked") {
+    type = "WordPress token endpoint blocked";
+  } else if (code === "llm_quota") {
+    type = "provider credit or quota exhausted";
+  } else if (typeof httpStatus === "number" && httpStatus >= 500 && httpStatus <= 599) {
+    type = "backend 5xx";
+    route = route || "/api/chat/v1";
+  }
+
+  return { errorType: type, httpStatus: httpStatus, contentType: contentType, route: route };
+}
+
 function buildErrorEmailPayload(aichatbotData, error, errorType, userMessage, extras) {
   if (!aichatbotData || !aichatbotData.ajaxUrl || !aichatbotData.nonce) {
     return null;
   }
 
   extras = extras || {};
+  const ops = resolveOpsErrorEmailFields(error, errorType);
   return {
     action: "aichatbot_send_error_email",
     nonce: aichatbotData.nonce,
-    error_type: errorType || "Unknown Error",
-    error_message: (error && (error.opsMessage || error.message)) || "",
-    error_stack: (error && error.stack) || "",
-    user_message: userMessage || "",
+    error_type: ops.errorType,
+    error_message: "",
+    error_stack: "",
+    user_message: "",
     user_agent: extras.userAgent || "",
     current_url: extras.currentUrl || "",
     timestamp: extras.timestamp || new Date().toISOString(),
     chat_history_count: String(extras.chatHistoryCount || 0),
+    http_status: ops.httpStatus == null ? "" : String(ops.httpStatus),
+    content_type: ops.contentType || "",
+    route: ops.route || "",
   };
 }
 
@@ -1415,8 +1438,10 @@ function initChatbot() {
           console.error("API Error:", errorData);
           const errorMessage = errorData.error || JSON.stringify(errorData);
 
-          // Send error email to administrators
-          await sendErrorEmail(new Error(errorMessage), "API Error", message);
+          const apiError = new Error(errorMessage);
+          apiError.httpStatus = response.status;
+          apiError.route = API_PATHS.CHAT;
+          await sendErrorEmail(apiError, "API Error", "");
 
           throw new Error(`${errorMessage}`); // This will show the actual API error
         } catch (e) {
