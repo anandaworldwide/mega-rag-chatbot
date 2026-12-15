@@ -38,6 +38,7 @@ import type { NextApiRequest, NextApiResponse } from "next";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import handler from "@/pages/api/get-token";
+import { sendOpsAlert } from "@/utils/server/emailOps";
 
 // Mock the jsonwebtoken module
 jest.mock("jsonwebtoken", () => ({
@@ -287,6 +288,39 @@ describe("Get Token API", () => {
       })
     );
     expect(console.error).toHaveBeenCalled();
+  });
+
+  it("sends a backend 5xx ops email without secrets or question text", async () => {
+    process.env.SITE_ID = "test-public";
+    process.env.VERCEL_PROJECT_PRODUCTION_URL = "https://vivek.example.test";
+    delete process.env.NEXT_PUBLIC_BASE_URL;
+    delete process.env.VERCEL_URL;
+    const secret = "test-secure-token";
+    const question = "How do I meditate?";
+    (jwt.sign as jest.Mock).mockImplementationOnce(() => {
+      throw new Error(`JWT error ${secret} ${question}`);
+    });
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "POST",
+      body: { secret },
+    });
+
+    await handler(req, res);
+
+    expect(sendOpsAlert).toHaveBeenCalled();
+    const [subject, body, details] = (sendOpsAlert as jest.Mock).mock.calls[0];
+    expect(subject).toContain("backend 5xx");
+    expect(subject).toContain("/api/get-token");
+    expect(body).toContain("Failure type: backend 5xx (HTTP 500, /api/get-token)");
+    expect(body).toContain("Site: test-public (vivek.example.test)");
+    expect(body).toMatch(/Time \(UTC\): \d{4}-\d{2}-\d{2}T/);
+    expect(body).toContain("Next step: Check the Vercel logs for /api/get-token at this time.");
+    expect(body).not.toContain(secret);
+    expect(body).not.toContain(question);
+    expect(subject).not.toContain(secret);
+    expect(details).not.toHaveProperty("error");
+    expect(details).not.toHaveProperty("stack");
   });
 
   // New tests for site ID validation

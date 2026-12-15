@@ -194,6 +194,41 @@ describe("classifyLlmProviderChatFailure", () => {
     );
   });
 
+  test("quota ops email names failure type, site, UTC, next step, and omits secrets", () => {
+    const prev = {
+      SITE_ID: process.env.SITE_ID,
+      VERCEL_URL: process.env.VERCEL_URL,
+      VERCEL_PROJECT_PRODUCTION_URL: process.env.VERCEL_PROJECT_PRODUCTION_URL,
+      NEXT_PUBLIC_BASE_URL: process.env.NEXT_PUBLIC_BASE_URL,
+    };
+    process.env.SITE_ID = "test-public";
+    process.env.VERCEL_PROJECT_PRODUCTION_URL = "https://vivek.example.test";
+    delete process.env.NEXT_PUBLIC_BASE_URL;
+    delete process.env.VERCEL_URL;
+    try {
+      const question = "How do I meditate?";
+      const secret = "sk-live-super-secret-quota-key-1234567890";
+      const error = new Error(
+        `403 "Your team 9bd216ec-d39a-4422-81a3-5a0f430a2d56 has either used all available credits or reached its monthly spending limit." question=${question} ${secret}`
+      );
+      const plan = classifyLlmProviderChatFailure(error);
+      expect(plan?.opsSubject).toBe("provider credit or quota exhausted (xAI (Grok))");
+      expect(plan?.opsBody).toContain("Failure type: provider credit or quota exhausted (xAI (Grok))");
+      expect(plan?.opsBody).toContain("Site: test-public (vivek.example.test)");
+      expect(plan?.opsBody).toMatch(/Time \(UTC\): \d{4}-\d{2}-\d{2}T/);
+      expect(plan?.opsBody).toContain("Next step: Add credits or raise the spending limit for xAI (Grok).");
+      expect(plan?.opsBody).not.toContain("9bd216ec");
+      expect(plan?.opsBody).not.toContain(question);
+      expect(plan?.opsBody).not.toContain(secret);
+      expect(plan?.opsSubject).not.toContain(question);
+    } finally {
+      process.env.SITE_ID = prev.SITE_ID;
+      process.env.VERCEL_URL = prev.VERCEL_URL;
+      process.env.VERCEL_PROJECT_PRODUCTION_URL = prev.VERCEL_PROJECT_PRODUCTION_URL;
+      process.env.NEXT_PUBLIC_BASE_URL = prev.NEXT_PUBLIC_BASE_URL;
+    }
+  });
+
   test("classifies 429 as quota/rate-limit with generic user message", () => {
     const plan = classifyLlmProviderChatFailure(new Error("429 rate_limit exceeded"));
     expect(plan).toEqual(

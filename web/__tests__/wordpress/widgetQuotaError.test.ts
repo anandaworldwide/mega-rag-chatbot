@@ -1,9 +1,9 @@
 /**
  * @jest-environment jsdom
  *
- * Provider credit/quota errors and a blocked WordPress token AJAX must show
- * the Luca unavailable sentence on the Vivek widget, not WordPress-unreachable
- * or backend-down copy.
+ * Provider quota errors must show the Luca unavailable sentence.
+ * A blocked WordPress token AJAX must show that same sentence.
+ * The widget must not show WordPress-unreachable or backend-down copy.
  */
 import fs from "fs";
 import path from "path";
@@ -206,6 +206,40 @@ async function renderWidgetTokenHtml403(): Promise<string> {
   return sendWidgetMessage("widget token HTML 403 error did not render");
 }
 
+async function renderWidgetThrownError(error: Error): Promise<string> {
+  jest.restoreAllMocks();
+  skipLongTimers();
+  document.body.innerHTML = widgetMarkup();
+  sessionStorage.clear();
+  localStorage.clear();
+
+  const getToken = jest.fn(async () => {
+    throw error;
+  });
+  const data = {
+    ajaxUrl: "https://example.com/wp-admin/admin-ajax.php",
+    nonce: "test-nonce",
+    vercelUrl: "https://example.test",
+    enableIntercom: "0",
+  };
+
+  Object.assign(globalThis, { aichatbotData: data, getToken });
+  Object.assign(window, {
+    aichatbotData: data,
+    aichatbotInitialized: false,
+    getToken,
+    aichatbotAuth: {
+      getToken,
+      fetchWithAuth: jest.fn(),
+      getVisitorUuid: () => "00000000-0000-4000-8000-000000000001",
+    },
+  });
+  global.fetch = jest.fn() as unknown as typeof fetch;
+
+  window.eval(fs.readFileSync(CHATBOT_JS, "utf8"));
+  return sendWidgetMessage("widget thrown error did not render");
+}
+
 describe("Vivek widget provider quota error", () => {
   const nativeFetch = global.fetch;
 
@@ -220,8 +254,12 @@ describe("Vivek widget provider quota error", () => {
       error: CHATBOT_UNAVAILABLE_USER_MESSAGE,
       type: "llm_quota",
     });
+    const unavailableMatches = shown.match(/The chatbot is temporarily unavailable\. Please try again later\./g);
+    const supportMatches = shown.match(/Need help\? Click here for support/gi);
 
     expect(shown).toContain(CHATBOT_UNAVAILABLE_USER_MESSAGE);
+    expect(unavailableMatches).toHaveLength(1);
+    expect(supportMatches).toHaveLength(1);
     expect(shown).not.toMatch(/could not reach WordPress/i);
     expect(shown).not.toContain("backend is temporarily down");
     expect(shown).not.toContain("9bd216ec");
@@ -245,9 +283,61 @@ describe("Vivek widget HTML 403 token endpoint", () => {
 
     expect(shown).toContain(CHATBOT_UNAVAILABLE_USER_MESSAGE);
     expect(unavailableMatches).toHaveLength(1);
-    expect(shown).toMatch(/Need help\? Click here for support/i);
+    expect(shown.match(/Need help\? Click here for support/gi)).toHaveLength(1);
     expect(shown).not.toMatch(/could not reach WordPress/i);
     expect(shown).not.toContain("backend is temporarily down");
     expect(shown).not.toContain("Service Unavailable");
+  });
+});
+
+describe("Vivek widget other error paths", () => {
+  const nativeFetch = global.fetch;
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    global.fetch = nativeFetch;
+    document.body.innerHTML = "";
+    delete (globalThis as { getToken?: unknown }).getToken;
+  });
+
+  it("pins configuration, invalid nonce, backend_unavailable, and generic error text", async () => {
+    const siteError = new Error('Site mismatch: You\'re trying to connect to "wrong-site" but this is "default"');
+    const siteShown = await renderWidgetThrownError(siteError);
+    expect(siteShown).toContain("Configuration Error:");
+    expect(siteShown).toContain('Site mismatch: You\'re trying to connect to "wrong-site" but this is "default"');
+    expect(siteShown).toContain("Please contact the site administrator to update the chatbot settings.");
+    expect(siteShown).toMatch(/Need help\? Click here for support/i);
+    expect(siteShown).not.toContain("backend is temporarily down");
+    expect(siteShown).not.toContain(CHATBOT_UNAVAILABLE_USER_MESSAGE);
+
+    const nonceError = Object.assign(new Error("Invalid security token. Please reload the page to continue."), {
+      name: "ChatbotNonceError",
+      code: "invalid_nonce",
+    });
+    const nonceShown = await renderWidgetThrownError(nonceError);
+    expect(nonceShown).toContain("Error: Invalid security token. Please reload the page to continue.");
+    expect(nonceShown).toContain("If this problem persists, please contact support.");
+    expect(nonceShown).toMatch(/Need help\? Click here for support/i);
+    expect(nonceShown).not.toContain("Configuration Error:");
+    expect(nonceShown).not.toContain("backend is temporarily down");
+    expect(nonceShown).not.toContain(CHATBOT_UNAVAILABLE_USER_MESSAGE);
+
+    const backendError = Object.assign(new Error("backend unavailable"), {
+      code: "backend_unavailable",
+    });
+    const backendShown = await renderWidgetThrownError(backendError);
+    expect(backendShown).toContain("Service Unavailable: The chatbot backend is temporarily down.");
+    expect(backendShown).toContain("Please try again in a few minutes.");
+    expect(backendShown).toMatch(/Need help\? Click here for support/i);
+    expect(backendShown).not.toContain(CHATBOT_UNAVAILABLE_USER_MESSAGE);
+    expect(backendShown).not.toMatch(/could not reach WordPress/i);
+
+    const genericShown = await renderWidgetThrownError(new Error("Something went wrong"));
+    expect(genericShown).toContain("Error: Something went wrong");
+    expect(genericShown).toContain("If this problem persists, please contact support.");
+    expect(genericShown).toMatch(/Need help\? Click here for support/i);
+    expect(genericShown).not.toContain("Configuration Error:");
+    expect(genericShown).not.toContain("backend is temporarily down");
+    expect(genericShown).not.toContain(CHATBOT_UNAVAILABLE_USER_MESSAGE);
   });
 });

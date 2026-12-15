@@ -8,6 +8,7 @@
  */
 
 import { isDevelopment } from "@/utils/env";
+import { quotaOpsAlert } from "@/utils/server/chatOpsAlertCopy";
 
 /** User-facing copy for LLM auth/quota and infra outages — do not claim Ops email was sent. */
 export const CHATBOT_UNAVAILABLE_USER_MESSAGE =
@@ -304,23 +305,14 @@ Error details: ${detail}`,
 
   if (isLlmProviderQuotaError(error) || isLlmProviderRateLimitError(error)) {
     const provider = inferLlmProviderFromError(error);
-    const detail = error instanceof Error ? error.message : String(error);
+    const ops = quotaOpsAlert(provider);
     return {
       kind: "quota",
       userMessage: CHATBOT_UNAVAILABLE_USER_MESSAGE,
       provider,
       errorType: "llm_provider_quota_failure",
-      opsSubject: `CRITICAL: ${provider} Credits / Quota / Rate Limit`,
-      opsBody: `${provider} returned a credits, spending-limit, quota, or rate-limit error during chat request processing.
-
-This prevents the system from generating AI responses for affected model arms.
-
-IMMEDIATE ACTION REQUIRED:
-1. Check the provider console for remaining credits and monthly spending limits
-2. Purchase more credits, raise the spending limit, or wait out rate limits
-3. Confirm billing status for the team/account used by this site
-
-Error details: ${detail}`,
+      opsSubject: ops.subject,
+      opsBody: ops.body,
       throttleKey: "llm_provider_quota_failure",
     };
   }
