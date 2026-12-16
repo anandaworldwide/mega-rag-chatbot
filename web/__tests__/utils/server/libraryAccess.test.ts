@@ -12,23 +12,29 @@ import {
   overwriteCookieValue,
 } from "@/utils/server/libraryAccess";
 
-const wikiLibrary = { name: "Ananda Family Wiki", accessEmailsEnv: "WIKI_LIBRARY_EMAILS" };
+const wikiLibrary = { name: "Ananda Family Wiki" };
+const restrictedLibrary = { name: "Private Notes", accessEmailsEnv: "TEST_LIBRARY_EMAILS" };
+const unmappedLibrary = { name: "Staff Drafts", accessEmailsEnv: "PRIVATE_LIBRARY_EMAILS" };
 const publicLibrary = "Ananda Library";
 
 const siteConfig = {
   includedLibraries: [publicLibrary, wikiLibrary],
 };
 
+const restrictedSiteConfig = {
+  includedLibraries: [publicLibrary, wikiLibrary, restrictedLibrary],
+};
+
 describe("library access gate", () => {
-  const originalWikiEmails = process.env.WIKI_LIBRARY_EMAILS;
+  const originalTestEmails = process.env.TEST_LIBRARY_EMAILS;
   const originalPrivateEmails = process.env.PRIVATE_LIBRARY_EMAILS;
   const originalSecret = process.env.SECURE_TOKEN;
 
   afterEach(() => {
-    if (originalWikiEmails === undefined) {
-      delete process.env.WIKI_LIBRARY_EMAILS;
+    if (originalTestEmails === undefined) {
+      delete process.env.TEST_LIBRARY_EMAILS;
     } else {
-      process.env.WIKI_LIBRARY_EMAILS = originalWikiEmails;
+      process.env.TEST_LIBRARY_EMAILS = originalTestEmails;
     }
     if (originalPrivateEmails === undefined) {
       delete process.env.PRIVATE_LIBRARY_EMAILS;
@@ -42,108 +48,120 @@ describe("library access gate", () => {
     }
   });
 
-  test("an allowed user who omits the wiki from selectedLibraries keeps it out of search", () => {
-    process.env.WIKI_LIBRARY_EMAILS = "me@ananda.org";
-    const result = applyLibraryAccessGate(siteConfig, "me@ananda.org", ["Ananda Library"]);
-    expect(result.siteConfig.includedLibraries).toEqual([publicLibrary, wikiLibrary]);
-    expect(result.selectedLibraries).toEqual(["Ananda Library"]);
-  });
-
-  test("an email on the list keeps the restricted library in search and in the selector data", () => {
-    process.env.WIKI_LIBRARY_EMAILS = "Me@Ananda.org, second@ananda.org";
-    expect(canAccessLibrary(wikiLibrary, "me@ananda.org")).toBe(true);
-    const result = applyLibraryAccessGate(siteConfig, "me@ananda.org", ["Ananda Library", "Ananda Family Wiki"]);
+  test("a signed-in user who is not on any email list can see the wiki library", () => {
+    delete process.env.TEST_LIBRARY_EMAILS;
+    expect(canAccessLibrary(wikiLibrary, "visitor@ananda.org")).toBe(true);
+    const result = applyLibraryAccessGate(siteConfig, "visitor@ananda.org", [
+      "Ananda Library",
+      "Ananda Family Wiki",
+    ]);
     expect(result.siteConfig.includedLibraries).toEqual([publicLibrary, wikiLibrary]);
     expect(result.selectedLibraries).toEqual(["Ananda Library", "Ananda Family Wiki"]);
   });
 
-  test("an email off the list loses the restricted library even when the request asks for it", () => {
-    process.env.WIKI_LIBRARY_EMAILS = "me@ananda.org";
-    const result = applyLibraryAccessGate(siteConfig, "other@ananda.org", ["Ananda Library", "Ananda Family Wiki"]);
-    expect(result.siteConfig.includedLibraries).toEqual([publicLibrary]);
+  test("a library that uses accessEmailsEnv stays limited to its listed emails", () => {
+    process.env.TEST_LIBRARY_EMAILS = "listed@ananda.org";
+    expect(canAccessLibrary(restrictedLibrary, "listed@ananda.org")).toBe(true);
+    expect(canAccessLibrary(restrictedLibrary, "visitor@ananda.org")).toBe(false);
+
+    const listed = applyLibraryAccessGate(restrictedSiteConfig, "listed@ananda.org", [
+      "Ananda Library",
+      "Ananda Family Wiki",
+      "Private Notes",
+    ]);
+    expect(listed.siteConfig.includedLibraries).toEqual([publicLibrary, wikiLibrary, restrictedLibrary]);
+    expect(listed.selectedLibraries).toEqual(["Ananda Library", "Ananda Family Wiki", "Private Notes"]);
+
+    const visitor = applyLibraryAccessGate(restrictedSiteConfig, "visitor@ananda.org", [
+      "Ananda Library",
+      "Ananda Family Wiki",
+      "Private Notes",
+    ]);
+    expect(visitor.siteConfig.includedLibraries).toEqual([publicLibrary, wikiLibrary]);
+    expect(visitor.selectedLibraries).toEqual(["Ananda Library", "Ananda Family Wiki"]);
+  });
+
+  test("an allowed user who omits the wiki from selectedLibraries keeps it out of search", () => {
+    const result = applyLibraryAccessGate(siteConfig, "visitor@ananda.org", ["Ananda Library"]);
+    expect(result.siteConfig.includedLibraries).toEqual([publicLibrary, wikiLibrary]);
     expect(result.selectedLibraries).toEqual(["Ananda Library"]);
-    expect(siteConfig.includedLibraries).toEqual([publicLibrary, wikiLibrary]);
   });
 
   test("a request for only a restricted library falls back to the other libraries", () => {
-    delete process.env.WIKI_LIBRARY_EMAILS;
-    const result = applyLibraryAccessGate(siteConfig, "me@ananda.org", ["Ananda Family Wiki"]);
-    expect(result.siteConfig).toEqual(applyVisibleLibraries(siteConfig, []));
+    delete process.env.TEST_LIBRARY_EMAILS;
+    const result = applyLibraryAccessGate(restrictedSiteConfig, "me@ananda.org", ["Private Notes"]);
+    expect(result.siteConfig).toEqual(applyVisibleLibraries(restrictedSiteConfig, []));
     expect(result.selectedLibraries).toBeUndefined();
   });
 
   test("a library without accessEmailsEnv stays open to every user", () => {
-    delete process.env.WIKI_LIBRARY_EMAILS;
+    delete process.env.TEST_LIBRARY_EMAILS;
     const openConfig = { includedLibraries: [publicLibrary, { name: "Crystal Clarity" }] };
     const result = applyLibraryAccessGate(openConfig, undefined, ["Ananda Library", "Crystal Clarity"]);
     expect(result.siteConfig).toEqual(openConfig);
     expect(result.selectedLibraries).toEqual(["Ananda Library", "Crystal Clarity"]);
     expect(canAccessLibrary(publicLibrary, undefined)).toBe(true);
+    expect(canAccessLibrary(wikiLibrary, undefined)).toBe(true);
   });
 
   test("an accessEmailsEnv name in the static map resolves", () => {
-    process.env.WIKI_LIBRARY_EMAILS = "mapped@ananda.org";
-    expect(canAccessLibrary(wikiLibrary, "mapped@ananda.org")).toBe(true);
-    expect(emailAllowlistFromEnv("WIKI_LIBRARY_EMAILS").has("mapped@ananda.org")).toBe(true);
+    process.env.TEST_LIBRARY_EMAILS = "mapped@ananda.org";
+    expect(canAccessLibrary(restrictedLibrary, "mapped@ananda.org")).toBe(true);
+    expect(emailAllowlistFromEnv("TEST_LIBRARY_EMAILS").has("mapped@ananda.org")).toBe(true);
   });
 
   test("an accessEmailsEnv name that is not in the static map yields no access", () => {
-    process.env.WIKI_LIBRARY_EMAILS = "mapped@ananda.org";
+    process.env.TEST_LIBRARY_EMAILS = "mapped@ananda.org";
     process.env.PRIVATE_LIBRARY_EMAILS = "mapped@ananda.org";
-    const unmapped = { name: "Private Notes", accessEmailsEnv: "PRIVATE_LIBRARY_EMAILS" };
-    expect(canAccessLibrary(unmapped, "mapped@ananda.org")).toBe(false);
+    expect(canAccessLibrary(unmappedLibrary, "mapped@ananda.org")).toBe(false);
     expect(emailAllowlistFromEnv("PRIVATE_LIBRARY_EMAILS").size).toBe(0);
     const result = applyLibraryAccessGate(
-      { includedLibraries: [publicLibrary, wikiLibrary, unmapped] },
+      { includedLibraries: [publicLibrary, wikiLibrary, unmappedLibrary] },
       "mapped@ananda.org",
-      ["Ananda Library", "Ananda Family Wiki", "Private Notes"]
+      ["Ananda Library", "Ananda Family Wiki", "Staff Drafts"]
     );
-    expect(result.siteConfig.includedLibraries?.map((entry) => (typeof entry === "string" ? entry : entry.name))).toEqual([
-      "Ananda Library",
-      "Ananda Family Wiki",
-    ]);
+    expect(result.siteConfig.includedLibraries?.map((entry) => (typeof entry === "string" ? entry : entry.name))).toEqual(
+      ["Ananda Library", "Ananda Family Wiki"]
+    );
     expect(result.selectedLibraries).toEqual(["Ananda Library", "Ananda Family Wiki"]);
   });
 
   test("two restricted libraries are handled independently", () => {
-    process.env.WIKI_LIBRARY_EMAILS = "wiki@ananda.org";
-    process.env.PRIVATE_LIBRARY_EMAILS = "private@ananda.org, wiki@ananda.org";
+    process.env.TEST_LIBRARY_EMAILS = "notes@ananda.org";
+    process.env.PRIVATE_LIBRARY_EMAILS = "private@ananda.org, notes@ananda.org";
     const twoRestricted = {
-      includedLibraries: [
-        publicLibrary,
-        wikiLibrary,
-        { name: "Private Notes", accessEmailsEnv: "PRIVATE_LIBRARY_EMAILS" },
-      ],
+      includedLibraries: [publicLibrary, wikiLibrary, restrictedLibrary, unmappedLibrary],
     };
 
-    const wikiOnly = applyLibraryAccessGate(twoRestricted, "wiki@ananda.org", [
+    const notesOnly = applyLibraryAccessGate(twoRestricted, "notes@ananda.org", [
       "Ananda Library",
       "Ananda Family Wiki",
       "Private Notes",
+      "Staff Drafts",
     ]);
-    expect(wikiOnly.siteConfig.includedLibraries?.map((entry) => (typeof entry === "string" ? entry : entry.name))).toEqual([
-      "Ananda Library",
-      "Ananda Family Wiki",
-    ]);
-    expect(wikiOnly.selectedLibraries).toEqual(["Ananda Library", "Ananda Family Wiki"]);
+    expect(notesOnly.siteConfig.includedLibraries?.map((entry) => (typeof entry === "string" ? entry : entry.name))).toEqual(
+      ["Ananda Library", "Ananda Family Wiki", "Private Notes"]
+    );
+    expect(notesOnly.selectedLibraries).toEqual(["Ananda Library", "Ananda Family Wiki", "Private Notes"]);
 
     const privateOnly = applyLibraryAccessGate(twoRestricted, "private@ananda.org", [
       "Ananda Library",
       "Ananda Family Wiki",
       "Private Notes",
+      "Staff Drafts",
     ]);
-    expect(privateOnly.siteConfig.includedLibraries?.map((entry) => (typeof entry === "string" ? entry : entry.name))).toEqual([
-      "Ananda Library",
-    ]);
-    expect(privateOnly.selectedLibraries).toEqual(["Ananda Library"]);
+    expect(
+      privateOnly.siteConfig.includedLibraries?.map((entry) => (typeof entry === "string" ? entry : entry.name))
+    ).toEqual(["Ananda Library", "Ananda Family Wiki"]);
+    expect(privateOnly.selectedLibraries).toEqual(["Ananda Library", "Ananda Family Wiki"]);
   });
 
   test("the selector cookie is not enough by itself", () => {
-    delete process.env.WIKI_LIBRARY_EMAILS;
-    expect(libraryAccessCookieNames(`libraryAccess=${encodeLibraryAccessValue(["Ananda Family Wiki"])}`)).toEqual([
-      "Ananda Family Wiki",
+    delete process.env.TEST_LIBRARY_EMAILS;
+    expect(libraryAccessCookieNames(`libraryAccess=${encodeLibraryAccessValue(["Private Notes"])}`)).toEqual([
+      "Private Notes",
     ]);
-    expect(canAccessLibrary(wikiLibrary, "me@ananda.org")).toBe(false);
+    expect(canAccessLibrary(restrictedLibrary, "me@ananda.org")).toBe(false);
   });
 
   test("a valid auth cookie yields the email and a forged token does not", () => {
@@ -173,10 +191,17 @@ describe("library access gate", () => {
     expect(emailFromAuthCookieHeader(`authToken=${parentToken}; authToken=${hostToken}`)).toBe("host@ananda.org");
   });
 
-  test("chat API applyLibraryAccessGate blocks restricted content for a user who is not on the list", () => {
-    process.env.WIKI_LIBRARY_EMAILS = "allowed@ananda.org";
+  test("chat API applyLibraryAccessGate keeps the wiki for a user who is not on any list", () => {
+    process.env.TEST_LIBRARY_EMAILS = "allowed@ananda.org";
     const result = applyLibraryAccessGate(siteConfig, "visitor@ananda.org", ["Ananda Family Wiki"]);
-    expect(result.siteConfig.includedLibraries).toEqual([publicLibrary]);
+    expect(result.siteConfig.includedLibraries).toEqual([publicLibrary, wikiLibrary]);
+    expect(result.selectedLibraries).toEqual(["Ananda Family Wiki"]);
+  });
+
+  test("chat API applyLibraryAccessGate blocks a restricted library for a user who is not on the list", () => {
+    process.env.TEST_LIBRARY_EMAILS = "allowed@ananda.org";
+    const result = applyLibraryAccessGate(restrictedSiteConfig, "visitor@ananda.org", ["Private Notes"]);
+    expect(result.siteConfig.includedLibraries).toEqual([publicLibrary, wikiLibrary]);
     expect(result.selectedLibraries).toBeUndefined();
   });
 

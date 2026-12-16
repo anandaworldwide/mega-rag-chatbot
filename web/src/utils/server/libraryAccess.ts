@@ -29,11 +29,12 @@ export function libraryAccessEnv(entry: LibraryAccessEntry): string | undefined 
  * Next.js Edge inlines only static process.env.NAME reads.
  * A dynamic env lookup by variable name is empty at the edge.
  * Middleware and the chat route both use this helper.
- * Remove the WIKI_LIBRARY_EMAILS entry when the wiki A/B test ends.
+ * Add a static process.env.NAME entry when a library sets accessEmailsEnv.
+ * Tests of that rule use TEST_LIBRARY_EMAILS. No site config uses that name.
  */
 function accessEmailEnvMap(): Record<string, string | undefined> {
   const ACCESS_EMAIL_ENV: Record<string, string | undefined> = {
-    WIKI_LIBRARY_EMAILS: process.env.WIKI_LIBRARY_EMAILS,
+    TEST_LIBRARY_EMAILS: process.env.TEST_LIBRARY_EMAILS,
   };
   return ACCESS_EMAIL_ENV;
 }

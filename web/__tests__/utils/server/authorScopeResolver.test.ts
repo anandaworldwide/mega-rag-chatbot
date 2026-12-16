@@ -557,7 +557,7 @@ describe("resolveAuthorScope", () => {
       question: "Who is Jairam?",
       siteConfig: {
         ...baseSiteConfig,
-        includedLibraries: ["Ananda Library", { name: "Ananda Family Wiki", accessEmailsEnv: "WIKI_LIBRARY_EMAILS" }],
+        includedLibraries: ["Ananda Library", { name: "Ananda Family Wiki" }],
       } as SiteConfig,
       collectionMode: "auto",
     });
