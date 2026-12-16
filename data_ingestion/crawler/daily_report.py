@@ -445,6 +445,11 @@ def main():
         action="store_true",
         help="Enable debug logging",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Always send the report, ignoring the Mon/Thu gate",
+    )
     args = parser.parse_args()
 
     # Configure logging
