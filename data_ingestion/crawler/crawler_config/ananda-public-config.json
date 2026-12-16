@@ -21,7 +21,8 @@
     "^/video/locations/",
     "^/yogananda-institute/",
     "^/__",
-    "void\\(0\\)"
+    "void\\(0\\)",
+    "^/online-courses/virtual-community-membership-standard/?$"
   ],
   "crawl_frequency_days": 38
 }
