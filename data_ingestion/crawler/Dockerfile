@@ -42,6 +42,9 @@ COPY pyutil/ /app/pyutil/
 COPY web/site-config/author_mappings.json /app/web/site-config/author_mappings.json
 COPY web/site-config/prompts/ /app/web/site-config/prompts/
 
+# Link /app/utils as data_ingestion.utils. One copy. Both import paths work.
+RUN ln -s /app/utils /app/data_ingestion/utils
+
 # Create directories for DB and logs (host bind-mount at runtime)
 # Ensure proper ownership for non-root user (UID 1000)
 RUN mkdir -p /app/data/db /app/data/logs && \
