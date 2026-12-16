@@ -1,0 +1,28 @@
+name: Crawler image imports
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "data_ingestion/**"
+      - "data_ingestion/crawler/Dockerfile"
+      - ".github/workflows/crawler-image-imports.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  crawler-image-imports:
+    name: Crawler image imports
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build crawler image
+        run: docker build -t crawler-import-check -f data_ingestion/crawler/Dockerfile .
+
+      - name: Import crawler modules
+        run: docker run --rm crawler-import-check python -c "import crawler.website_crawler, crawler.crawler_supervisor"
