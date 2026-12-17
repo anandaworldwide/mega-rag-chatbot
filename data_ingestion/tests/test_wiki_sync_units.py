@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -97,7 +98,6 @@ def test_service_runs_wrapper_with_env_file_path() -> None:
     assert LOCK_PATH in text
     assert "flock" in text
     assert "TimeoutStartSec=5400" in text
-    assert "ExecStopPost=-/usr/bin/docker rm -f" in text
     wrapper = WRAPPER.read_text(encoding="utf-8")
     container = None
     for line in wrapper.splitlines():
@@ -106,17 +106,23 @@ def test_service_runs_wrapper_with_env_file_path() -> None:
             break
     assert container
     assert container.endswith("wiki-sync-run")
-    assert f"ExecStopPost=-/usr/bin/docker rm -f {container}" in text
     stop_post = [
         line.strip()
         for line in text.splitlines()
         if line.strip().startswith("ExecStopPost=")
     ]
     assert len(stop_post) == 1
-    assert stop_post[0].startswith("ExecStopPost=-/")
+    assert stop_post[0].startswith("ExecStopPost=-/bin/bash -c")
+    assert "SERVICE_RESULT" in stop_post[0]
+    assert '"timeout"' in stop_post[0]
     assert "docker rm -f" in stop_post[0]
+    assert container in stop_post[0]
     assert "--name" in wrapper
     assert '--name "${CONTAINER_NAME}"' in wrapper or f"--name {container}" in wrapper
+    assert "cleanup_own_container" in wrapper
+    assert "CONTAINER_STARTED=1" in wrapper
+    assert "trap cleanup_own_container TERM INT" in wrapper
+    assert 'wait "${docker_pid}"' in wrapper
 
 
 def test_wrapper_holds_lock_and_points_at_env_file() -> None:
@@ -334,3 +340,154 @@ def test_sync_script_is_importable() -> None:
     assert Path(
         sys.modules["data_ingestion.crawler.bin.sync_notion_wiki"].__file__
     ).name == ("sync_notion_wiki.py")
+
+
+def _container_name() -> str:
+    for line in WRAPPER.read_text(encoding="utf-8").splitlines():
+        if line.startswith("CONTAINER_NAME="):
+            return line.split("=", 1)[1].split("#")[0].strip().strip('"')
+    raise AssertionError("CONTAINER_NAME is missing")
+
+
+def _exec_stop_post_script() -> str:
+    for line in SERVICE.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("ExecStopPost="):
+            continue
+        payload = stripped.split("=", 1)[1]
+        if payload.startswith("-"):
+            payload = payload[1:]
+        prefix = "/bin/bash -c "
+        assert payload.startswith(prefix), payload
+        rest = payload[len(prefix) :].split("  #", 1)[0].strip()
+        assert rest.startswith("'") and rest.endswith("'"), rest
+        return rest[1:-1]
+    raise AssertionError("ExecStopPost is missing")
+
+
+def _run_exec_stop_post(tmp_path: Path, service_result: str) -> Path:
+    docker = tmp_path / "stop-post-docker"
+    log = tmp_path / "stop-post-docker-args.txt"
+    docker.write_text(
+        f"#!/bin/bash\nprintf '%s\\0' \"$@\" > '{log}'\nexit 0\n",
+        encoding="utf-8",
+    )
+    docker.chmod(docker.stat().st_mode | stat.S_IEXEC)
+    script = _exec_stop_post_script().replace("/usr/bin/docker", str(docker))
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env={**os.environ, "SERVICE_RESULT": service_result},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    return log
+
+
+def test_busy_lock_exec_stop_post_does_not_remove_container(tmp_path: Path) -> None:
+    env_file = tmp_path / "env" / ".env.busy"
+    _write_env(env_file, "NOTION_WIKI_API_KEY=test-token\n")
+    lock_file = tmp_path / "wiki-sync.lock"
+    holder = subprocess.Popen(
+        ["bash", "-c", f"exec 9>'{lock_file}'; flock -n 9; sleep 30"]
+    )
+    try:
+        held = False
+        deadline = time.time() + 2
+        while time.time() < deadline:
+            if lock_file.exists() and lock_file.stat().st_size >= 0:
+                check = subprocess.run(
+                    ["flock", "-n", str(lock_file), "true"],
+                    check=False,
+                )
+                if check.returncode != 0:
+                    held = True
+                    break
+            time.sleep(0.05)
+        assert held, "lock holder did not acquire the flock"
+        docker = _fake_docker(tmp_path)
+        result = _run_wrapper(
+            {
+                "ENV_FILE": str(env_file),
+                "LOCK_FILE": str(lock_file),
+                "DOCKER": str(docker),
+            }
+        )
+        assert result.returncode == 1
+        assert "already holds the lock" in result.stderr
+        assert not (tmp_path / "docker-args.txt").exists()
+        log = _run_exec_stop_post(tmp_path, "exit-code")
+        assert not log.exists()
+    finally:
+        holder.terminate()
+        holder.wait(timeout=5)
+
+
+def test_exec_stop_post_timeout_removes_container(tmp_path: Path) -> None:
+    log = _run_exec_stop_post(tmp_path, "timeout")
+    joined = b" ".join(log.read_bytes().split(b"\0")).decode()
+    assert "rm" in joined
+    assert "-f" in joined
+    assert _container_name() in joined
+
+
+def test_exec_stop_post_exit_code_does_not_remove_container(tmp_path: Path) -> None:
+    log = _run_exec_stop_post(tmp_path, "exit-code")
+    assert not log.exists()
+
+
+def test_wrapper_sigterm_removes_only_its_container(tmp_path: Path) -> None:
+    env_file = tmp_path / "env" / ".env.term"
+    _write_env(env_file, "NOTION_WIKI_API_KEY=test-token\n")
+    flag = tmp_path / "stop-flag"
+    log = tmp_path / "docker-args.txt"
+    docker = tmp_path / "fake-docker"
+    docker.write_text(
+        "#!/bin/bash\n"
+        f"printf '%s\\0' \"$@\" >> '{log}'\n"
+        f"printf '\\n' >> '{log}'\n"
+        'if [[ "$1" == "run" ]]; then\n'
+        f"  while [[ ! -f '{flag}' ]]; do sleep 0.05; done\n"
+        "  exit 137\n"
+        "fi\n"
+        'if [[ "$1" == "rm" ]]; then\n'
+        f"  touch '{flag}'\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    docker.chmod(docker.stat().st_mode | stat.S_IEXEC)
+    proc = subprocess.Popen(
+        ["bash", str(WRAPPER)],
+        env={
+            **os.environ,
+            "ENV_FILE": str(env_file),
+            "LOCK_FILE": str(tmp_path / "wiki-sync.lock"),
+            "DOCKER": str(docker),
+            "DATA_ROOT": str(tmp_path / "data"),
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            if log.exists() and b"run" in log.read_bytes():
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("docker run never started")
+        os.kill(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+    raw = log.read_bytes()
+    assert b"rm" in raw
+    assert b"-f" in raw
+    assert _container_name().encode() in raw

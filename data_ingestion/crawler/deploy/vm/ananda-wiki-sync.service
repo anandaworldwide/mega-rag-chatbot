@@ -11,8 +11,9 @@
 # TimeoutStartSec=5400 (90 minutes) stops a run that exceeds the 3-hour gap.
 # systemd then kills the wrapper. The docker daemon is outside the unit cgroup,
 # so the ananda-wiki-sync-run container can keep running.  # pragma: allowlist secret
-# ExecStopPost uses docker rm -f with a leading "-" so a missing container
-# (normal --rm exit) does not fail the unit.
+# ExecStopPost runs docker rm -f only when SERVICE_RESULT=timeout. A busy-lock
+# exit (SERVICE_RESULT=exit-code) must not remove a live manual-run container.
+# The wrapper trap also removes only the container this process started.
 
 [Unit]
 Description=Family wiki sync every 3 hours (Docker)
@@ -25,7 +26,7 @@ User=ubuntu
 Group=docker
 ExecStart=/usr/local/bin/ananda-wiki-sync.sh  # pragma: allowlist secret
 TimeoutStartSec=5400
-ExecStopPost=-/usr/bin/docker rm -f ananda-wiki-sync-run  # pragma: allowlist secret
+ExecStopPost=-/bin/bash -c 'if [ "${SERVICE_RESULT:-}" = "timeout" ]; then /usr/bin/docker rm -f ananda-wiki-sync-run; fi'  # pragma: allowlist secret
 StandardOutput=journal
 StandardError=journal
 
