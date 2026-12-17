@@ -24,7 +24,11 @@ from data_ingestion.notion.blocks import (
     page_plain_text,
     plan_sync,
 )
-from data_ingestion.notion.client import NotionWikiClient, NotionWikiError
+from data_ingestion.notion.client import (
+    MISSING_WIKI_API_KEY_MESSAGE,
+    NotionWikiClient,
+    NotionWikiError,
+)
 from data_ingestion.notion.sync import (
     WikiPage,
     _upsert_status,
@@ -939,6 +943,25 @@ def test_notion_command_rejects_other_sites_before_env(monkeypatch):
     )
     with pytest.raises(SystemExit, match="ananda"):
         _run_notion_command(SimpleNamespace(site="crystal", dry_run=True, roots=None))
+    assert called == []
+
+
+def test_notion_command_missing_key_fails_before_bucket(monkeypatch):
+    monkeypatch.delenv("NOTION_WIKI_API_KEY", raising=False)
+    monkeypatch.setattr("data_ingestion.bin.ingest_cli.load_env", lambda _site: None)
+    called: list[str] = []
+    monkeypatch.setattr(
+        "data_ingestion.bin.ingest_cli.get_bucket_name",
+        lambda: called.append("bucket") or "bucket",
+    )
+    with pytest.raises(SystemExit, match=MISSING_WIKI_API_KEY_MESSAGE):
+        _run_notion_command(
+            SimpleNamespace(
+                site="ananda",  # pragma: allowlist secret
+                dry_run=True,
+                roots=None,
+            )
+        )
     assert called == []
 
 

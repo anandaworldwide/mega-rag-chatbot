@@ -378,6 +378,45 @@ This command does not publish the title catalog. Images, files, and embeds are s
 
 The Ananda Family Wiki is open to every signed-in Luca user.
 
+### Hourly VM sync
+
+The crawler VM runs this sync once per hour at minute 30. The unit files live in
+[`data_ingestion/crawler/deploy/vm/`](../data_ingestion/crawler/deploy/vm/). A human copies them onto the VM. See
+[`data_ingestion/crawler/deploy/vm/README.md`](../data_ingestion/crawler/deploy/vm/README.md).
+
+The timer fires at :30 each hour in America/Los_Angeles (Pacific Time). `TimeoutStartSec=3000` (50 minutes) stops a run
+before the next hourly start. Backup is 03:15 PT. The crawler window starts at 07:00 PT.
+The daily report is 08:00 PT.
+`Persistent=true` runs a missed fire after boot.
+
+The wrapper reads `/srv/ananda-crawler/env/.env.ananda`. Set `NOTION_WIKI_API_KEY` in that file. A missing or empty key  <!-- pragma: allowlist secret -->
+prints `NOTION_WIKI_API_KEY is not set. Sync did not start.` and exits before Docker starts.
+
+The wrapper takes `/srv/ananda-crawler/wiki-sync.lock` with flock. A timer run and a manual run cannot overlap.  <!-- pragma: allowlist secret -->
+The lock makes a late run skip. It does not stack.
+
+After each completed run the wrapper writes `/srv/ananda-crawler/wiki-sync-status.json`.  <!-- pragma: allowlist secret -->
+The file stores last success time, recent failure times, last run status, and a `key_missing` flag. It does not store secrets. The daily report reads this file through the existing `/srv/ananda-crawler:/app/data` mount.  <!-- pragma: allowlist secret -->
+A missing file prints `Wiki sync: not installed` and does not mark the report unhealthy. No success in the last 3 hours, or a missing key on the last run, marks the report UNHEALTHY. The email subject and a top alert block then state the wiki sync reason. Unhealthy reports send on any day.
+
+```bash
+sudo -u ubuntu /usr/local/bin/ananda-wiki-sync.sh  # pragma: allowlist secret
+sudo systemctl start ananda-wiki-sync.service  # pragma: allowlist secret
+```
+
+The Docker image is `ananda-crawler:latest`. Rebuild it after this commit. The image then holds `data_ingestion/notion/`  <!-- pragma: allowlist secret -->
+(including `wiki_roots.json`) and `crawler/bin/sync_notion_wiki.py`. The image does not hold `ingest_cli.py`. That CLI
+imports audio, YouTube, library, and Crystal at import time.
+
+Check install:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now ananda-wiki-sync.timer  # pragma: allowlist secret
+systemctl list-timers 'ananda-wiki-sync*'  # pragma: allowlist secret
+journalctl -u ananda-wiki-sync.service -n 50 --no-pager  # pragma: allowlist secret
+```
+
 ## Disk backup of S3
 
 Bucket versioning on `ananda-chatbot` is enabled. A lifecycle rule expires a noncurrent version after 90 days. The same

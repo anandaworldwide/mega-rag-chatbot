@@ -13,12 +13,13 @@ Usage:
 """
 
 import argparse
+import json
 import logging
 import os
 import re
 import sqlite3
 import sys
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -31,8 +32,7 @@ except ImportError:
 
 # Import email utilities
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from pyutil.email_ops import send_ops_alert_sync
-from pyutil.email_ops import get_site_shortname
+from pyutil.email_ops import get_site_shortname, send_ops_alert_sync
 
 # Optional AWS imports
 try:
@@ -50,6 +50,11 @@ logger = logging.getLogger(__name__)
 
 # Pacific timezone for report display
 PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
+
+WIKI_SYNC_STATUS_FILENAME = "wiki-sync-status.json"
+WIKI_SYNC_STALE_HOURS = 3
+WIKI_SYNC_FAILURE_WINDOW_HOURS = 24
+WIKI_SYNC_DEFAULT_HOST_DIR = Path("/srv/ananda-crawler")  # pragma: allowlist secret
 
 SQLITE_NORMALIZED_NEXT_CRAWL = "datetime(replace(substr(next_crawl,1,19),'T',' '))"
 SQLITE_NORMALIZED_RETRY_AFTER = "datetime(replace(substr(retry_after,1,19),'T',' '))"
@@ -94,6 +99,115 @@ def format_timestamp_pacific(timestamp_str: str | None) -> str:
     except (ValueError, TypeError) as e:
         logger.warning(f"Could not parse timestamp '{timestamp_str}': {e}")
         return timestamp_str
+
+
+def wiki_sync_status_path() -> Path:
+    """Resolve the wiki-sync status JSON path.
+
+    The daily report container mounts the crawler data root at DATA_DIR=/app/data.
+    """
+    explicit = os.getenv("WIKI_SYNC_STATUS_FILE")
+    if explicit:
+        return Path(explicit)
+    data_dir = os.getenv("DATA_DIR")
+    if data_dir:
+        return Path(data_dir) / WIKI_SYNC_STATUS_FILENAME
+    return WIKI_SYNC_DEFAULT_HOST_DIR / WIKI_SYNC_STATUS_FILENAME
+
+
+def _parse_iso_utc(value: str) -> datetime | None:
+    """Parse an ISO-8601 timestamp. Naive values are UTC."""
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def _empty_wiki_health(*, installed: bool = False) -> dict[str, Any]:
+    return {
+        "installed": installed,
+        "last_success_at": None,
+        "last_success_pacific": None,
+        "failures_24h": 0,
+        "key_missing": False,
+        "unhealthy": False,
+        "reason": None,
+    }
+
+
+def _count_recent_failures(failures: object, cutoff: datetime) -> int:
+    if not isinstance(failures, list):
+        return 0
+    count = 0
+    for item in failures:
+        if not isinstance(item, str):
+            continue
+        parsed = _parse_iso_utc(item)
+        if parsed is not None and parsed >= cutoff:
+            count += 1
+    return count
+
+
+def _stale_reason(last_success_at: str | None, current: datetime) -> str | None:
+    if not last_success_at:
+        return "wiki sync stale"
+    success_dt = _parse_iso_utc(last_success_at)
+    if success_dt is None:
+        return "wiki sync stale"
+    age = current - success_dt
+    if age > timedelta(hours=WIKI_SYNC_STALE_HOURS):
+        hours = int(age.total_seconds() // 3600)
+        return f"wiki sync stale {hours}h"
+    return None
+
+
+def load_wiki_sync_health(
+    path: Path | None = None,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Read wiki-sync status JSON. A missing file means the timer is not installed."""
+    current = now or datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    status_path = path or wiki_sync_status_path()
+    if not status_path.exists():
+        return _empty_wiki_health(installed=False)
+
+    health = _empty_wiki_health(installed=True)
+    try:
+        loaded = json.loads(status_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError):
+        health["unhealthy"] = True
+        health["reason"] = "wiki sync stale"
+        return health
+    if not isinstance(loaded, dict):
+        health["unhealthy"] = True
+        health["reason"] = "wiki sync stale"
+        return health
+
+    key_missing = bool(loaded.get("key_missing"))
+    health["key_missing"] = key_missing
+    last_success = loaded.get("last_success_at")
+    if isinstance(last_success, str) and last_success.strip():
+        health["last_success_at"] = last_success
+        health["last_success_pacific"] = format_timestamp_pacific(last_success)
+    cutoff = current - timedelta(hours=WIKI_SYNC_FAILURE_WINDOW_HOURS)
+    health["failures_24h"] = _count_recent_failures(
+        loaded.get("recent_failures"), cutoff
+    )
+    if key_missing:
+        health["unhealthy"] = True
+        health["reason"] = "wiki sync key missing"
+        return health
+    stale = _stale_reason(health["last_success_at"], current)
+    if stale:
+        health["unhealthy"] = True
+        health["reason"] = stale
+    return health
 
 
 def get_database_path(site_id: str) -> Path:
@@ -331,14 +445,19 @@ def query_cloudwatch_errors(log_group: str, hours: int = 24) -> list[dict[str, A
 def determine_health_status(
     queue_stats: dict[str, Any],
     activity: dict[str, Any],
+    wiki_health: dict[str, Any] | None = None,
 ) -> str:
     """Determine overall crawler health status from queue stats and activity.
 
-    Returns one of: "HEALTHY", "NEEDS ATTENTION", "UNKNOWN".
+    Returns one of: "HEALTHY", "NEEDS ATTENTION", "UNKNOWN", "UNHEALTHY".
+    - UNHEALTHY if wiki sync is stale (>3h) or the last run lacked NOTION_WIKI_API_KEY.
     - HEALTHY if URLs were processed or nothing was ready to process.
     - NEEDS ATTENTION if URLs were ready but none were processed (crawler may be stuck).
     - UNKNOWN otherwise (e.g., DB missing/unreadable).
     """
+    if wiki_health and wiki_health.get("unhealthy"):
+        return "UNHEALTHY"
+
     processed_count = activity.get("urls_processed", 0)
     ready_to_process = queue_stats.get("ready_to_process", 0)
 
@@ -349,18 +468,49 @@ def determine_health_status(
     return "UNKNOWN"
 
 
+def _wiki_alert_block(reason: str) -> list[str]:
+    return [
+        "========================================",
+        f"UNHEALTHY: {reason}",
+        "========================================",
+        "",
+    ]
+
+
+def _format_wiki_sync_section(wiki_health: dict[str, Any]) -> list[str]:
+    lines = ["=== Wiki sync ==="]
+    if not wiki_health.get("installed"):
+        lines.append("Wiki sync: not installed")
+        lines.append("")
+        return lines
+    last_success = wiki_health.get("last_success_pacific") or "Never"
+    key_missing = "yes" if wiki_health.get("key_missing") else "no"
+    lines.append(f"- Last successful run: {last_success}")
+    lines.append(f"- Failed runs (last 24h): {wiki_health.get('failures_24h', 0)}")
+    lines.append(f"- NOTION_WIKI_API_KEY missing on last run: {key_missing}")
+    lines.append("")
+    return lines
+
+
 def format_report(
     site_id: str,
     queue_stats: dict[str, Any],
     activity: dict[str, Any],
+    wiki_health: dict[str, Any] | None = None,
 ) -> str:
     """Format the daily report email body."""
+    if wiki_health is None:
+        wiki_health = load_wiki_sync_health()
+
     report_lines = []
+    reason = wiki_health.get("reason")
+    if wiki_health.get("unhealthy") and reason:
+        report_lines.extend(_wiki_alert_block(str(reason)))
 
     report_lines.append("=== Crawler Health Summary ===")
     processed_count = activity.get("urls_processed", 0)
 
-    status = determine_health_status(queue_stats, activity)
+    status = determine_health_status(queue_stats, activity, wiki_health)
     report_lines.append(f"Status: {status}")
 
     # Convert last crawl time to Pacific
@@ -384,24 +534,32 @@ def format_report(
     report_lines.append(f"- Failed: {queue_stats.get('failed', 0)}")
     report_lines.append(f"- Deleted: {queue_stats.get('deleted', 0)}")
     report_lines.append("")
+    report_lines.extend(_format_wiki_sync_section(wiki_health))
 
     return "\n".join(report_lines)
 
 
 def generate_subject_line(
-    site_id: str, ready: int, processed: int, status: str = "HEALTHY"
+    site_id: str,
+    ready: int,
+    processed: int,
+    status: str = "HEALTHY",
+    wiki_reason: str | None = None,
 ) -> str:
     """Generate email subject line with key metrics.
 
     When status is not HEALTHY, a prefix is inserted after the site tag so the
     condition surfaces in inbox previews, e.g.:
         "[Vivek] NEEDS ATTENTION - Crawler Report: 1398 ready | 0 processed"
+        "[Vivek] UNHEALTHY: wiki sync stale 4h - Crawler Report: 0 ready | 5 processed"
     """
     site_shortname = get_site_shortname(site_id)
     if status == "HEALTHY":
         status_prefix = ""
     elif status == "UNKNOWN":
         status_prefix = "UNKNOWN STATUS - "
+    elif status == "UNHEALTHY" and wiki_reason:
+        status_prefix = f"UNHEALTHY: {wiki_reason} - "
     else:
         status_prefix = f"{status} - "
     # email_ops.py skips adding dev/prod prefix since subject starts with '['
@@ -419,11 +577,11 @@ def should_send_report(*, status: str, force: bool = False, now: datetime | None
     Keep the daily job run; gate the send:
     - Always send when --force
     - Always send Monday and Thursday (America/Los_Angeles)
-    - Other days: send only for NEEDS ATTENTION or UNKNOWN
+    - Other days: send only for NEEDS ATTENTION, UNKNOWN, or UNHEALTHY
     """
     if force:
         return True
-    if status in ("NEEDS ATTENTION", "UNKNOWN"):
+    if status in ("NEEDS ATTENTION", "UNKNOWN", "UNHEALTHY"):
         return True
     current = now or datetime.now(ZoneInfo("America/Los_Angeles"))
     # Monday=0 ... Sunday=6
@@ -478,15 +636,29 @@ def main():
     activity = query_recent_activity(db_path, hours=24)
     logger.info(f"Recent activity: {activity}")
 
+    wiki_health = load_wiki_sync_health()
+    logger.info(
+        "Wiki sync health: installed=%s unhealthy=%s reason=%s",
+        wiki_health.get("installed"),
+        wiki_health.get("unhealthy"),
+        wiki_health.get("reason"),
+    )
+
     # Format report
-    report_body = format_report(site_id, queue_stats, activity)
+    report_body = format_report(site_id, queue_stats, activity, wiki_health)
 
     # Generate subject line with key metrics
     # Use "ready_to_process" count instead of all pending
     ready_count = queue_stats.get("ready_to_process", 0)
     processed_count = activity.get("urls_processed", 0)
-    status = determine_health_status(queue_stats, activity)
-    subject = generate_subject_line(site_id, ready_count, processed_count, status)
+    status = determine_health_status(queue_stats, activity, wiki_health)
+    subject = generate_subject_line(
+        site_id,
+        ready_count,
+        processed_count,
+        status,
+        wiki_reason=wiki_health.get("reason"),
+    )
 
     if not should_send_report(status=status, force=args.force):
         logger.info(
