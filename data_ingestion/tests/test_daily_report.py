@@ -65,9 +65,9 @@ def _stub_report_io(monkeypatch) -> MagicMock:
 
 def _write_wiki_status(path: Path, **fields) -> Path:
     payload = {
-        "last_success_at": (
-            _FIXED_NOW - timedelta(minutes=30)
-        ).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "last_success_at": (_FIXED_NOW - timedelta(minutes=30)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        ),
         "recent_failures": [],
         "last_run_status": "success",
         "key_missing": False,
@@ -129,8 +129,28 @@ def test_wiki_sync_healthy_section(tmp_path: Path) -> None:
     assert "Status: HEALTHY" in body
 
 
+def test_wiki_sync_stale_threshold_is_eight_hours() -> None:
+    assert daily_report.WIKI_SYNC_STALE_HOURS == 8
+
+
+def test_wiki_sync_within_eight_hours_stays_healthy(tmp_path: Path) -> None:
+    last = (_FIXED_NOW - timedelta(hours=7, minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    health = _load(
+        tmp_path / "wiki-sync-status.json",
+        last_success_at=last,
+        last_run_status="success",
+        recent_failures=[],
+    )
+    assert health["unhealthy"] is False
+    assert health["reason"] is None
+    assert (
+        daily_report.determine_health_status(_HEALTHY_QUEUE, _HEALTHY_ACTIVITY, health)
+        == "HEALTHY"
+    )
+
+
 def test_wiki_sync_stale_marks_unhealthy(tmp_path: Path) -> None:
-    last = (_FIXED_NOW - timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    last = (_FIXED_NOW - timedelta(hours=9)).strftime("%Y-%m-%dT%H:%M:%SZ")
     health = _load(
         tmp_path / "wiki-sync-status.json",
         last_success_at=last,
@@ -138,7 +158,7 @@ def test_wiki_sync_stale_marks_unhealthy(tmp_path: Path) -> None:
         recent_failures=[],
     )
     assert health["unhealthy"] is True
-    assert health["reason"] == "wiki sync stale 4h"
+    assert health["reason"] == "wiki sync stale 9h"
     assert (
         daily_report.determine_health_status(_HEALTHY_QUEUE, _HEALTHY_ACTIVITY, health)
         == "UNHEALTHY"
@@ -146,14 +166,14 @@ def test_wiki_sync_stale_marks_unhealthy(tmp_path: Path) -> None:
 
     body = daily_report.format_report(_SITE, _HEALTHY_QUEUE, _HEALTHY_ACTIVITY, health)
     assert body.startswith(
-        "========================================\nUNHEALTHY: wiki sync stale 4h\n"
+        "========================================\nUNHEALTHY: wiki sync stale 9h\n"
         "========================================\n"
     )
     assert "Status: UNHEALTHY" in body
     subject = daily_report.generate_subject_line(
         _SITE, 0, 5, "UNHEALTHY", wiki_reason=health["reason"]
     )
-    assert subject.startswith("[Vivek] UNHEALTHY: wiki sync stale 4h - Crawler Report:")
+    assert subject.startswith("[Vivek] UNHEALTHY: wiki sync stale 9h - Crawler Report:")
 
 
 def test_wiki_sync_no_success_while_file_exists_is_unhealthy(tmp_path: Path) -> None:
@@ -271,7 +291,9 @@ def test_daily_report_service_exposes_status_via_data_mount() -> None:
     assert "wiki-sync-status.json" in text
 
 
-def test_main_unhealthy_wiki_sends_subject_and_alert(monkeypatch, tmp_path: Path) -> None:
+def test_main_unhealthy_wiki_sends_subject_and_alert(
+    monkeypatch, tmp_path: Path
+) -> None:
     send = _stub_report_io(monkeypatch)
     monkeypatch.setattr(
         daily_report,
@@ -283,7 +305,7 @@ def test_main_unhealthy_wiki_sends_subject_and_alert(monkeypatch, tmp_path: Path
         "query_recent_activity",
         lambda _path, hours=24: _HEALTHY_ACTIVITY,
     )
-    last = (datetime.now(UTC) - timedelta(hours=4, minutes=10)).strftime(
+    last = (datetime.now(UTC) - timedelta(hours=9, minutes=10)).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
     )
     status_path = tmp_path / "wiki-sync-status.json"
@@ -296,7 +318,7 @@ def test_main_unhealthy_wiki_sends_subject_and_alert(monkeypatch, tmp_path: Path
     assert result == 0
     send.assert_called_once()
     kwargs = send.call_args.kwargs
-    assert "UNHEALTHY: wiki sync stale 4h" in kwargs["subject"]
+    assert "UNHEALTHY: wiki sync stale 9h" in kwargs["subject"]
     assert kwargs["message"].startswith(
-        "========================================\nUNHEALTHY: wiki sync stale 4h\n"
+        "========================================\nUNHEALTHY: wiki sync stale 9h\n"
     )

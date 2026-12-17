@@ -1,8 +1,8 @@
 # Crawler VM (Lightsail / dedicated Linux) — install notes
 
 Paste-ready **systemd** units and helper scripts for production: bounded Docker runs, SQLite backups, daily email report,
-failure notification (rough parity with “something failed in the cloud” alerting), and the Ananda family wiki hourly  <!-- pragma: allowlist secret -->
-sync. This repo holds the unit files. A human copies them onto the VM.
+failure notification (rough parity with “something failed in the cloud” alerting), and the Ananda family wiki sync every 3 hours  <!-- pragma: allowlist secret -->
+(Pacific Time). This repo holds the unit files. A human copies them onto the VM.
 
 All paths below assume host layout from [CLOUD-DEPLOYMENT.md](../CLOUD-DEPLOYMENT.md):
 
@@ -76,11 +76,11 @@ swap comes up from `/etc/fstab`.
 | `ananda-crawler-orphan-reconcile-failure-notify.service` | Optional manual backup notifier (not wired via `OnFailure` — the script emails all outcomes when `--email-report` is set). |
 | `ananda-crawler-backup.service` + `.timer` | Nightly `sqlite3 .backup` into `/srv/ananda-crawler/backups/`; retention via `RETENTION_DAYS` (default 14) in the script. |
 | `ananda-crawler-failure-notify.service` | Started when `ananda-crawler.service` fails; runs Docker + `notify_systemd_failure.py` to send ops email. |
-| `ananda-wiki-sync.service` + `.timer` | Hourly family wiki sync at :30 each hour (PT). TimeoutStartSec=3000. The wrapper checks `NOTION_WIKI_API_KEY`, takes a flock, then runs Docker. A late run skips. It does not stack. After each run the wrapper writes `wiki-sync-status.json`. |  <!-- pragma: allowlist secret -->
+| `ananda-wiki-sync.service` + `.timer` | Family wiki sync every 3 hours at minute 30 (PT). TimeoutStartSec=5400. ExecStopPost removes a leftover wiki-sync-run container. The wrapper checks `NOTION_WIKI_API_KEY`, takes a flock, then runs Docker. A late run skips. It does not stack. After each run the wrapper writes `wiki-sync-status.json`. |  <!-- pragma: allowlist secret -->
 
-## Family wiki hourly sync
+## Family wiki sync every 3 hours
 
-The timer fires at **:30** each hour in **America/Los_Angeles** (Pacific Time). Backup is 03:15 PT. The crawler window starts at 07:00 PT. The daily report is 08:00 PT. `Timezone=America/Los_Angeles` sets that calendar. `Persistent=true` runs a missed fire after boot. `TimeoutStartSec=3000` (50 minutes) stops a run before the next hourly start. The lock makes a late run skip. It does not stack.
+The timer fires every 3 hours at minute 30 in **America/Los_Angeles** (Pacific Time): 00:30, 03:30, 06:30, 09:30, 12:30, 15:30, 18:30, and 21:30 PT. Backup is 03:15 PT. The crawler window starts at 07:00 PT. The daily report is 08:00 PT. `Timezone=America/Los_Angeles` sets that calendar. `Persistent=true` runs a missed fire after boot. `TimeoutStartSec=5400` (90 minutes) stops a long run. `ExecStopPost=-/usr/bin/docker rm -f` then removes a leftover `wiki-sync-run` container. The leading `-` keeps a normal exit (container already gone) from failing the unit. The lock makes a late run skip. It does not stack.
 
 This repo holds the unit files only. A human installs them on the VM. Rebuild the crawler image after this commit so the image contains `data_ingestion/notion/` and `crawler/bin/sync_notion_wiki.py`. The current image lacks `ingest_cli.py`. That CLI imports audio, YouTube, library, and Crystal at import time, so the unit does not run it.
 
@@ -123,7 +123,7 @@ journalctl -u ananda-wiki-sync.service -n 50 --no-pager  # pragma: allowlist sec
 
 ### Wiki sync status and daily report
 
-After each completed run the wrapper writes `/srv/ananda-crawler/wiki-sync-status.json`. The file stores last success time (UTC ISO-8601), recent failure times, last run status, and a `key_missing` flag. It does not store secrets. A lock skip does not write a new status. The daily report container already uses the `/srv/ananda-crawler:/app/data` mount (`DATA_DIR=/app/data`), so it reads `/app/data/wiki-sync-status.json`. A missing file prints `Wiki sync: not installed` and does not mark the report unhealthy. No success in the last 3 hours, or a missing key on the last run, marks the report UNHEALTHY. The email subject and a top alert block then state the wiki sync reason. Unhealthy reports send on any day.  <!-- pragma: allowlist secret -->
+After each completed run the wrapper writes `/srv/ananda-crawler/wiki-sync-status.json`. The file stores last success time (UTC ISO-8601), recent failure times, last run status, and a `key_missing` flag. It does not store secrets. A lock skip does not write a new status. The daily report container already uses the `/srv/ananda-crawler:/app/data` mount (`DATA_DIR=/app/data`), so it reads `/app/data/wiki-sync-status.json`. A missing file prints `Wiki sync: not installed` and does not mark the report unhealthy. No success in the last 8 hours, or a missing key on the last run, marks the report UNHEALTHY. The email subject and a top alert block then state the wiki sync reason. Unhealthy reports send on any day.  <!-- pragma: allowlist secret -->
 
 ## Backup retention
 
