@@ -53,7 +53,7 @@ describe("calculateSources", () => {
   it("normalizes mixed string and object entries before allocation", () => {
     const result = calculateSources(4, [
       "Ananda Library",
-      { name: "Ananda Family Wiki", accessEmailsEnv: "WIKI_LIBRARY_EMAILS" },
+      { name: "Ananda Family Wiki" },
     ]);
     expect(result.map((entry) => entry.name)).toEqual(["Ananda Library", "Ananda Family Wiki"]);
     expect(result.every((entry) => typeof entry.name === "string")).toBe(true);

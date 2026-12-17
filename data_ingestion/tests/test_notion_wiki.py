@@ -1186,7 +1186,7 @@ def test_luca_config_keeps_the_wiki_off_vivek():
         if isinstance(entry, dict) and entry.get("name") == "Ananda Family Wiki"
     )
     assert "Ananda Family Wiki" in ananda
-    assert wiki_entry.get("accessEmailsEnv") == "WIKI_LIBRARY_EMAILS"
+    assert "accessEmailsEnv" not in wiki_entry
     assert "Ananda Family Wiki" not in public
     assert config["ananda"]["libraryMappings"]["Ananda Family Wiki"]["displayName"]
     assert "ananda.org" in public

@@ -10,8 +10,16 @@ import {
 import { applyComputedLibraryAccessOverrides } from "@/utils/server/libraryAccessMiddlewareGate";
 import { pathMatchesAccessMiddleware, config as middlewareConfig } from "../../../src/proxy";
 
-const wikiSiteConfig = {
-  includedLibraries: ["Ananda Library", { name: "Ananda Family Wiki", accessEmailsEnv: "WIKI_LIBRARY_EMAILS" }],
+const openWikiSiteConfig = {
+  includedLibraries: ["Ananda Library", { name: "Ananda Family Wiki" }],
+};
+
+const restrictedSiteConfig = {
+  includedLibraries: [
+    "Ananda Library",
+    { name: "Ananda Family Wiki" },
+    { name: "Private Notes", accessEmailsEnv: "TEST_LIBRARY_EMAILS" },
+  ],
 };
 
 function signAuthToken(email: string, secret: string): string {
@@ -22,7 +30,7 @@ function signAuthToken(email: string, secret: string): string {
   });
 }
 
-function spoofedHeaders(cookie: string, spoofHeader = encodeLibraryAccessValue(["Ananda Family Wiki"])): Headers {
+function spoofedHeaders(cookie: string, spoofHeader = encodeLibraryAccessValue(["Private Notes"])): Headers {
   return new Headers({
     cookie,
     [LIBRARY_ACCESS_HEADER]: spoofHeader,
@@ -30,21 +38,21 @@ function spoofedHeaders(cookie: string, spoofHeader = encodeLibraryAccessValue([
 }
 
 describe("library access middleware", () => {
-  const originalEmails = process.env.WIKI_LIBRARY_EMAILS;
+  const originalEmails = process.env.TEST_LIBRARY_EMAILS;
   const originalSecret = process.env.SECURE_TOKEN;
   const secret = "library-access-middleware-secret";
-  const wikiValue = encodeLibraryAccessValue(["Ananda Family Wiki"]);
+  const restrictedValue = encodeLibraryAccessValue(["Private Notes"]);
 
   beforeEach(() => {
     process.env.SECURE_TOKEN = secret;
-    process.env.WIKI_LIBRARY_EMAILS = "allowed@ananda.org";
+    process.env.TEST_LIBRARY_EMAILS = "allowed@ananda.org";
   });
 
   afterEach(() => {
     if (originalEmails === undefined) {
-      delete process.env.WIKI_LIBRARY_EMAILS;
+      delete process.env.TEST_LIBRARY_EMAILS;
     } else {
-      process.env.WIKI_LIBRARY_EMAILS = originalEmails;
+      process.env.TEST_LIBRARY_EMAILS = originalEmails;
     }
     if (originalSecret === undefined) {
       delete process.env.SECURE_TOKEN;
@@ -54,46 +62,54 @@ describe("library access middleware", () => {
   });
 
   test("replaces a spoofed x-library-access header from a logged-out user with no access", () => {
-    const headers = spoofedHeaders("libraryAccess=Ananda%20Family%20Wiki");
-    const allowed = applyComputedLibraryAccessOverrides(headers, wikiSiteConfig);
+    const headers = spoofedHeaders("libraryAccess=Private%20Notes");
+    const allowed = applyComputedLibraryAccessOverrides(headers, restrictedSiteConfig);
     expect(allowed).toEqual([]);
     expect(headers.get(LIBRARY_ACCESS_HEADER)).toBe("");
     expect(headers.get("cookie")).toContain(`${LIBRARY_ACCESS_COOKIE}=`);
-    expect(headers.get("cookie")).not.toMatch(/libraryAccess=Ananda/);
+    expect(headers.get("cookie")).not.toMatch(/libraryAccess=Private/);
     expect(libraryAccessCookieHeader([])).toContain("libraryAccess=");
   });
 
   test("replaces a spoofed x-library-access header from a user who is not on the list with no access", () => {
     const token = signAuthToken("other@ananda.org", secret);
-    const headers = spoofedHeaders(`authToken=${token}; libraryAccess=Ananda%20Family%20Wiki`);
-    const allowed = applyComputedLibraryAccessOverrides(headers, wikiSiteConfig);
+    const headers = spoofedHeaders(`authToken=${token}; libraryAccess=Private%20Notes`);
+    const allowed = applyComputedLibraryAccessOverrides(headers, restrictedSiteConfig);
     expect(allowed).toEqual([]);
     expect(headers.get(LIBRARY_ACCESS_HEADER)).toBe("");
     expect(headers.get("cookie")).toContain("libraryAccess=");
   });
 
+  test("an open wiki is not a restricted library in the access header", () => {
+    const token = signAuthToken("visitor@ananda.org", secret);
+    const headers = spoofedHeaders(`authToken=${token}; libraryAccess=`, "");
+    const allowed = applyComputedLibraryAccessOverrides(headers, openWikiSiteConfig);
+    expect(allowed).toEqual([]);
+    expect(headers.get(LIBRARY_ACCESS_HEADER)).toBe("");
+  });
+
   test("an allow-listed user gets the restricted library", () => {
     const token = signAuthToken("allowed@ananda.org", secret);
     const headers = spoofedHeaders(`authToken=${token}; libraryAccess=`, "");
-    const allowed = applyComputedLibraryAccessOverrides(headers, wikiSiteConfig);
-    expect(allowed).toEqual(["Ananda Family Wiki"]);
-    expect(headers.get(LIBRARY_ACCESS_HEADER)).toBe(wikiValue);
-    expect(headers.get("cookie")).toContain(`libraryAccess=${wikiValue}`);
+    const allowed = applyComputedLibraryAccessOverrides(headers, restrictedSiteConfig);
+    expect(allowed).toEqual(["Private Notes"]);
+    expect(headers.get(LIBRARY_ACCESS_HEADER)).toBe(restrictedValue);
+    expect(headers.get("cookie")).toContain(`libraryAccess=${restrictedValue}`);
   });
 
   test("missing SECURE_TOKEN yields no access", () => {
     delete process.env.SECURE_TOKEN;
     const token = signAuthToken("allowed@ananda.org", secret);
-    const headers = spoofedHeaders(`authToken=${token}; libraryAccess=${wikiValue}`);
-    expect(applyComputedLibraryAccessOverrides(headers, wikiSiteConfig)).toEqual([]);
+    const headers = spoofedHeaders(`authToken=${token}; libraryAccess=${restrictedValue}`);
+    expect(applyComputedLibraryAccessOverrides(headers, restrictedSiteConfig)).toEqual([]);
     expect(headers.get(LIBRARY_ACCESS_HEADER)).toBe("");
   });
 
-  test("missing WIKI_LIBRARY_EMAILS yields no access", () => {
-    delete process.env.WIKI_LIBRARY_EMAILS;
+  test("missing TEST_LIBRARY_EMAILS yields no access", () => {
+    delete process.env.TEST_LIBRARY_EMAILS;
     const token = signAuthToken("allowed@ananda.org", secret);
-    const headers = spoofedHeaders(`authToken=${token}; libraryAccess=${wikiValue}`);
-    expect(applyComputedLibraryAccessOverrides(headers, wikiSiteConfig)).toEqual([]);
+    const headers = spoofedHeaders(`authToken=${token}; libraryAccess=${restrictedValue}`);
+    expect(applyComputedLibraryAccessOverrides(headers, restrictedSiteConfig)).toEqual([]);
     expect(headers.get(LIBRARY_ACCESS_HEADER)).toBe("");
   });
 

@@ -7,7 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import bundledSiteConfigs from "../../../site-config/config.json";
 import { middleware } from "../../../src/proxy";
 import { siteConfigForAppProps } from "@/utils/server/libraryAccessAppProps";
-import { LIBRARY_ACCESS_HEADER, encodeLibraryAccessValue, libraryAccessCookieNames } from "@/utils/server/libraryAccess";
+import { LIBRARY_ACCESS_HEADER, libraryAccessCookieNames } from "@/utils/server/libraryAccess";
 import { libraryEntryName } from "@/utils/libraryEntries";
 import type { LibraryConfigEntry } from "@/types/siteConfig";
 
@@ -61,22 +61,15 @@ function menuLibraryNames(siteConfig: { includedLibraries?: LibraryConfigEntry[]
 }
 
 describe("library menu through real middleware and _app props", () => {
-  const originalEmails = process.env.WIKI_LIBRARY_EMAILS;
   const originalSecret = process.env.SECURE_TOKEN;
   const originalSite = process.env.SITE_ID;
 
   beforeEach(() => {
     process.env.SITE_ID = "ananda";
     process.env.SECURE_TOKEN = secret;
-    process.env.WIKI_LIBRARY_EMAILS = "allowed@ananda.org";
   });
 
   afterEach(() => {
-    if (originalEmails === undefined) {
-      delete process.env.WIKI_LIBRARY_EMAILS;
-    } else {
-      process.env.WIKI_LIBRARY_EMAILS = originalEmails;
-    }
     if (originalSecret === undefined) {
       delete process.env.SECURE_TOKEN;
     } else {
@@ -89,9 +82,9 @@ describe("library menu through real middleware and _app props", () => {
     }
   });
 
-  test("an allowed auth cookie makes middleware name the wiki and _app render it in the menu", async () => {
+  test("a signed-in user who is not on any email list sees the wiki in the menu", async () => {
     const incoming = {
-      cookie: `authToken=${signAuthToken("allowed@ananda.org")}`,
+      cookie: `authToken=${signAuthToken("visitor@ananda.org")}`,
     };
     expect(typeof NextResponse.next).toBe("function");
     const response = middleware(
@@ -100,14 +93,12 @@ describe("library menu through real middleware and _app props", () => {
       })
     );
 
-    expect(response.headers.get(`x-middleware-request-${LIBRARY_ACCESS_HEADER}`)).toBe(
-      encodeLibraryAccessValue([WIKI_NAME])
-    );
+    expect(response.headers.get(`x-middleware-request-${LIBRARY_ACCESS_HEADER}`)).toBe("");
     const setCookie = response.headers.get("set-cookie") || "";
-    expect(libraryAccessCookieNames(setCookie)).toEqual([WIKI_NAME]);
+    expect(libraryAccessCookieNames(setCookie)).toEqual([]);
 
     const forwarded = applyMiddlewareRequestOverrides(incoming, response.headers);
-    expect(forwarded[LIBRARY_ACCESS_HEADER]).toBe(encodeLibraryAccessValue([WIKI_NAME]));
+    expect(forwarded[LIBRARY_ACCESS_HEADER]).toBe("");
 
     const rendered = await siteConfigForAppProps(lucaSiteConfig, { headers: forwarded });
     expect(menuLibraryNames(rendered)).toContain(WIKI_NAME);
@@ -120,7 +111,7 @@ describe("library menu through real middleware and _app props", () => {
     expect(menuLibraryNames(clientNavigation)).toContain(WIKI_NAME);
   });
 
-  test("a non-allowed auth cookie never puts the wiki in the middleware header or the menu", async () => {
+  test("a visitor auth cookie keeps the wiki in the menu and leaves the restricted-access header empty", async () => {
     const incoming = {
       cookie: `authToken=${signAuthToken("visitor@ananda.org")}`,
     };
@@ -133,16 +124,16 @@ describe("library menu through real middleware and _app props", () => {
     expect(response.headers.get(`x-middleware-request-${LIBRARY_ACCESS_HEADER}`)).toBe("");
     const forwarded = applyMiddlewareRequestOverrides(incoming, response.headers);
     const rendered = await siteConfigForAppProps(lucaSiteConfig, { headers: forwarded });
-    expect(menuLibraryNames(rendered)).not.toContain(WIKI_NAME);
+    expect(menuLibraryNames(rendered)).toContain(WIKI_NAME);
 
     const withoutForwardedHeader = await siteConfigForAppProps(lucaSiteConfig, { headers: incoming });
-    expect(menuLibraryNames(withoutForwardedHeader)).not.toContain(WIKI_NAME);
+    expect(menuLibraryNames(withoutForwardedHeader)).toContain(WIKI_NAME);
 
     const clientNavigation = await siteConfigForAppProps(
       lucaSiteConfig,
       undefined,
       response.headers.get("set-cookie") || ""
     );
-    expect(menuLibraryNames(clientNavigation)).not.toContain(WIKI_NAME);
+    expect(menuLibraryNames(clientNavigation)).toContain(WIKI_NAME);
   });
 });

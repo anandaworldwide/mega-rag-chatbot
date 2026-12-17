@@ -6,11 +6,7 @@ import { buildLibraryFilter } from "@/utils/server/authorScopeRetrieval";
 import { warnAutoAuthorScopeConfigConflict } from "@/utils/server/loadSiteConfig";
 import { calculateSources, planLibraryRetrieval } from "@/utils/server/ragDocumentUtils";
 import type { SiteConfig } from "@/types/siteConfig";
-import {
-  hasWeightedLibraries,
-  libraryEntryName,
-  normalizeLibraryEntries,
-} from "@/utils/libraryEntries";
+import { hasWeightedLibraries, normalizeLibraryEntries } from "@/utils/libraryEntries";
 import type { LibraryConfigEntry } from "@/types/siteConfig";
 
 const lucaLibraries = bundledSiteConfigs.ananda.includedLibraries as LibraryConfigEntry[];
@@ -29,20 +25,20 @@ const LUCA_LIBRARY_NAMES = [
 ];
 
 describe("library retrieval planning", () => {
-  const originalWikiEmails = process.env.WIKI_LIBRARY_EMAILS;
+  const originalTestEmails = process.env.TEST_LIBRARY_EMAILS;
 
   afterEach(() => {
-    if (originalWikiEmails === undefined) {
-      delete process.env.WIKI_LIBRARY_EMAILS;
+    if (originalTestEmails === undefined) {
+      delete process.env.TEST_LIBRARY_EMAILS;
     } else {
-      process.env.WIKI_LIBRARY_EMAILS = originalWikiEmails;
+      process.env.TEST_LIBRARY_EMAILS = originalTestEmails;
     }
   });
 
   test("hasWeightedLibraries is false for objects that only have accessEmailsEnv", () => {
     expect(hasWeightedLibraries(lucaLibraries)).toBe(false);
     expect(hasWeightedLibraries(anandaPublicLibraries)).toBe(true);
-    expect(hasWeightedLibraries([{ name: "Wiki", accessEmailsEnv: "WIKI_LIBRARY_EMAILS" }])).toBe(false);
+    expect(hasWeightedLibraries([{ name: "Wiki", accessEmailsEnv: "TEST_LIBRARY_EMAILS" }])).toBe(false);
     expect(hasWeightedLibraries([{ name: "Weighted", weight: 2 }])).toBe(true);
     expect(hasWeightedLibraries(["plain", { name: "also-plain" }])).toBe(false);
   });
@@ -63,7 +59,7 @@ describe("library retrieval planning", () => {
       "The Bhaktan Files",
       "ananda.org",
       "Crystal Clarity",
-      { name: "Ananda Family Wiki", accessEmailsEnv: "WIKI_LIBRARY_EMAILS" },
+      { name: "Ananda Family Wiki" },
     ]);
     expect(lucaSourceCount).toBe(4);
 
@@ -104,30 +100,41 @@ describe("library retrieval planning", () => {
     expect(plan.allocations.reduce((sum, entry) => sum + entry.sources, 0)).toBe(6);
   });
 
-  test("an allowed user includes the wiki and a non-allowed user excludes it while the other libraries keep the same allocation", () => {
-    process.env.WIKI_LIBRARY_EMAILS = "allowed@ananda.org";
+  test("a signed-in user who is not on any email list still includes the wiki in retrieval", () => {
     const siteConfig = { includedLibraries: lucaLibraries };
 
-    const allowed = applyLibraryAccessGate(siteConfig, "allowed@ananda.org", undefined);
-    const denied = applyLibraryAccessGate(siteConfig, "visitor@ananda.org", undefined);
+    const visitor = applyLibraryAccessGate(siteConfig, "visitor@ananda.org", undefined);
+    const visitorPlan = planLibraryRetrieval(visitor.siteConfig.includedLibraries, lucaSourceCount);
 
-    const allowedPlan = planLibraryRetrieval(allowed.siteConfig.includedLibraries, lucaSourceCount);
-    const deniedPlan = planLibraryRetrieval(denied.siteConfig.includedLibraries, lucaSourceCount);
+    expect(visitorPlan.mode).toBe("unweighted");
+    if (visitorPlan.mode !== "unweighted") {
+      throw new Error("expected unweighted plan");
+    }
+    expect(visitorPlan.libraryNames).toEqual(LUCA_LIBRARY_NAMES);
+    expect(visitorPlan.sourceCount).toBe(4);
+  });
 
-    expect(allowedPlan.mode).toBe("unweighted");
-    expect(deniedPlan.mode).toBe("unweighted");
-    if (allowedPlan.mode !== "unweighted" || deniedPlan.mode !== "unweighted") {
+  test("a library that uses accessEmailsEnv stays limited to its listed emails during retrieval", () => {
+    process.env.TEST_LIBRARY_EMAILS = "allowed@ananda.org";
+    const restricted = { name: "Private Notes", accessEmailsEnv: "TEST_LIBRARY_EMAILS" };
+    const siteConfig = { includedLibraries: [...lucaLibraries, restricted] };
+
+    const listed = applyLibraryAccessGate(siteConfig, "allowed@ananda.org", undefined);
+    const visitor = applyLibraryAccessGate(siteConfig, "visitor@ananda.org", undefined);
+
+    const listedPlan = planLibraryRetrieval(listed.siteConfig.includedLibraries, lucaSourceCount);
+    const visitorPlan = planLibraryRetrieval(visitor.siteConfig.includedLibraries, lucaSourceCount);
+
+    expect(listedPlan.mode).toBe("unweighted");
+    expect(visitorPlan.mode).toBe("unweighted");
+    if (listedPlan.mode !== "unweighted" || visitorPlan.mode !== "unweighted") {
       throw new Error("expected unweighted plans");
     }
 
-    expect(allowedPlan.libraryNames).toEqual(LUCA_LIBRARY_NAMES);
-    expect(deniedPlan.libraryNames).toEqual(LUCA_LIBRARY_NAMES.filter((name) => name !== "Ananda Family Wiki"));
-    expect(allowedPlan.sourceCount).toBe(4);
-    expect(deniedPlan.sourceCount).toBe(4);
-
-    const publicFromAllowed = allowedPlan.libraryNames.filter((name) => name !== "Ananda Family Wiki");
-    expect(deniedPlan.libraryNames).toEqual(publicFromAllowed);
-    expect(publicFromAllowed).toEqual(denied.siteConfig.includedLibraries?.map(libraryEntryName));
+    expect(listedPlan.libraryNames).toEqual([...LUCA_LIBRARY_NAMES, "Private Notes"]);
+    expect(visitorPlan.libraryNames).toEqual(LUCA_LIBRARY_NAMES);
+    expect(listedPlan.sourceCount).toBe(4);
+    expect(visitorPlan.sourceCount).toBe(4);
   });
 
   test("a wiki object without weight does not trip the auto-author-scope weighted-library warning", () => {
