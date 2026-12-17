@@ -71,12 +71,12 @@ swap comes up from `/etc/fstab`.
 | Unit / script | Role |
 |---------------|------|
 | `ananda-crawler.service` + `.timer` | Hourly bounded `docker run` crawl (PT window in the timer). |
-| `ananda-crawler-daily-report.service` + `.timer` | Daily `daily_report.py` email (queue / activity; optional CloudWatch section unused on VM). |
+| `ananda-crawler-daily-report.service` + `.timer` | Daily `daily_report.py` email (queue / activity / wiki sync health; optional CloudWatch section unused on VM). |  <!-- pragma: allowlist secret -->
 | `ananda-crawler-orphan-reconcile.service` + `.timer` | Weekly `reconcile_orphaned_vectors.py --apply-if-safe --email-report --max-runtime-seconds 7140` (read-only DB; auto-delete within 5% guard; also liveness-checks system-prompt URLs; 2h systemd timeout; `SuccessExitStatus=2` for guard-blocked / dead-prompt review). |
 | `ananda-crawler-orphan-reconcile-failure-notify.service` | Optional manual backup notifier (not wired via `OnFailure` — the script emails all outcomes when `--email-report` is set). |
 | `ananda-crawler-backup.service` + `.timer` | Nightly `sqlite3 .backup` into `/srv/ananda-crawler/backups/`; retention via `RETENTION_DAYS` (default 14) in the script. |
 | `ananda-crawler-failure-notify.service` | Started when `ananda-crawler.service` fails; runs Docker + `notify_systemd_failure.py` to send ops email. |
-| `ananda-wiki-sync.service` + `.timer` | Hourly family wiki sync at :30 each hour (PT). TimeoutStartSec=3000. The wrapper checks `NOTION_WIKI_API_KEY`, takes a flock, then runs Docker. A late run skips. It does not stack. |  <!-- pragma: allowlist secret -->
+| `ananda-wiki-sync.service` + `.timer` | Hourly family wiki sync at :30 each hour (PT). TimeoutStartSec=3000. The wrapper checks `NOTION_WIKI_API_KEY`, takes a flock, then runs Docker. A late run skips. It does not stack. After each run the wrapper writes `wiki-sync-status.json`. |  <!-- pragma: allowlist secret -->
 
 ## Family wiki hourly sync
 
@@ -120,6 +120,10 @@ sudo systemctl enable --now ananda-wiki-sync.timer  # pragma: allowlist secret
 systemctl list-timers 'ananda-wiki-sync*'  # pragma: allowlist secret
 journalctl -u ananda-wiki-sync.service -n 50 --no-pager  # pragma: allowlist secret
 ```
+
+### Wiki sync status and daily report
+
+After each completed run the wrapper writes `/srv/ananda-crawler/wiki-sync-status.json`. The file stores last success time (UTC ISO-8601), recent failure times, last run status, and a `key_missing` flag. It does not store secrets. A lock skip does not write a new status. The daily report container already uses the `/srv/ananda-crawler:/app/data` mount (`DATA_DIR=/app/data`), so it reads `/app/data/wiki-sync-status.json`. A missing file prints `Wiki sync: not installed` and does not mark the report unhealthy. No success in the last 3 hours, or a missing key on the last run, marks the report UNHEALTHY. The email subject and a top alert block then state the wiki sync reason. Unhealthy reports send on any day.  <!-- pragma: allowlist secret -->
 
 ## Backup retention
 

@@ -395,6 +395,10 @@ prints `NOTION_WIKI_API_KEY is not set. Sync did not start.` and exits before Do
 The wrapper takes `/srv/ananda-crawler/wiki-sync.lock` with flock. A timer run and a manual run cannot overlap.  <!-- pragma: allowlist secret -->
 The lock makes a late run skip. It does not stack.
 
+After each completed run the wrapper writes `/srv/ananda-crawler/wiki-sync-status.json`.  <!-- pragma: allowlist secret -->
+The file stores last success time, recent failure times, last run status, and a `key_missing` flag. It does not store secrets. The daily report reads this file through the existing `/srv/ananda-crawler:/app/data` mount.  <!-- pragma: allowlist secret -->
+A missing file prints `Wiki sync: not installed` and does not mark the report unhealthy. No success in the last 3 hours, or a missing key on the last run, marks the report UNHEALTHY. The email subject and a top alert block then state the wiki sync reason. Unhealthy reports send on any day.
+
 ```bash
 sudo -u ubuntu /usr/local/bin/ananda-wiki-sync.sh  # pragma: allowlist secret
 sudo systemctl start ananda-wiki-sync.service  # pragma: allowlist secret

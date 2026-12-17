@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -42,15 +43,36 @@ def _write_env(path: Path, body: str) -> None:
     path.write_text(body, encoding="utf-8")
 
 
-def _fake_docker(tmp_path: Path) -> Path:
+def _fake_docker(tmp_path: Path, exit_code: int = 0) -> Path:
     docker = tmp_path / "fake-docker"
     log = tmp_path / "docker-args.txt"
     docker.write_text(
-        f"#!/bin/bash\nprintf '%s\\0' \"$@\" > '{log}'\n",
+        f"#!/bin/bash\nprintf '%s\\0' \"$@\" > '{log}'\nexit {exit_code}\n",
         encoding="utf-8",
     )
     docker.chmod(docker.stat().st_mode | stat.S_IEXEC)
     return docker
+
+
+def _status_path(tmp_path: Path) -> Path:
+    return tmp_path / "wiki-sync-status.json"
+
+
+def _read_status(tmp_path: Path) -> dict:
+    return json.loads(_status_path(tmp_path).read_text(encoding="utf-8"))
+
+
+def _assert_status_has_no_secret(tmp_path: Path) -> dict:
+    raw = _status_path(tmp_path).read_text(encoding="utf-8")
+    assert "test-token" not in raw
+    payload = json.loads(raw)
+    assert set(payload) == {
+        "last_success_at",
+        "recent_failures",
+        "last_run_status",
+        "key_missing",
+    }
+    return payload
 
 
 def test_timer_is_persistent_hourly_at_30_pacific() -> None:
@@ -85,6 +107,7 @@ def test_wrapper_holds_lock_and_points_at_env_file() -> None:
     assert "sync_notion_wiki.py" in text
     assert '--site "${SITE}"' in text
     assert "wiki-sync.lock" in text
+    assert "wiki-sync-status.json" in text
 
 
 def test_require_wiki_api_key_rejects_missing_and_blank(monkeypatch) -> None:
@@ -123,6 +146,11 @@ def test_wrapper_missing_env_file_fails_before_docker(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert MISSING_WIKI_API_KEY_MESSAGE in result.stderr
     assert not (tmp_path / "docker-args.txt").exists()
+    payload = _assert_status_has_no_secret(tmp_path)
+    assert payload["last_run_status"] == "key_missing"
+    assert payload["key_missing"] is True
+    assert payload["last_success_at"] is None
+    assert len(payload["recent_failures"]) == 1
 
 
 @pytest.mark.parametrize(
@@ -153,6 +181,10 @@ def test_wrapper_empty_key_fails_before_docker(tmp_path: Path, body: str) -> Non
     assert "test-token" not in result.stdout
     assert "test-token" not in result.stderr
     assert not (tmp_path / "docker-args.txt").exists()
+    payload = _assert_status_has_no_secret(tmp_path)
+    assert payload["last_run_status"] == "key_missing"
+    assert payload["key_missing"] is True
+    assert "secret" not in _status_path(tmp_path).read_text(encoding="utf-8")
 
 
 def test_wrapper_runs_docker_when_key_is_set(tmp_path: Path) -> None:
@@ -183,6 +215,11 @@ def test_wrapper_runs_docker_when_key_is_set(tmp_path: Path) -> None:
     assert "ananda" in joined  # pragma: allowlist secret
     assert "--name" in joined
     assert "ananda-wiki-sync-run" in joined  # pragma: allowlist secret
+    payload = _assert_status_has_no_secret(tmp_path)
+    assert payload["last_run_status"] == "success"
+    assert payload["key_missing"] is False
+    assert payload["last_success_at"]
+    assert payload["recent_failures"] == []
 
 
 def test_wrapper_lock_blocks_a_second_run(tmp_path: Path) -> None:
@@ -219,6 +256,7 @@ def test_wrapper_lock_blocks_a_second_run(tmp_path: Path) -> None:
         assert result.returncode == 1
         assert "already holds the lock" in result.stderr
         assert not (tmp_path / "docker-args.txt").exists()
+        assert not _status_path(tmp_path).exists()
     finally:
         holder.terminate()
         holder.wait(timeout=5)
@@ -239,6 +277,35 @@ def test_wrapper_quoted_key_does_not_print_secret(tmp_path: Path) -> None:
     assert "test-token" not in result.stdout
     assert "test-token" not in result.stderr
     assert (tmp_path / "docker-args.txt").exists()
+    payload = _assert_status_has_no_secret(tmp_path)
+    assert payload["last_run_status"] == "success"
+    assert payload["key_missing"] is False
+
+
+def test_wrapper_writes_failure_status_and_keeps_last_success(tmp_path: Path) -> None:
+    env_file = tmp_path / "env" / ".env.ananda"  # pragma: allowlist secret
+    _write_env(env_file, "NOTION_WIKI_API_KEY=test-token\n")
+    prior = {
+        "last_success_at": "2026-12-17T12:00:00Z",
+        "recent_failures": [],
+        "last_run_status": "success",
+        "key_missing": False,
+    }
+    _status_path(tmp_path).write_text(json.dumps(prior), encoding="utf-8")
+    docker = _fake_docker(tmp_path, exit_code=1)
+    result = _run_wrapper(
+        {
+            "ENV_FILE": str(env_file),
+            "LOCK_FILE": str(tmp_path / "wiki-sync.lock"),
+            "DOCKER": str(docker),
+        }
+    )
+    assert result.returncode == 1
+    payload = _assert_status_has_no_secret(tmp_path)
+    assert payload["last_run_status"] == "failure"
+    assert payload["key_missing"] is False
+    assert payload["last_success_at"] == "2026-12-17T12:00:00Z"
+    assert len(payload["recent_failures"]) == 1
 
 
 def test_sync_script_is_importable() -> None:
