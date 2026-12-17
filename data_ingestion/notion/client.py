@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -41,10 +42,12 @@ class NotionWikiError(RuntimeError):
         *,
         status_code: int | None = None,
         transient: bool = False,
+        api_message: str = "",
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.transient = transient
+        self.api_message = api_message
 
 
 # Timeouts and dropped connections. Retry these. Do not retry a bad token.
@@ -161,6 +164,7 @@ class NotionWikiClient:
                 raise NotionWikiError(
                     f"Notion API {last_status} for {path}: {detail}",
                     status_code=last_status,
+                    api_message=_notion_error_body(response),
                 )
             try:
                 payload = response.json()
@@ -207,3 +211,17 @@ class NotionWikiClient:
 def _response_text(response: Any) -> str:
     text = getattr(response, "text", "")
     return text if isinstance(text, str) else ""
+
+
+def _notion_error_body(response: Any) -> str:
+    """Return the Notion error message. Do not include the request path."""
+    text = _response_text(response)
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return text.strip()
+    if isinstance(payload, dict):
+        message = payload.get("message")
+        if isinstance(message, str) and message.strip():
+            return message.strip()
+    return text.strip()

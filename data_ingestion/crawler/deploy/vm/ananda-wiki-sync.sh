@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hourly Ananda family wiki sync on the crawler VM.  # pragma: allowlist secret
+# Ananda family wiki sync on the crawler VM. Timer: every 3 hours PT.  # pragma: allowlist secret
 # Same work as: ingest_cli.py notion --site ananda  # pragma: allowlist secret
 #
 # Fail before Docker if NOTION_WIKI_API_KEY is missing or empty.
@@ -134,12 +134,27 @@ fi
 unset key_value
 
 CONTAINER_NAME="ananda-wiki-sync-run"  # pragma: allowlist secret
+# Remove only the container this process started. A busy-lock exit must not
+# touch a live manual run that already holds the flock.
+CONTAINER_STARTED=0
+cleanup_own_container() {
+  if [[ "${CONTAINER_STARTED}" -eq 1 ]]; then
+    "${DOCKER}" rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+    CONTAINER_STARTED=0
+  fi
+}
+trap cleanup_own_container TERM INT
 set +e
 "${DOCKER}" run --rm --name "${CONTAINER_NAME}" \
   --env-file "${ENV_FILE}" \
   "${IMAGE}" \
-  /app/.venv/bin/python /app/crawler/bin/sync_notion_wiki.py --site "${SITE}"
+  /app/.venv/bin/python /app/crawler/bin/sync_notion_wiki.py --site "${SITE}" &
+docker_pid=$!
+CONTAINER_STARTED=1
+wait "${docker_pid}"
 docker_rc=$?
+CONTAINER_STARTED=0
+trap - TERM INT
 set -e
 if [[ "${docker_rc}" -eq 0 ]]; then
   write_wiki_status success false

@@ -52,7 +52,9 @@ logger = logging.getLogger(__name__)
 PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
 
 WIKI_SYNC_STATUS_FILENAME = "wiki-sync-status.json"
-WIKI_SYNC_STALE_HOURS = 3
+# 8 hours: a 3-hour cadence plus a ~70 minute run stays healthy.
+# Two missed cycles (about 6 hours plus run time) still alert.
+WIKI_SYNC_STALE_HOURS = 8
 WIKI_SYNC_FAILURE_WINDOW_HOURS = 24
 WIKI_SYNC_DEFAULT_HOST_DIR = Path("/srv/ananda-crawler")  # pragma: allowlist secret
 
@@ -450,7 +452,7 @@ def determine_health_status(
     """Determine overall crawler health status from queue stats and activity.
 
     Returns one of: "HEALTHY", "NEEDS ATTENTION", "UNKNOWN", "UNHEALTHY".
-    - UNHEALTHY if wiki sync is stale (>3h) or the last run lacked NOTION_WIKI_API_KEY.
+    - UNHEALTHY if wiki sync is stale (>8h) or the last run lacked NOTION_WIKI_API_KEY.
     - HEALTHY if URLs were processed or nothing was ready to process.
     - NEEDS ATTENTION if URLs were ready but none were processed (crawler may be stuck).
     - UNKNOWN otherwise (e.g., DB missing/unreadable).
@@ -551,7 +553,7 @@ def generate_subject_line(
     When status is not HEALTHY, a prefix is inserted after the site tag so the
     condition surfaces in inbox previews, e.g.:
         "[Vivek] NEEDS ATTENTION - Crawler Report: 1398 ready | 0 processed"
-        "[Vivek] UNHEALTHY: wiki sync stale 4h - Crawler Report: 0 ready | 5 processed"
+        "[Vivek] UNHEALTHY: wiki sync stale 9h - Crawler Report: 0 ready | 5 processed"
     """
     site_shortname = get_site_shortname(site_id)
     if status == "HEALTHY":

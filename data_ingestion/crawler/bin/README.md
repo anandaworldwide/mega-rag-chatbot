@@ -9,7 +9,7 @@
 | `cleanup_old_pinecone_vectors.py` | Remove stale vectors from Pinecone index       |
 | `delete_by_skip_pattern.py`       | Delete URLs matching configured skip patterns  |
 | `reconcile_orphaned_vectors.py`   | Find/delete Pinecone vectors whose URL has no live crawl_queue row. Also liveness-checks HTTP(S) URLs in system prompts (the weekly ananda-public run covers both Vivek and Luca) and reports 404s / Resource Links whitelist drift. Weekly prod: `--apply-if-safe --email-report --max-runtime-seconds 7140` (2h systemd timer in `deploy/vm/`). |
-| `sync_notion_wiki.py`             | Family wiki sync inside the crawler image. Same work as `ingest_cli.py notion --site ananda`. Nightly timer in `deploy/vm/`. |  <!-- pragma: allowlist secret -->
+| `sync_notion_wiki.py`             | Family wiki sync inside the crawler image. Same work as `ingest_cli.py notion --site ananda`. Timer every 3 hours in `deploy/vm/`. |  <!-- pragma: allowlist secret -->
 | `log_rotate.py`                   | Rotate old local log files. The production VM uses the systemd journal. |
 | `pinecone_health_check.py`        | Verify Pinecone connectivity and index health  |
 

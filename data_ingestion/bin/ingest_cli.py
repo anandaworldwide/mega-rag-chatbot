@@ -507,6 +507,7 @@ def _execute_notion_wiki(
             bucket=bucket,
             splitter=splitter,
             embeddings=embeddings,
+            allow_large_delete=getattr(args, "allow_large_delete", False),
         )
     except NotionWikiError as error:
         _emit_continue_reminder()
@@ -575,6 +576,14 @@ def _notion_parser(subparsers) -> None:
         "--rechunk",
         action="store_true",
         help=("Fetch stored wiki pages and upsert every page. Do not walk the tree."),
+    )
+    notion.add_argument(
+        "--allow-large-delete",
+        action="store_true",
+        help=(
+            "Apply Pinecone deletes when the planned count exceeds the 5% cap "
+            "(floor 25). Default keeps those deletes off for the run."
+        ),
     )
     notion.set_defaults(handler=_run_notion_command)
 
