@@ -372,6 +372,8 @@ State is `ingestion/state/notion-wiki/ananda.json`. The next run updates a page 
 
 The command also saves local progress after each page. Resume a stopped run with `--continue`. The command prints that command when it stops on an unexpected error.
 
+A 404 on any configured wiki root keeps Pinecone deletes off for the run. Notion returns 404 for a deleted page and for a page the integration can no longer share. A run also keeps deletes off when planned deletes exceed `max(25, int(stored_pages * 0.05))`. Upserts still run. Pass `--allow-large-delete` to apply a large delete on purpose.
+
 `--rechunk` reads page ids from the S3 state file. It reads each of those pages from Notion. The command uses only those page ids. It upserts every page. The command upserts a page when `last_edited_time` is the same. A stopped `--rechunk` command starts again with `--continue`.
 
 This command does not publish the title catalog. Images, files, and embeds are skipped. A page with no body text is skipped. A title, a status, or an assignee is not body text. Text in the page body, or in a text property, is ingested. Child pages of an empty page are still read.
@@ -384,7 +386,7 @@ The crawler VM runs this sync every 3 hours at minute 30. The unit files live in
 [`data_ingestion/crawler/deploy/vm/`](../data_ingestion/crawler/deploy/vm/). A human copies them onto the VM. See
 [`data_ingestion/crawler/deploy/vm/README.md`](../data_ingestion/crawler/deploy/vm/README.md).
 
-The timer fires every 3 hours at minute 30 in America/Los_Angeles (Pacific Time): 00:30, 03:30, 06:30, 09:30, 12:30, 15:30, 18:30, and 21:30 PT. `TimeoutStartSec=5400` (90 minutes) stops a long run. `ExecStopPost` then runs `docker rm -f` on the `wiki-sync-run` container. The leading `-` keeps a normal exit from failing the unit. Backup is 03:15 PT. The crawler window starts at 07:00 PT.
+The timer fires every 3 hours at minute 30 in America/Los_Angeles (Pacific Time): 00:30, 03:30, 06:30, 09:30, 12:30, 15:30, 18:30, and 21:30 PT. `TimeoutStartSec=5400` (90 minutes) stops a long run. `ExecStopPost` then runs `docker rm -f` on the `wiki-sync-run` container only when `SERVICE_RESULT=timeout`. A busy-lock exit does not remove a live manual run. The wrapper trap also removes only the container that process started. Backup is 03:15 PT. The crawler window starts at 07:00 PT.
 The daily report is 08:00 PT.
 `Persistent=true` runs a missed fire after boot.
 
@@ -393,6 +395,10 @@ prints `NOTION_WIKI_API_KEY is not set. Sync did not start.` and exits before Do
 
 The wrapper takes `/srv/ananda-crawler/wiki-sync.lock` with flock. A timer run and a manual run cannot overlap.  <!-- pragma: allowlist secret -->
 The lock makes a late run skip. It does not stack.
+
+Pinecone deletes stay off when any configured wiki root returns 404. Notion uses 404 for a deleted page and for a page the integration can no longer share. A root 404 must not wipe that subtree.
+
+A run also keeps deletes off when the planned delete count exceeds `max(25, int(stored_pages * 0.05))`. Upserts still run. Pass `--allow-large-delete` on `ingest_cli.py notion` or `sync_notion_wiki.py` to apply a large delete on purpose.
 
 After each completed run the wrapper writes `/srv/ananda-crawler/wiki-sync-status.json`.  <!-- pragma: allowlist secret -->
 The file stores last success time, recent failure times, last run status, and a `key_missing` flag. It does not store secrets. The daily report reads this file through the existing `/srv/ananda-crawler:/app/data` mount.  <!-- pragma: allowlist secret -->

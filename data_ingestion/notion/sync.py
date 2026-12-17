@@ -204,6 +204,11 @@ SKIP_CLASS_TRANSIENT = "transient"
 SKIP_CLASS_AUTH = "auth"
 SKIP_CLASS_UNEXPECTED = "unexpected"
 
+# Match the crawler orphan-reconcile 5% fraction. Floor 25 allows a small
+# library to drop a handful of pages without an override.
+MAX_DELETE_FRACTION = 0.05
+MAX_DELETE_FLOOR = 25
+
 
 @dataclass(frozen=True)
 class SkippedNotionObject:
@@ -216,6 +221,7 @@ class SkippedNotionObject:
     skip_class: str = SKIP_CLASS_UNEXPECTED
     status_code: int | None = None
     transient: bool = False
+    is_root: bool = False
 
 
 @dataclass(frozen=True)
@@ -257,6 +263,13 @@ def load_roots(path: Path) -> list[WikiRoot]:
     return roots
 
 
+def _configured_root_ids(path: Path) -> set[str]:
+    """Return configured root page ids. Rechunk tests can omit the roots file."""
+    if not path.is_file():
+        return set()
+    return {root.page_id for root in load_roots(path)}
+
+
 def walk_roots(
     notion: NotionWikiClient,
     roots: list[WikiRoot],
@@ -295,7 +308,14 @@ def walk_roots(
             len(pending),
         )
         page = _read_page(
-            notion, page_id, pending, queued, seen_databases, skipped, empty_ids
+            notion,
+            page_id,
+            pending,
+            queued,
+            seen_databases,
+            skipped,
+            empty_ids,
+            root_ids={root.page_id for root in roots},
         )
         if page is not None:
             pages[page_id] = page
@@ -314,6 +334,7 @@ def refresh_known_pages(
     *,
     resume: dict[str, Any] | None = None,
     on_checkpoint: Callable[[dict[str, Any]], None] | None = None,
+    root_ids: set[str] | None = None,
 ) -> WikiWalk:
     """Fetch stored page ids. Do not follow child pages or databases."""
     if resume is None:
@@ -352,6 +373,7 @@ def refresh_known_pages(
             skipped,
             empty_ids,
             follow_links=False,
+            root_ids=root_ids or set(),
         )
         if page is not None:
             pages[page_id] = page
@@ -403,11 +425,13 @@ def _read_page(
     empty_ids: list[str],
     *,
     follow_links: bool = True,
+    root_ids: set[str] | None = None,
 ) -> WikiPage | None:
+    ids = root_ids or set()
     try:
         page = notion.get_page(page_id)
     except NotionWikiError as error:
-        _skip_or_raise(error, skipped, "page", page_id, "")
+        _skip_or_raise(error, skipped, "page", page_id, "", root_ids=ids)
         return None
     if page.get("archived") or page.get("in_trash"):
         logger.info("Skip archived page %s", page_id)
@@ -417,7 +441,15 @@ def _read_page(
     try:
         tree = notion.block_tree(page_id)
     except NotionWikiError as error:
-        _skip_or_raise(error, skipped, "page", page_id, title)
+        _skip_or_raise(
+            error,
+            skipped,
+            "page",
+            page_id,
+            title,
+            root_ids=ids,
+            after_page_read=True,
+        )
         return None
     if follow_links:
         child_pages, child_databases = collect_child_refs(tree)
@@ -457,7 +489,9 @@ def _enqueue_databases(
         try:
             rows = notion.query_database(database_id)
         except NotionWikiError as error:
-            _skip_or_raise(error, skipped, "database", database_id, title)
+            _skip_or_raise(
+                error, skipped, "database", database_id, title, root_ids=set()
+            )
             continue
         for row in rows:
             if row.get("archived") or row.get("in_trash"):
@@ -473,10 +507,13 @@ def _skip_or_raise(
     kind: str,
     object_id: str,
     parent_title: str,
+    *,
+    root_ids: set[str],
+    after_page_read: bool = False,
 ) -> None:
-    if not _is_unreadable(error):
+    if not _is_unreadable(error, after_page_read=after_page_read):
         raise error
-    skip_class = _classify_skip(error)
+    skip_class = _classify_skip(error, after_page_read=after_page_read)
     message = str(error)
     skipped.append(
         SkippedNotionObject(
@@ -487,6 +524,7 @@ def _skip_or_raise(
             skip_class=skip_class,
             status_code=error.status_code,
             transient=error.transient,
+            is_root=kind == "page" and object_id in root_ids,
         )
     )
     logger.warning(
@@ -500,33 +538,43 @@ def _skip_or_raise(
 
 
 def _is_database_not_found_400(error: NotionWikiError) -> bool:
-    """True when Notion reports a deleted or missing database or data source."""
-    message = str(error).lower()
-    if "data sources accessible" in message:
+    """True when Notion hides a database or data source behind HTTP 400.
+
+    Match only the Notion API error body. The request URL and path stay out of
+    the match so a 400 on /databases/<id>/query with "Filter property not
+    found" is not treated as a deleted database.
+    """
+    text = (error.api_message or "").strip().lower()
+    if not text:
+        return False
+    if "could not find database" in text or "could not find data source" in text:
         return True
-    if "could not find database" in message:
+    if "data sources" in text and "accessible" in text:
         return True
-    if "could not find data source" in message:
-        return True
-    mentions_object = "database" in message or "data source" in message
-    return mentions_object and ("not found" in message or "unavailable" in message)
+    mentions_object = "database" in text or "data source" in text
+    return mentions_object and ("does not exist" in text or "unavailable" in text)
 
 
-def _classify_skip(error: NotionWikiError) -> str:
+def _classify_skip(error: NotionWikiError, *, after_page_read: bool = False) -> str:
     """Return a structured skip class. Do not class from a leading English phrase."""
     if error.transient:
         return SKIP_CLASS_TRANSIENT
     if error.status_code in {401, 403}:
         return SKIP_CLASS_AUTH
     if error.status_code == 404:
+        if after_page_read:
+            # get_page already succeeded. A nested /blocks children 404 is a
+            # partial read, not a deleted page.
+            return SKIP_CLASS_UNEXPECTED
         return SKIP_CLASS_NOT_FOUND
     if error.status_code == 400 and _is_database_not_found_400(error):
         return SKIP_CLASS_NOT_FOUND
     return SKIP_CLASS_UNEXPECTED
 
 
-def _is_unreadable(error: NotionWikiError) -> bool:
+def _is_unreadable(error: NotionWikiError, *, after_page_read: bool = False) -> bool:
     """True when this one object can be skipped and the walk can continue."""
+    del after_page_read
     if error.transient:
         return True
     if error.status_code in {403, 404}:
@@ -536,9 +584,42 @@ def _is_unreadable(error: NotionWikiError) -> bool:
     return _is_database_not_found_400(error)
 
 
-def _skips_block_deletes(skipped: tuple[SkippedNotionObject, ...]) -> bool:
-    """True when a skip is transient, auth, or unexpected. Not-found skips do not block."""
-    return any(item.skip_class != SKIP_CLASS_NOT_FOUND for item in skipped)
+def _is_root_skip(item: SkippedNotionObject, root_ids: set[str]) -> bool:
+    if item.is_root:
+        return True
+    return item.kind == "page" and item.object_id in root_ids
+
+
+def _skips_block_deletes(
+    skipped: tuple[SkippedNotionObject, ...], root_ids: set[str]
+) -> bool:
+    """True when a skip is a root, transient, auth, or unexpected.
+
+    A 404 on a configured wiki root is not a safe delete signal. Notion returns
+    404 both for a deleted page and for a page the integration can no longer
+    share. A root skip would otherwise drop that whole subtree from Pinecone.
+    """
+    return any(
+        _is_root_skip(item, root_ids) or item.skip_class != SKIP_CLASS_NOT_FOUND
+        for item in skipped
+    )
+
+
+def _delete_cap(stored_count: int) -> int:
+    return max(MAX_DELETE_FLOOR, int(stored_count * MAX_DELETE_FRACTION))
+
+
+def _max_delete_blocked(
+    delete_ids: tuple[str, ...], stored_count: int, allow_large_delete: bool
+) -> bool:
+    """True when planned deletes exceed the 5% cap and the override is off.
+
+    Same fraction as crawler orphan-reconcile. Floor 25 lets a small library
+    drop a handful of pages without --allow-large-delete.
+    """
+    if allow_large_delete or not delete_ids:
+        return False
+    return len(delete_ids) > _delete_cap(stored_count)
 
 
 def load_state(s3_client: Any, bucket: str) -> dict[str, str]:
@@ -665,6 +746,7 @@ def run_notion_wiki(
     continue_run: bool = False,
     rechunk: bool = False,
     progress_dir: Path | None = None,
+    allow_large_delete: bool = False,
 ) -> SyncPlan:
     """Walk the roots, or rechunk stored pages, then upsert."""
     _reject_bad_notion_run(site, dry_run, continue_run)
@@ -687,7 +769,15 @@ def run_notion_wiki(
             rechunk=rechunk,
         )
     pages = walk.pages
-    plan = _build_plan(s3_client, bucket, walk, completed, rechunk_pages)
+    plan = _build_plan(
+        s3_client,
+        bucket,
+        walk,
+        completed,
+        rechunk_pages,
+        roots_path=roots_path,
+        allow_large_delete=allow_large_delete,
+    )
     if dry_run:
         _log_dry_run(plan, pages)
         return plan
@@ -729,7 +819,11 @@ def _dry_run_walk(
     rechunk: bool,
 ) -> WikiWalk:
     if rechunk:
-        return refresh_known_pages(notion, _stored_page_ids(s3_client, bucket))
+        return refresh_known_pages(
+            notion,
+            _stored_page_ids(s3_client, bucket),
+            root_ids=_configured_root_ids(roots_path),
+        )
     roots = load_roots(roots_path)
     _log_roots(roots)
     return walk_roots(notion, roots)
@@ -754,6 +848,9 @@ def _build_plan(
     walk: WikiWalk,
     completed: set[str],
     rechunk_pages: bool,
+    *,
+    roots_path: Path,
+    allow_large_delete: bool = False,
 ) -> SyncPlan:
     pages = walk.pages
     previous = load_state(s3_client, bucket)
@@ -761,10 +858,12 @@ def _build_plan(
     plan = plan_sync(previous, current)
     if rechunk_pages:
         plan = SyncPlan(tuple(pages), (), plan.delete)
-    _log_skipped_objects(walk.skipped)
-    if walk.skipped and _skips_block_deletes(walk.skipped):
+    root_ids = _configured_root_ids(roots_path)
+    _log_skipped_objects(walk.skipped, root_ids)
+    if walk.skipped and _skips_block_deletes(walk.skipped, root_ids):
         logger.warning(
-            "Pinecone deletes stayed disabled. A skip was transient, auth, or unexpected."
+            "Pinecone deletes stayed disabled. A skip was a configured root, "
+            "transient, auth, or unexpected."
         )
         plan = SyncPlan(plan.upsert, plan.skip, ())
     elif walk.skipped:
@@ -772,6 +871,21 @@ def _build_plan(
             "Pinecone deletes stay enabled. Skipped objects were permanently "
             "deleted or not found."
         )
+    if plan.delete and _max_delete_blocked(
+        plan.delete, len(previous), allow_large_delete
+    ):
+        cap = _delete_cap(len(previous))
+        logger.warning(
+            "Pinecone deletes stayed disabled. Planned deletes %s exceed cap %s "
+            "of %s stored pages (floor %s, fraction %s). Re-run with "
+            "--allow-large-delete to apply them.",
+            len(plan.delete),
+            cap,
+            len(previous),
+            MAX_DELETE_FLOOR,
+            MAX_DELETE_FRACTION,
+        )
+        plan = SyncPlan(plan.upsert, plan.skip, ())
     if completed:
         plan = SyncPlan(
             tuple(page_id for page_id in plan.upsert if page_id not in completed),
@@ -808,6 +922,7 @@ def _walk_for_run(
             notion,
             _stored_page_ids(s3_client, bucket),
             on_checkpoint=lambda snapshot: progress.save_walk(snapshot, "rechunk"),
+            root_ids=_configured_root_ids(roots_path),
         )
         return walk, set(), True
     roots = load_roots(roots_path)
@@ -858,6 +973,7 @@ def _resume_saved_run(
             [],
             resume=_resume_payload(saved),
             on_checkpoint=lambda snapshot: progress.save_walk(snapshot, "rechunk"),
+            root_ids=_configured_root_ids(roots_path),
         )
         return walk, completed, True
     if rechunk:
@@ -896,12 +1012,36 @@ def _resume_payload(saved: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _log_skipped_objects(skipped: tuple[SkippedNotionObject, ...]) -> None:
+def _log_skipped_objects(
+    skipped: tuple[SkippedNotionObject, ...], root_ids: set[str]
+) -> None:
     """Log each skip class and whether that class blocks Pinecone deletes."""
     if not skipped:
         return
-    not_found = [item for item in skipped if item.skip_class == SKIP_CLASS_NOT_FOUND]
-    blocking = [item for item in skipped if item.skip_class != SKIP_CLASS_NOT_FOUND]
+    root_skips = [item for item in skipped if _is_root_skip(item, root_ids)]
+    if root_skips:
+        logger.warning(
+            "Skipped %s configured wiki roots. Pinecone deletes stay off.",
+            len(root_skips),
+        )
+        for item in root_skips:
+            logger.warning(
+                "Root skip class=%s %s %s. %s",
+                item.skip_class,
+                item.kind,
+                item.object_id,
+                item.message,
+            )
+    not_found = [
+        item
+        for item in skipped
+        if item.skip_class == SKIP_CLASS_NOT_FOUND and not _is_root_skip(item, root_ids)
+    ]
+    blocking = [
+        item
+        for item in skipped
+        if item.skip_class != SKIP_CLASS_NOT_FOUND and not _is_root_skip(item, root_ids)
+    ]
     if not_found:
         logger.warning(
             "Skipped %s permanently deleted or not-found objects.",
@@ -950,6 +1090,7 @@ def _skipped_from_meta(saved: dict[str, Any]) -> list[SkippedNotionObject]:
                     skip_class=skip_class,
                     status_code=status_code,
                     transient=bool(item.get("transient")),
+                    is_root=bool(item.get("is_root")),
                 )
             )
     return skipped

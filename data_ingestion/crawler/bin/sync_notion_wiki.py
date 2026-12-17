@@ -47,10 +47,18 @@ def build_parser() -> argparse.ArgumentParser:
         description="Ingest named Ananda family wiki roots"  # pragma: allowlist secret
     )
     parser.add_argument("--site", required=True)
+    parser.add_argument(
+        "--allow-large-delete",
+        action="store_true",
+        help=(
+            "Apply Pinecone deletes when the planned count exceeds the 5% cap "
+            "(floor 25). Default keeps those deletes off for the run."
+        ),
+    )
     return parser
 
 
-def run_sync(site: str) -> None:
+def run_sync(site: str, *, allow_large_delete: bool = False) -> None:
     """Fail on a missing key before Pinecone, S3, or Notion work."""
     if site != WIKI_SITE:
         raise SystemExit(f"The notion command requires --site {WIKI_SITE}")
@@ -80,6 +88,7 @@ def run_sync(site: str) -> None:
             bucket=bucket,
             splitter=default_splitter(),
             embeddings=default_embeddings(),
+            allow_large_delete=allow_large_delete,
         )
     except NotionWikiError as error:
         print(continue_reminder(), file=sys.stderr)
@@ -103,7 +112,7 @@ def main(argv: list[str] | None = None) -> None:
         force=True,
     )
     args = build_parser().parse_args(argv)
-    run_sync(args.site)
+    run_sync(args.site, allow_large_delete=args.allow_large_delete)
 
 
 if __name__ == "__main__":
