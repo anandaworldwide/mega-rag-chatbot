@@ -199,6 +199,12 @@ class WikiPage:
     text: str
 
 
+SKIP_CLASS_NOT_FOUND = "not_found"
+SKIP_CLASS_TRANSIENT = "transient"
+SKIP_CLASS_AUTH = "auth"
+SKIP_CLASS_UNEXPECTED = "unexpected"
+
+
 @dataclass(frozen=True)
 class SkippedNotionObject:
     """A page or database the integration could not read."""
@@ -207,6 +213,9 @@ class SkippedNotionObject:
     object_id: str
     parent_title: str
     message: str
+    skip_class: str = SKIP_CLASS_UNEXPECTED
+    status_code: int | None = None
+    transient: bool = False
 
 
 @dataclass(frozen=True)
@@ -348,7 +357,9 @@ def refresh_known_pages(
             pages[page_id] = page
         if on_checkpoint is not None:
             on_checkpoint(
-                _walk_snapshot(pending, queued, visited, set(), pages, skipped, empty_ids)
+                _walk_snapshot(
+                    pending, queued, visited, set(), pages, skipped, empty_ids
+                )
             )
     return WikiWalk(pages, tuple(skipped), len(empty_ids))
 
@@ -465,6 +476,7 @@ def _skip_or_raise(
 ) -> None:
     if not _is_unreadable(error):
         raise error
+    skip_class = _classify_skip(error)
     message = str(error)
     skipped.append(
         SkippedNotionObject(
@@ -472,15 +484,45 @@ def _skip_or_raise(
             object_id=object_id,
             parent_title=parent_title,
             message=message,
+            skip_class=skip_class,
+            status_code=error.status_code,
+            transient=error.transient,
         )
     )
     logger.warning(
-        "Skip %s %s under %s. The integration cannot read it. %s",
+        "Skip %s %s under %s class=%s. The integration cannot read it. %s",
         kind,
         object_id,
         parent_title or "(no parent)",
+        skip_class,
         message,
     )
+
+
+def _is_database_not_found_400(error: NotionWikiError) -> bool:
+    """True when Notion reports a deleted or missing database or data source."""
+    message = str(error).lower()
+    if "data sources accessible" in message:
+        return True
+    if "could not find database" in message:
+        return True
+    if "could not find data source" in message:
+        return True
+    mentions_object = "database" in message or "data source" in message
+    return mentions_object and ("not found" in message or "unavailable" in message)
+
+
+def _classify_skip(error: NotionWikiError) -> str:
+    """Return a structured skip class. Do not class from a leading English phrase."""
+    if error.transient:
+        return SKIP_CLASS_TRANSIENT
+    if error.status_code in {401, 403}:
+        return SKIP_CLASS_AUTH
+    if error.status_code == 404:
+        return SKIP_CLASS_NOT_FOUND
+    if error.status_code == 400 and _is_database_not_found_400(error):
+        return SKIP_CLASS_NOT_FOUND
+    return SKIP_CLASS_UNEXPECTED
 
 
 def _is_unreadable(error: NotionWikiError) -> bool:
@@ -491,8 +533,12 @@ def _is_unreadable(error: NotionWikiError) -> bool:
         return True
     if error.status_code != 400:
         return False
-    message = str(error).lower()
-    return "data sources accessible" in message or "could not find database" in message
+    return _is_database_not_found_400(error)
+
+
+def _skips_block_deletes(skipped: tuple[SkippedNotionObject, ...]) -> bool:
+    """True when a skip is transient, auth, or unexpected. Not-found skips do not block."""
+    return any(item.skip_class != SKIP_CLASS_NOT_FOUND for item in skipped)
 
 
 def load_state(s3_client: Any, bucket: str) -> dict[str, str]:
@@ -715,12 +761,17 @@ def _build_plan(
     plan = plan_sync(previous, current)
     if rechunk_pages:
         plan = SyncPlan(tuple(pages), (), plan.delete)
-    if walk.skipped:
+    _log_skipped_objects(walk.skipped)
+    if walk.skipped and _skips_block_deletes(walk.skipped):
         logger.warning(
-            "Skipped %s objects the integration cannot read. Deletes are off for this run.",
-            len(walk.skipped),
+            "Pinecone deletes stayed disabled. A skip was transient, auth, or unexpected."
         )
         plan = SyncPlan(plan.upsert, plan.skip, ())
+    elif walk.skipped:
+        logger.info(
+            "Pinecone deletes stay enabled. Skipped objects were permanently "
+            "deleted or not found."
+        )
     if completed:
         plan = SyncPlan(
             tuple(page_id for page_id in plan.upsert if page_id not in completed),
@@ -845,6 +896,41 @@ def _resume_payload(saved: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _log_skipped_objects(skipped: tuple[SkippedNotionObject, ...]) -> None:
+    """Log each skip class and whether that class blocks Pinecone deletes."""
+    if not skipped:
+        return
+    not_found = [item for item in skipped if item.skip_class == SKIP_CLASS_NOT_FOUND]
+    blocking = [item for item in skipped if item.skip_class != SKIP_CLASS_NOT_FOUND]
+    if not_found:
+        logger.warning(
+            "Skipped %s permanently deleted or not-found objects.",
+            len(not_found),
+        )
+        for item in not_found:
+            logger.warning(
+                "Permanent not-found skip %s %s under %s. %s",
+                item.kind,
+                item.object_id,
+                item.parent_title or "(no parent)",
+                item.message,
+            )
+    if blocking:
+        logger.warning(
+            "Skipped %s transient, auth, or unexpected objects.",
+            len(blocking),
+        )
+        for item in blocking:
+            logger.warning(
+                "Blocking skip class=%s %s %s under %s. %s",
+                item.skip_class,
+                item.kind,
+                item.object_id,
+                item.parent_title or "(no parent)",
+                item.message,
+            )
+
+
 def _skipped_from_meta(saved: dict[str, Any]) -> list[SkippedNotionObject]:
     skipped: list[SkippedNotionObject] = []
     for item in saved.get("skipped") or []:
@@ -852,12 +938,18 @@ def _skipped_from_meta(saved: dict[str, Any]) -> list[SkippedNotionObject]:
             skipped.append(item)
             continue
         if isinstance(item, dict):
+            status_raw = item.get("status_code")
+            status_code = status_raw if isinstance(status_raw, int) else None
+            skip_class = str(item.get("skip_class") or SKIP_CLASS_UNEXPECTED)
             skipped.append(
                 SkippedNotionObject(
                     kind=str(item.get("kind") or ""),
                     object_id=str(item.get("object_id") or ""),
                     parent_title=str(item.get("parent_title") or ""),
                     message=str(item.get("message") or ""),
+                    skip_class=skip_class,
+                    status_code=status_code,
+                    transient=bool(item.get("transient")),
                 )
             )
     return skipped
@@ -885,6 +977,8 @@ def _apply_plan(
     if index is None or splitter is None or embeddings is None:
         raise SystemExit("Notion wiki ingest is missing Pinecone or embedding clients")
     _upsert_pages(plan.upsert, pages, index, splitter, embeddings, on_upsert)
+    if plan.delete:
+        logger.info("Pinecone deletes running for %s removed pages.", len(plan.delete))
     for page_id in plan.delete:
         logger.info("Delete %s", page_id)
         delete_page_vectors(index, page_id)

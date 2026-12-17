@@ -30,6 +30,9 @@ from data_ingestion.notion.client import (
     NotionWikiError,
 )
 from data_ingestion.notion.sync import (
+    SKIP_CLASS_AUTH,
+    SKIP_CLASS_NOT_FOUND,
+    SKIP_CLASS_TRANSIENT,
     WikiPage,
     _upsert_status,
     build_vectors,
@@ -286,6 +289,7 @@ def test_unreadable_database_does_not_stop_the_walk():
     assert walk.skipped[0].kind == "database"
     assert walk.skipped[0].object_id == DB_ID
     assert walk.skipped[0].parent_title == "Visitor Info"
+    assert walk.skipped[0].skip_class == SKIP_CLASS_NOT_FOUND
 
 
 def test_hidden_data_source_does_not_stop_the_walk():
@@ -315,6 +319,7 @@ def test_hidden_data_source_does_not_stop_the_walk():
     assert set(walk.pages) == {PAGE_A}
     assert walk.skipped[0].kind == "database"
     assert walk.skipped[0].parent_title == "Harvest Festival 2023"
+    assert walk.skipped[0].skip_class == SKIP_CLASS_NOT_FOUND
 
 
 def test_repeat_links_do_not_grow_the_queue():
@@ -521,9 +526,7 @@ def test_walk_roots_follows_child_pages_and_databases_once(caplog):
         databases={DB_ID: [row, archived]},
     )
     with caplog.at_level(logging.INFO, logger="data_ingestion.notion.sync"):
-        pages = walk_roots(
-            notion, [SimpleNamespace(name="Root", page_id=PAGE_A)]
-        ).pages
+        pages = walk_roots(notion, [SimpleNamespace(name="Root", page_id=PAGE_A)]).pages
     assert "Fetch page" in caplog.text
     assert "Read blocks for Root" in caplog.text
     assert "Read database" in caplog.text
@@ -1179,6 +1182,273 @@ def test_timeout_on_one_page_does_not_stop_the_walk():
     assert set(walk.pages) == {PAGE_A}
     assert walk.skipped[0].object_id == PAGE_B
     assert walk.skipped[0].kind == "page"
+    assert walk.skipped[0].skip_class == SKIP_CLASS_TRANSIENT
+
+
+def _deleted_page_ids(index: _Index) -> list[str]:
+    ids: list[str] = []
+    for filt in index.deletes:
+        page_id = filt.get("notion_page_id", {}).get("$eq")
+        if page_id:
+            ids.append(page_id)
+    return ids
+
+
+def _state_with_pages(*page_ids: str):
+    payload = {
+        "library": LIBRARY_NAME,
+        "pages": {page_id: "old" for page_id in page_ids},
+    }
+    return {"Body": _Body(json.dumps(payload).encode())}
+
+
+def _child_page_tree(child_id: str) -> list[dict]:
+    return [
+        _paragraph("Root notes"),
+        {
+            "id": child_id,
+            "type": "child_page",
+            "child_page": {"title": "Child"},
+            "children": [],
+        },
+    ]
+
+
+def _child_database_tree(database_id: str) -> list[dict]:
+    return [
+        _paragraph("Root notes"),
+        {
+            "id": database_id,
+            "type": "child_database",
+            "child_database": {"title": "Rows"},
+            "children": [],
+        },
+    ]
+
+
+def _run_wiki_with_skip(
+    tmp_path: Path,
+    notion: _Notion,
+    caplog,
+) -> tuple:
+    roots = tmp_path / "roots.json"
+    roots.write_text(
+        json.dumps({"roots": [{"name": "Home", "page_id": PAGE_A}]}),
+        encoding="utf-8",
+    )
+    index = _Index()
+    s3 = _MissingS3()
+    s3.get_object = lambda **_kwargs: _state_with_pages(PAGE_A, PAGE_B)
+    with caplog.at_level(logging.INFO, logger="data_ingestion.notion.sync"):
+        plan = run_notion_wiki(
+            site="ananda",  # pragma: allowlist secret
+            dry_run=False,
+            roots_path=roots,
+            notion=notion,
+            index=index,
+            s3_client=s3,
+            bucket="ananda-chatbot",  # pragma: allowlist secret
+            splitter=_Splitter(),
+            embeddings=_Embeddings(),
+            progress_dir=tmp_path / "progress",
+        )
+    return plan, index, caplog
+
+
+def test_wiki_roots_file_drops_deleted_notion_rollout() -> None:
+    payload = json.loads(
+        (ROOT / "data_ingestion/notion/wiki_roots.json").read_text(encoding="utf-8")
+    )
+    names = [entry["name"] for entry in payload["roots"]]
+    assert "Notion Rollout" not in names
+    assert "Start Here" in names
+    assert "Gurubhais" in names
+
+
+def test_404_page_and_database_skips_still_delete_removed_pages(tmp_path: Path, caplog):
+    notion = _Notion(
+        pages={PAGE_A: _page(PAGE_A, "Home", "t1")},
+        trees={
+            PAGE_A: _child_page_tree(PAGE_B) + _child_database_tree(DB_ID)[1:],
+        },
+    )
+    real_get_page = notion.get_page
+
+    def get_page(page_id: str) -> dict:
+        if page_id == PAGE_B:
+            raise NotionWikiError(
+                "Notion API 404 for /pages/child: object_not_found",
+                status_code=404,
+            )
+        return real_get_page(page_id)
+
+    def query_database(database_id: str) -> list[dict]:
+        raise NotionWikiError(
+            "Notion API 404 for /databases/hidden/query: object_not_found",
+            status_code=404,
+        )
+
+    notion.get_page = get_page
+    notion.query_database = query_database
+    plan, index, caplog = _run_wiki_with_skip(tmp_path, notion, caplog)
+    assert plan.delete == (PAGE_B,)
+    assert PAGE_B in _deleted_page_ids(index)
+    assert "Pinecone deletes stay enabled" in caplog.text
+    assert "Permanent not-found skip page" in caplog.text
+    assert "Permanent not-found skip database" in caplog.text
+    assert "Pinecone deletes running for 1 removed pages." in caplog.text
+    assert "stayed disabled" not in caplog.text
+
+
+def test_400_database_not_found_skips_still_delete_removed_pages(
+    tmp_path: Path, caplog
+):
+    notion = _Notion(
+        pages={PAGE_A: _page(PAGE_A, "Home", "t1")},
+        trees={PAGE_A: _child_database_tree(DB_ID)},
+    )
+
+    def query_database(database_id: str) -> list[dict]:
+        raise NotionWikiError(
+            "Notion API 400 for /databases/x/query: Could not find database with ID.",
+            status_code=400,
+        )
+
+    notion.query_database = query_database
+    plan, index, caplog = _run_wiki_with_skip(tmp_path, notion, caplog)
+    assert plan.delete == (PAGE_B,)
+    assert PAGE_B in _deleted_page_ids(index)
+    assert "Pinecone deletes stay enabled" in caplog.text
+    assert "Permanent not-found skip database" in caplog.text
+    assert "Pinecone deletes running for 1 removed pages." in caplog.text
+
+
+def test_400_data_source_unavailable_skips_still_delete_removed_pages(
+    tmp_path: Path, caplog
+):
+    notion = _Notion(
+        pages={PAGE_A: _page(PAGE_A, "Home", "t1")},
+        trees={PAGE_A: _child_database_tree(DB_ID)},
+    )
+
+    def query_database(database_id: str) -> list[dict]:
+        raise NotionWikiError(
+            "Notion API 400 for /databases/x/query: does not contain any data sources accessible by this API bot.",
+            status_code=400,
+        )
+
+    notion.query_database = query_database
+    plan, index, caplog = _run_wiki_with_skip(tmp_path, notion, caplog)
+    assert plan.delete == (PAGE_B,)
+    assert PAGE_B in _deleted_page_ids(index)
+    assert "Pinecone deletes stay enabled" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("message", "status_code", "transient", "skip_class"),
+    [
+        (
+            "Notion API 429 for /pages/x persisted after retries",
+            429,
+            True,
+            SKIP_CLASS_TRANSIENT,
+        ),
+        (
+            "Notion API 500 for /pages/x persisted after retries",
+            500,
+            True,
+            SKIP_CLASS_TRANSIENT,
+        ),
+        (
+            "Notion API network for /pages/x persisted after retries",
+            None,
+            True,
+            SKIP_CLASS_TRANSIENT,
+        ),
+    ],
+)
+def test_transient_skips_keep_pinecone_deletes_disabled(
+    tmp_path: Path,
+    caplog,
+    message: str,
+    status_code: int | None,
+    transient: bool,
+    skip_class: str,
+):
+    notion = _Notion(
+        pages={PAGE_A: _page(PAGE_A, "Home", "t1")},
+        trees={PAGE_A: _child_page_tree(PAGE_B)},
+    )
+    real_get_page = notion.get_page
+
+    def get_page(page_id: str) -> dict:
+        if page_id == PAGE_B:
+            raise NotionWikiError(message, status_code=status_code, transient=transient)
+        return real_get_page(page_id)
+
+    notion.get_page = get_page
+    plan, index, caplog = _run_wiki_with_skip(tmp_path, notion, caplog)
+    assert plan.delete == ()
+    assert PAGE_B not in _deleted_page_ids(index)
+    assert skip_class == SKIP_CLASS_TRANSIENT
+    assert "Pinecone deletes stayed disabled" in caplog.text
+    assert f"Blocking skip class={skip_class}" in caplog.text
+    assert "Pinecone deletes running" not in caplog.text
+
+
+def test_403_skips_keep_pinecone_deletes_disabled(tmp_path: Path, caplog):
+    notion = _Notion(
+        pages={PAGE_A: _page(PAGE_A, "Home", "t1")},
+        trees={PAGE_A: _child_page_tree(PAGE_B)},
+    )
+    real_get_page = notion.get_page
+
+    def get_page(page_id: str) -> dict:
+        if page_id == PAGE_B:
+            raise NotionWikiError(
+                "Notion API 403 for /pages/child: restricted_resource",
+                status_code=403,
+            )
+        return real_get_page(page_id)
+
+    notion.get_page = get_page
+    plan, index, caplog = _run_wiki_with_skip(tmp_path, notion, caplog)
+    assert plan.delete == ()
+    assert PAGE_B not in _deleted_page_ids(index)
+    assert "Pinecone deletes stayed disabled" in caplog.text
+    assert f"Blocking skip class={SKIP_CLASS_AUTH}" in caplog.text
+    assert "Pinecone deletes running" not in caplog.text
+
+
+def test_mixed_404_and_403_skips_keep_pinecone_deletes_disabled(tmp_path: Path, caplog):
+    notion = _Notion(
+        pages={PAGE_A: _page(PAGE_A, "Home", "t1")},
+        trees={PAGE_A: _child_page_tree(PAGE_B) + _child_database_tree(DB_ID)[1:]},
+    )
+    real_get_page = notion.get_page
+
+    def get_page(page_id: str) -> dict:
+        if page_id == PAGE_B:
+            raise NotionWikiError(
+                "Notion API 403 for /pages/child: restricted_resource",
+                status_code=403,
+            )
+        return real_get_page(page_id)
+
+    def query_database(database_id: str) -> list[dict]:
+        raise NotionWikiError(
+            "Notion API 404 for /databases/hidden/query: object_not_found",
+            status_code=404,
+        )
+
+    notion.get_page = get_page
+    notion.query_database = query_database
+    plan, index, caplog = _run_wiki_with_skip(tmp_path, notion, caplog)
+    assert plan.delete == ()
+    assert PAGE_B not in _deleted_page_ids(index)
+    assert "Pinecone deletes stayed disabled" in caplog.text
+    assert "Permanent not-found skip database" in caplog.text
+    assert f"Blocking skip class={SKIP_CLASS_AUTH}" in caplog.text
 
 
 def test_client_error_does_not_include_a_retry_loop_for_404():
