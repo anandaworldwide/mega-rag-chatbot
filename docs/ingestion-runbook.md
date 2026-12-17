@@ -372,7 +372,7 @@ State is `ingestion/state/notion-wiki/ananda.json`. The next run updates a page 
 
 The command also saves local progress after each page. Resume a stopped run with `--continue`. The command prints that command when it stops on an unexpected error.
 
-A 404 on any configured wiki root keeps Pinecone deletes off for the run. Notion returns 404 for a deleted page and for a page the integration can no longer share. A run also keeps deletes off when planned deletes exceed `max(25, int(stored_pages * 0.05))`. Upserts still run. Pass `--allow-large-delete` to apply a large delete on purpose.
+A 404 on any configured wiki root keeps Pinecone deletes off for the run. Notion returns 404 for a deleted page and for a page the integration can no longer share. A run also keeps deletes off when planned deletes exceed `max(25, int(stored_pages * 0.05))`. Upserts still run. Pass `--allow-large-delete` to apply a large delete on purpose. When deletes stay off, S3 state keeps the previous timestamps for those pages. The next run can still delete them, and a restored root does not re-embed an unchanged subtree.
 
 `--rechunk` reads page ids from the S3 state file. It reads each of those pages from Notion. The command uses only those page ids. It upserts every page. The command upserts a page when `last_edited_time` is the same. A stopped `--rechunk` command starts again with `--continue`.
 
@@ -398,7 +398,7 @@ The lock makes a late run skip. It does not stack.
 
 Pinecone deletes stay off when any configured wiki root returns 404. Notion uses 404 for a deleted page and for a page the integration can no longer share. A root 404 must not wipe that subtree.
 
-A run also keeps deletes off when the planned delete count exceeds `max(25, int(stored_pages * 0.05))`. Upserts still run. Pass `--allow-large-delete` on `ingest_cli.py notion` or `sync_notion_wiki.py` to apply a large delete on purpose.
+A run also keeps deletes off when the planned delete count exceeds `max(25, int(stored_pages * 0.05))`. Upserts still run. Pass `--allow-large-delete` on `ingest_cli.py notion` or `sync_notion_wiki.py` to apply a large delete on purpose. When deletes stay off, S3 state keeps the previous timestamps for those pages.
 
 After each completed run the wrapper writes `/srv/ananda-crawler/wiki-sync-status.json`.  <!-- pragma: allowlist secret -->
 The file stores last success time, recent failure times, last run status, and a `key_missing` flag. It does not store secrets. The daily report reads this file through the existing `/srv/ananda-crawler:/app/data` mount.  <!-- pragma: allowlist secret -->

@@ -645,13 +645,24 @@ def load_state(s3_client: Any, bucket: str) -> dict[str, str]:
     return {str(page_id): str(edited) for page_id, edited in pages.items()}
 
 
-def save_state(s3_client: Any, bucket: str, pages: dict[str, WikiPage]) -> None:
-    """Write the page-id set and edit times after a successful run."""
-    _put_state(
-        s3_client,
-        bucket,
-        {page.page_id: page.last_edited_time for page in pages.values()},
-    )
+def save_state(
+    s3_client: Any,
+    bucket: str,
+    pages: dict[str, WikiPage],
+    *,
+    preserved: dict[str, str] | None = None,
+) -> None:
+    """Write page ids and edit times after a successful run.
+
+    `preserved` keeps previous timestamps for pages this run did not delete.
+    A blocked-delete run must not drop those ids, or the next run plans 0
+    deletes and a restored root re-embeds its whole subtree.
+    """
+    state = {page.page_id: page.last_edited_time for page in pages.values()}
+    for page_id, edited in (preserved or {}).items():
+        if page_id not in state:
+            state[page_id] = edited
+    _put_state(s3_client, bucket, state)
 
 
 def remember_page(s3_client: Any, bucket: str, page: WikiPage) -> None:
@@ -1117,13 +1128,20 @@ def _apply_plan(
 ) -> None:
     if index is None or splitter is None or embeddings is None:
         raise SystemExit("Notion wiki ingest is missing Pinecone or embedding clients")
+    previous = load_state(s3_client, bucket)
     _upsert_pages(plan.upsert, pages, index, splitter, embeddings, on_upsert)
     if plan.delete:
         logger.info("Pinecone deletes running for %s removed pages.", len(plan.delete))
+    deleted = set(plan.delete)
     for page_id in plan.delete:
         logger.info("Delete %s", page_id)
         delete_page_vectors(index, page_id)
-    save_state(s3_client, bucket, pages)
+    preserved = {
+        page_id: edited
+        for page_id, edited in previous.items()
+        if page_id not in pages and page_id not in deleted
+    }
+    save_state(s3_client, bucket, pages, preserved=preserved)
     logger.info("Saved wiki state to s3://%s/%s", bucket, NOTION_WIKI_STATE_KEY)
 
 

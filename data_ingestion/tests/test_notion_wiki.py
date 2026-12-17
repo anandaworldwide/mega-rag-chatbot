@@ -1817,3 +1817,153 @@ def test_client_400_api_message_excludes_request_path():
     assert "/databases/" in str(error)
     assert "/databases/" not in error.api_message
     assert not _is_database_not_found_400(error)
+
+
+def _saved_pages(s3: _MemoryS3) -> dict[str, str]:
+    return json.loads(s3.puts[-1]["Body"].decode())["pages"]
+
+
+def test_blocked_deletes_preserve_s3_state_for_cap_then_override(tmp_path: Path):
+    stored = [PAGE_A] + [
+        f"{index:08x}-0000-4000-8000-000000000000" for index in range(29)
+    ]
+    original = {PAGE_A: "t-home"}
+    original.update(
+        {page_id: f"old-{index}" for index, page_id in enumerate(stored[1:])}
+    )
+    roots = tmp_path / "roots.json"
+    roots.write_text(
+        json.dumps({"roots": [{"name": "Home", "page_id": PAGE_A}]}),
+        encoding="utf-8",
+    )
+    notion = _Notion(
+        pages={PAGE_A: _page(PAGE_A, "Home", "t-home")},
+        trees={PAGE_A: [_paragraph("Home body")]},
+    )
+    s3 = _MemoryS3()
+    _seed_state(s3, original)
+    index_one = _Index()
+    blocked = run_notion_wiki(
+        site="ananda",  # pragma: allowlist secret
+        dry_run=False,
+        roots_path=roots,
+        notion=notion,
+        index=index_one,
+        s3_client=s3,
+        bucket="ananda-chatbot",  # pragma: allowlist secret
+        splitter=_Splitter(),
+        embeddings=_Embeddings(),
+        progress_dir=tmp_path / "progress-cap-1",
+    )
+    assert blocked.delete == ()
+    assert _deleted_page_ids(index_one) == []
+    after_block = _saved_pages(s3)
+    assert after_block == original
+    assert len(after_block) == 30
+    for page_id in stored[1:]:
+        assert after_block[page_id] == original[page_id]
+
+    index_two = _Index()
+    allowed = run_notion_wiki(
+        site="ananda",  # pragma: allowlist secret
+        dry_run=False,
+        roots_path=roots,
+        notion=notion,
+        index=index_two,
+        s3_client=s3,
+        bucket="ananda-chatbot",  # pragma: allowlist secret
+        splitter=_Splitter(),
+        embeddings=_Embeddings(),
+        progress_dir=tmp_path / "progress-cap-2",
+        allow_large_delete=True,
+    )
+    assert set(allowed.delete) == set(stored[1:])
+    deleted = set(_deleted_page_ids(index_two))
+    assert deleted == set(stored[1:])
+    assert _saved_pages(s3) == {PAGE_A: "t-home"}
+
+
+def test_blocked_skip_preserves_s3_timestamps_then_deletes_only_gone_pages(
+    tmp_path: Path,
+):
+    original = {PAGE_A: "t-a", PAGE_B: "t-b", PAGE_C: "t-c"}
+    roots = tmp_path / "roots.json"
+    roots.write_text(
+        json.dumps(
+            {
+                "roots": [
+                    {"name": "Home", "page_id": PAGE_A},
+                    {"name": "Other", "page_id": PAGE_C},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    notion = _Notion(
+        pages={PAGE_A: _page(PAGE_A, "Home", "t-a")},
+        trees={PAGE_A: [_paragraph("Home body")]},
+    )
+    real_get_page = notion.get_page
+
+    def get_page_run1(page_id: str) -> dict:
+        if page_id == PAGE_C:
+            raise NotionWikiError(
+                "Notion API 404 for /pages/root: object_not_found",
+                status_code=404,
+            )
+        return real_get_page(page_id)
+
+    notion.get_page = get_page_run1
+    s3 = _MemoryS3()
+    _seed_state(s3, original)
+    index_one = _Index()
+    blocked = run_notion_wiki(
+        site="ananda",  # pragma: allowlist secret
+        dry_run=False,
+        roots_path=roots,
+        notion=notion,
+        index=index_one,
+        s3_client=s3,
+        bucket="ananda-chatbot",  # pragma: allowlist secret
+        splitter=_Splitter(),
+        embeddings=_Embeddings(),
+        progress_dir=tmp_path / "progress-skip-1",
+    )
+    assert blocked.delete == ()
+    assert _deleted_page_ids(index_one) == []
+    after_block = _saved_pages(s3)
+    assert after_block[PAGE_B] == "t-b"
+    assert after_block[PAGE_C] == "t-c"
+    assert after_block[PAGE_A] == "t-a"
+
+    notion = _Notion(
+        pages={
+            PAGE_A: _page(PAGE_A, "Home", "t-a"),
+            PAGE_C: _page(PAGE_C, "Other", "t-c"),
+        },
+        trees={
+            PAGE_A: [_paragraph("Home body")],
+            PAGE_C: [_paragraph("Other body")],
+        },
+    )
+    index_two = _Index()
+    embeddings = _CountEmbeddings()
+    allowed = run_notion_wiki(
+        site="ananda",  # pragma: allowlist secret
+        dry_run=False,
+        roots_path=roots,
+        notion=notion,
+        index=index_two,
+        s3_client=s3,
+        bucket="ananda-chatbot",  # pragma: allowlist secret
+        splitter=_Splitter(),
+        embeddings=embeddings,
+        progress_dir=tmp_path / "progress-skip-2",
+    )
+    assert allowed.delete == (PAGE_B,)
+    assert PAGE_B in _deleted_page_ids(index_two)
+    assert PAGE_C not in _deleted_page_ids(index_two)
+    assert embeddings.calls == 0
+    assert allowed.upsert == ()
+    assert PAGE_C in allowed.skip
+    assert _saved_pages(s3) == {PAGE_A: "t-a", PAGE_C: "t-c"}
