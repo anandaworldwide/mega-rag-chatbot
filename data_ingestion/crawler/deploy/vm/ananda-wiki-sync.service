@@ -1,0 +1,26 @@
+# Install: sudo install -m 0755 deploy/vm/ananda-wiki-sync.sh /usr/local/bin/ananda-wiki-sync.sh  # pragma: allowlist secret
+#          sudo cp deploy/vm/ananda-wiki-sync.service /etc/systemd/system/  # pragma: allowlist secret
+#          sudo systemctl daemon-reload
+#
+# Reads /srv/ananda-crawler/env/.env.ananda. NOTION_WIKI_API_KEY must be set.  # pragma: allowlist secret
+# The wrapper holds /srv/ananda-crawler/wiki-sync.lock (flock). A timer run  # pragma: allowlist secret
+# and a manual run cannot overlap.
+# Manual run: sudo -u ubuntu /usr/local/bin/ananda-wiki-sync.sh  # pragma: allowlist secret
+#             sudo systemctl start ananda-wiki-sync.service  # pragma: allowlist secret
+
+[Unit]
+Description=Family wiki nightly sync (Docker)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=docker
+ExecStart=/usr/local/bin/ananda-wiki-sync.sh  # pragma: allowlist secret
+TimeoutStartSec=7200
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

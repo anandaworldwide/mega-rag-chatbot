@@ -3,11 +3,24 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from collections.abc import Callable
 from typing import Any
 
 import requests
+
+WIKI_API_KEY_ENV = "NOTION_WIKI_API_KEY"
+MISSING_WIKI_API_KEY_MESSAGE = "NOTION_WIKI_API_KEY is not set. Sync did not start."
+
+
+def require_wiki_api_key(raw: str | None = None) -> str:
+    """Return the Notion wiki token. Exit if it is missing or blank."""
+    token = (raw if raw is not None else os.environ.get(WIKI_API_KEY_ENV, "")).strip()
+    if not token:
+        raise SystemExit(MISSING_WIKI_API_KEY_MESSAGE)
+    return token
+
 
 NOTION_VERSION = "2022-06-28"
 NOTION_API_BASE = "https://api.notion.com/v1"

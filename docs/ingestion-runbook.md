@@ -378,6 +378,39 @@ This command does not publish the title catalog. Images, files, and embeds are s
 
 Chat shows the wiki library to every signed-in Luca user. A library can still set optional `accessEmailsEnv` in `config.json` for a later limited release. That field names an env var that holds a comma-separated email list. Add the env name to `ACCESS_EMAIL_ENV` in `web/src/utils/server/libraryAccess.ts`. An empty value hides that library from every user. A library without `accessEmailsEnv` stays open.
 
+### Nightly VM sync
+
+The crawler VM runs this sync once per night. The unit files live in
+[`data_ingestion/crawler/deploy/vm/`](../data_ingestion/crawler/deploy/vm/). A human copies them onto the VM. See
+[`data_ingestion/crawler/deploy/vm/README.md`](../data_ingestion/crawler/deploy/vm/README.md).
+
+The timer fires at 04:30 America/Los_Angeles (Pacific Time). Backup is 03:15 PT. The crawler window starts at 07:00 PT.
+The daily report is 08:00 PT. If the VM OS clock is UTC, that instant is 12:30 UTC in PST and 11:30 UTC in PDT.
+`Persistent=true` runs a missed night after boot.
+
+The wrapper reads `/srv/ananda-crawler/env/.env.ananda`. Set `NOTION_WIKI_API_KEY` in that file. A missing or empty key  <!-- pragma: allowlist secret -->
+prints `NOTION_WIKI_API_KEY is not set. Sync did not start.` and exits before Docker starts.
+
+The wrapper takes `/srv/ananda-crawler/wiki-sync.lock` with flock. A timer run and a manual run cannot overlap:  <!-- pragma: allowlist secret -->
+
+```bash
+sudo -u ubuntu /usr/local/bin/ananda-wiki-sync.sh  # pragma: allowlist secret
+sudo systemctl start ananda-wiki-sync.service  # pragma: allowlist secret
+```
+
+The Docker image is `ananda-crawler:latest`. Rebuild it after this commit. The image then holds `data_ingestion/notion/`  <!-- pragma: allowlist secret -->
+(including `wiki_roots.json`) and `crawler/bin/sync_notion_wiki.py`. The image does not hold `ingest_cli.py`. That CLI
+imports audio, YouTube, library, and Crystal at import time.
+
+Check install:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now ananda-wiki-sync.timer  # pragma: allowlist secret
+systemctl list-timers 'ananda-wiki-sync*'  # pragma: allowlist secret
+journalctl -u ananda-wiki-sync.service -n 50 --no-pager  # pragma: allowlist secret
+```
+
 ## Disk backup of S3
 
 Bucket versioning on `ananda-chatbot` is enabled. A lifecycle rule expires a noncurrent version after 90 days. The same

@@ -41,7 +41,11 @@ from data_ingestion.crystal_pdf_ingest import (  # noqa: E402
     represented_pdfs_from_index,
     run_pdf,
 )
-from data_ingestion.notion.client import NotionWikiClient, NotionWikiError  # noqa: E402
+from data_ingestion.notion.client import (  # noqa: E402
+    NotionWikiClient,
+    NotionWikiError,
+    require_wiki_api_key,
+)
 from data_ingestion.notion.sync import (  # noqa: E402
     DEFAULT_ROOTS_PATH,
     continue_reminder,
@@ -458,10 +462,8 @@ def _run_notion_command(args) -> None:
     if args.site != "ananda":
         raise SystemExit("The notion command requires --site ananda")
     load_env(args.site)
+    token = require_wiki_api_key()
     announce_pinecone_index()
-    token = os.environ.get("NOTION_WIKI_API_KEY", "").strip()
-    if not token:
-        raise SystemExit("NOTION_WIKI_API_KEY is not set")
     bucket = get_bucket_name()
     if not bucket:
         raise SystemExit("S3_BUCKET_NAME is not set")
@@ -489,7 +491,9 @@ def _run_notion_command(args) -> None:
     )
 
 
-def _execute_notion_wiki(args, *, token: str, bucket: str, index, splitter, embeddings) -> None:
+def _execute_notion_wiki(
+    args, *, token: str, bucket: str, index, splitter, embeddings
+) -> None:
     try:
         run_notion_wiki(
             site=args.site,
@@ -570,10 +574,7 @@ def _notion_parser(subparsers) -> None:
     notion.add_argument(
         "--rechunk",
         action="store_true",
-        help=(
-            "Fetch stored wiki pages and upsert every page. "
-            "Do not walk the tree."
-        ),
+        help=("Fetch stored wiki pages and upsert every page. Do not walk the tree."),
     )
     notion.set_defaults(handler=_run_notion_command)
 

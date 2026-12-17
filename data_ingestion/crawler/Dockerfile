@@ -38,6 +38,8 @@ RUN uv pip install en_core_web_sm@https://github.com/explosion/spacy-models/rele
 # Copy crawler code (build context is project root)
 COPY data_ingestion/crawler/ /app/crawler/
 COPY data_ingestion/utils/ /app/utils/
+# Wiki nightly sync. ingest_cli.py is not copied: it imports audio, YouTube, library, and Crystal at import time.
+COPY data_ingestion/notion/ /app/data_ingestion/notion/
 COPY pyutil/ /app/pyutil/
 COPY web/site-config/author_mappings.json /app/web/site-config/author_mappings.json
 COPY web/site-config/prompts/ /app/web/site-config/prompts/
