@@ -3,6 +3,7 @@ import MyApp from "@/pages/_app";
 import { getCommonSiteConfigProps } from "@/utils/server/getCommonSiteConfigProps";
 import { encodeLibraryAccessValue } from "@/utils/server/libraryAccess";
 import type { AppContext } from "next/app";
+import { installTestAccessEmailEnv } from "../utils/server/testAccessEmailEnv";
 
 jest.mock("next/font/google", () => ({
   Inter: jest.fn(() => ({
@@ -84,6 +85,7 @@ function libraryNames(result: { pageProps: { siteConfig: { includedLibraries?: u
 }
 
 describe("MyApp library access menu", () => {
+  installTestAccessEmailEnv();
   const originalEmails = process.env.TEST_LIBRARY_EMAILS;
   const originalSecret = process.env.SECURE_TOKEN;
   let cookieDescriptor: PropertyDescriptor | undefined;

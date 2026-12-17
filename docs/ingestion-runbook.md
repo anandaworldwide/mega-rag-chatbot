@@ -376,7 +376,7 @@ The command also saves local progress after each page. Resume a stopped run with
 
 This command does not publish the title catalog. Images, files, and embeds are skipped. A page with no body text is skipped. A title, a status, or an assignee is not body text. Text in the page body, or in a text property, is ingested. Child pages of an empty page are still read.
 
-Chat shows the wiki library to every signed-in Luca user. A library can still set optional `accessEmailsEnv` in `config.json` for a later limited release. That field names an env var that holds a comma-separated email list. Add the env name to `ACCESS_EMAIL_ENV` in `web/src/utils/server/libraryAccess.ts`. An empty value hides that library from every user. A library without `accessEmailsEnv` stays open.
+The Ananda Family Wiki is open to every signed-in Luca user.
 
 ## Disk backup of S3
 

@@ -8,6 +8,7 @@ import { calculateSources, planLibraryRetrieval } from "@/utils/server/ragDocume
 import type { SiteConfig } from "@/types/siteConfig";
 import { hasWeightedLibraries, normalizeLibraryEntries } from "@/utils/libraryEntries";
 import type { LibraryConfigEntry } from "@/types/siteConfig";
+import { TEST_ACCESS_EMAIL_ENV } from "./testAccessEmailEnv";
 
 const lucaLibraries = bundledSiteConfigs.ananda.includedLibraries as LibraryConfigEntry[];
 const anandaPublicLibraries = bundledSiteConfigs["ananda-public"].includedLibraries as LibraryConfigEntry[];
@@ -119,8 +120,8 @@ describe("library retrieval planning", () => {
     const restricted = { name: "Private Notes", accessEmailsEnv: "TEST_LIBRARY_EMAILS" };
     const siteConfig = { includedLibraries: [...lucaLibraries, restricted] };
 
-    const listed = applyLibraryAccessGate(siteConfig, "allowed@ananda.org", undefined);
-    const visitor = applyLibraryAccessGate(siteConfig, "visitor@ananda.org", undefined);
+    const listed = applyLibraryAccessGate(siteConfig, "allowed@ananda.org", undefined, TEST_ACCESS_EMAIL_ENV);
+    const visitor = applyLibraryAccessGate(siteConfig, "visitor@ananda.org", undefined, TEST_ACCESS_EMAIL_ENV);
 
     const listedPlan = planLibraryRetrieval(listed.siteConfig.includedLibraries, lucaSourceCount);
     const visitorPlan = planLibraryRetrieval(visitor.siteConfig.includedLibraries, lucaSourceCount);
