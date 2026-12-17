@@ -9,7 +9,7 @@
 #             sudo systemctl start ananda-wiki-sync.service  # pragma: allowlist secret
 
 [Unit]
-Description=Family wiki nightly sync (Docker)
+Description=Family wiki hourly sync (Docker)
 After=docker.service network-online.target
 Wants=network-online.target
 
@@ -18,7 +18,7 @@ Type=oneshot
 User=ubuntu
 Group=docker
 ExecStart=/usr/local/bin/ananda-wiki-sync.sh  # pragma: allowlist secret
-TimeoutStartSec=7200
+TimeoutStartSec=3000
 StandardOutput=journal
 StandardError=journal
 

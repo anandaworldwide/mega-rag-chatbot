@@ -1,7 +1,7 @@
 # Crawler VM (Lightsail / dedicated Linux) — install notes
 
 Paste-ready **systemd** units and helper scripts for production: bounded Docker runs, SQLite backups, daily email report,
-failure notification (rough parity with “something failed in the cloud” alerting), and the Ananda family wiki nightly  <!-- pragma: allowlist secret -->
+failure notification (rough parity with “something failed in the cloud” alerting), and the Ananda family wiki hourly  <!-- pragma: allowlist secret -->
 sync. This repo holds the unit files. A human copies them onto the VM.
 
 All paths below assume host layout from [CLOUD-DEPLOYMENT.md](../CLOUD-DEPLOYMENT.md):
@@ -76,11 +76,11 @@ swap comes up from `/etc/fstab`.
 | `ananda-crawler-orphan-reconcile-failure-notify.service` | Optional manual backup notifier (not wired via `OnFailure` — the script emails all outcomes when `--email-report` is set). |
 | `ananda-crawler-backup.service` + `.timer` | Nightly `sqlite3 .backup` into `/srv/ananda-crawler/backups/`; retention via `RETENTION_DAYS` (default 14) in the script. |
 | `ananda-crawler-failure-notify.service` | Started when `ananda-crawler.service` fails; runs Docker + `notify_systemd_failure.py` to send ops email. |
-| `ananda-wiki-sync.service` + `.timer` | Nightly family wiki sync at 04:30 PT. Wrapper checks `NOTION_WIKI_API_KEY`, takes a flock, then runs Docker. |  <!-- pragma: allowlist secret -->
+| `ananda-wiki-sync.service` + `.timer` | Hourly family wiki sync at :30 each hour (PT). TimeoutStartSec=3000. The wrapper checks `NOTION_WIKI_API_KEY`, takes a flock, then runs Docker. A late run skips. It does not stack. |  <!-- pragma: allowlist secret -->
 
-## Family wiki nightly sync
+## Family wiki hourly sync
 
-The timer fires once per night at **04:30 America/Los_Angeles** (Pacific Time). Backup is 03:15 PT. The crawler window starts at 07:00 PT. The daily report is 08:00 PT. `Timezone=America/Los_Angeles` sets that calendar. If the VM OS clock is UTC, the fire instant is 12:30 UTC in PST and 11:30 UTC in PDT. `Persistent=true` runs a missed night after boot.
+The timer fires at **:30** each hour in **America/Los_Angeles** (Pacific Time). Backup is 03:15 PT. The crawler window starts at 07:00 PT. The daily report is 08:00 PT. `Timezone=America/Los_Angeles` sets that calendar. `Persistent=true` runs a missed fire after boot. `TimeoutStartSec=3000` (50 minutes) stops a run before the next hourly start. The lock makes a late run skip. It does not stack.
 
 This repo holds the unit files only. A human installs them on the VM. Rebuild the crawler image after this commit so the image contains `data_ingestion/notion/` and `crawler/bin/sync_notion_wiki.py`. The current image lacks `ingest_cli.py`. That CLI imports audio, YouTube, library, and Crystal at import time, so the unit does not run it.
 
@@ -105,7 +105,7 @@ Reuse crawler env **names** that match. Put Luca values in `.env.ananda`. `PINEC
 
 ### Lock and manual run
 
-The wrapper takes a non-blocking flock on `/srv/ananda-crawler/wiki-sync.lock`. A timer run and a manual run cannot overlap. The second run exits. Use the wrapper or the systemd unit. Do not run `docker` by hand for this sync.  <!-- pragma: allowlist secret -->
+The wrapper takes a non-blocking flock on `/srv/ananda-crawler/wiki-sync.lock`. A timer run and a manual run cannot overlap. The second run exits. The lock makes a late run skip. It does not stack. Use the wrapper or the systemd unit. Do not run `docker` by hand for this sync.  <!-- pragma: allowlist secret -->
 
 ```bash
 sudo -u ubuntu /usr/local/bin/ananda-wiki-sync.sh  # pragma: allowlist secret

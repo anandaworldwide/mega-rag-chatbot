@@ -53,9 +53,9 @@ def _fake_docker(tmp_path: Path) -> Path:
     return docker
 
 
-def test_timer_is_persistent_at_0430_pacific() -> None:
+def test_timer_is_persistent_hourly_at_30_pacific() -> None:
     text = TIMER.read_text(encoding="utf-8")
-    assert "OnCalendar=*-*-* 04:30:00" in text
+    assert "OnCalendar=*-*-* *:30:00" in text
     assert "Timezone=America/Los_Angeles" in text
     assert "Persistent=true" in text
     assert TIMER.stem == SERVICE.stem
@@ -73,7 +73,7 @@ def test_service_runs_wrapper_with_env_file_path() -> None:
     assert "NOTION_WIKI_API_KEY" in text
     assert LOCK_PATH in text
     assert "flock" in text
-    assert "TimeoutStartSec=7200" in text
+    assert "TimeoutStartSec=3000" in text
 
 
 def test_wrapper_holds_lock_and_points_at_env_file() -> None:

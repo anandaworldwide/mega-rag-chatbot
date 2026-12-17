@@ -378,20 +378,22 @@ This command does not publish the title catalog. Images, files, and embeds are s
 
 The Ananda Family Wiki is open to every signed-in Luca user.
 
-### Nightly VM sync
+### Hourly VM sync
 
-The crawler VM runs this sync once per night. The unit files live in
+The crawler VM runs this sync once per hour at minute 30. The unit files live in
 [`data_ingestion/crawler/deploy/vm/`](../data_ingestion/crawler/deploy/vm/). A human copies them onto the VM. See
 [`data_ingestion/crawler/deploy/vm/README.md`](../data_ingestion/crawler/deploy/vm/README.md).
 
-The timer fires at 04:30 America/Los_Angeles (Pacific Time). Backup is 03:15 PT. The crawler window starts at 07:00 PT.
-The daily report is 08:00 PT. If the VM OS clock is UTC, that instant is 12:30 UTC in PST and 11:30 UTC in PDT.
-`Persistent=true` runs a missed night after boot.
+The timer fires at :30 each hour in America/Los_Angeles (Pacific Time). `TimeoutStartSec=3000` (50 minutes) stops a run
+before the next hourly start. Backup is 03:15 PT. The crawler window starts at 07:00 PT.
+The daily report is 08:00 PT.
+`Persistent=true` runs a missed fire after boot.
 
 The wrapper reads `/srv/ananda-crawler/env/.env.ananda`. Set `NOTION_WIKI_API_KEY` in that file. A missing or empty key  <!-- pragma: allowlist secret -->
 prints `NOTION_WIKI_API_KEY is not set. Sync did not start.` and exits before Docker starts.
 
-The wrapper takes `/srv/ananda-crawler/wiki-sync.lock` with flock. A timer run and a manual run cannot overlap:  <!-- pragma: allowlist secret -->
+The wrapper takes `/srv/ananda-crawler/wiki-sync.lock` with flock. A timer run and a manual run cannot overlap.  <!-- pragma: allowlist secret -->
+The lock makes a late run skip. It does not stack.
 
 ```bash
 sudo -u ubuntu /usr/local/bin/ananda-wiki-sync.sh  # pragma: allowlist secret

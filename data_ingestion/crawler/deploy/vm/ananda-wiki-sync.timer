@@ -1,17 +1,16 @@
 # Install: sudo cp deploy/vm/ananda-wiki-sync.timer /etc/systemd/system/  # pragma: allowlist secret
 #          sudo systemctl enable --now ananda-wiki-sync.timer  # pragma: allowlist secret
 #
-# 04:30 America/Los_Angeles (Pacific Time).
+# Hourly at minute 30, America/Los_Angeles (Pacific Time).
 # Backup is 03:15 PT. Daily report is 08:00 PT. Crawler window is 07:00-22:00 PT.
-# If the VM OS clock is UTC, this instant is 12:30 UTC in PST and 11:30 UTC in PDT.
 # Timezone=America/Los_Angeles sets the calendar in Pacific Time.
 # The VM OS zone does not change the fire time.
 
 [Unit]
-Description=Nightly family wiki sync (PT)
+Description=Hourly family wiki sync (PT)
 
 [Timer]
-OnCalendar=*-*-* 04:30:00
+OnCalendar=*-*-* *:30:00
 Timezone=America/Los_Angeles
 Persistent=true
 
