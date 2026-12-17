@@ -9,6 +9,7 @@ import {
 } from "@/utils/server/libraryAccess";
 import { applyComputedLibraryAccessOverrides } from "@/utils/server/libraryAccessMiddlewareGate";
 import { pathMatchesAccessMiddleware, config as middlewareConfig } from "../../../src/proxy";
+import { installTestAccessEmailEnv } from "./testAccessEmailEnv";
 
 const openWikiSiteConfig = {
   includedLibraries: ["Ananda Library", { name: "Ananda Family Wiki" }],
@@ -38,6 +39,7 @@ function spoofedHeaders(cookie: string, spoofHeader = encodeLibraryAccessValue([
 }
 
 describe("library access middleware", () => {
+  installTestAccessEmailEnv();
   const originalEmails = process.env.TEST_LIBRARY_EMAILS;
   const originalSecret = process.env.SECURE_TOKEN;
   const secret = "library-access-middleware-secret";

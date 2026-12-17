@@ -9,6 +9,8 @@ export type LibraryAccessConfig = {
   includedLibraries?: LibraryAccessEntry[] | null;
 };
 
+export type AccessEmailEnvMap = Record<string, string | undefined>;
+
 type CookieSetter = {
   set: (name: string, value: string, options: { expires: Date; path: string }) => void;
 };
@@ -30,29 +32,29 @@ export function libraryAccessEnv(entry: LibraryAccessEntry): string | undefined 
  * A dynamic env lookup by variable name is empty at the edge.
  * Middleware and the chat route both use this helper.
  * Add a static process.env.NAME entry when a library sets accessEmailsEnv.
- * Tests of that rule use TEST_LIBRARY_EMAILS. No site config uses that name.
+ * Tests pass a map into emailAllowlistFromEnv. Do not put test names here.
  */
-function accessEmailEnvMap(): Record<string, string | undefined> {
-  const ACCESS_EMAIL_ENV: Record<string, string | undefined> = {
-    TEST_LIBRARY_EMAILS: process.env.TEST_LIBRARY_EMAILS,
-  };
-  return ACCESS_EMAIL_ENV;
-}
+export const ACCESS_EMAIL_ENV: AccessEmailEnvMap = {
+  // No production library uses accessEmailsEnv.
+};
 
-export function emailAllowlistFromEnv(envVarName: string): Set<string> {
-  const ACCESS_EMAIL_ENV = accessEmailEnvMap();
-  if (!Object.prototype.hasOwnProperty.call(ACCESS_EMAIL_ENV, envVarName)) {
+export function emailAllowlistFromEnv(envVarName: string, envMap: AccessEmailEnvMap = ACCESS_EMAIL_ENV): Set<string> {
+  if (!Object.prototype.hasOwnProperty.call(envMap, envVarName)) {
     return new Set();
   }
   return new Set(
-    (ACCESS_EMAIL_ENV[envVarName] || "")
+    (envMap[envVarName] || "")
       .split(",")
       .map((email) => email.trim().toLowerCase())
       .filter((email) => email.length > 0)
   );
 }
 
-export function canAccessLibrary(entry: LibraryAccessEntry, email: string | null | undefined): boolean {
+export function canAccessLibrary(
+  entry: LibraryAccessEntry,
+  email: string | null | undefined,
+  envMap: AccessEmailEnvMap = ACCESS_EMAIL_ENV
+): boolean {
   const envName = libraryAccessEnv(entry);
   if (!envName) {
     return true;
@@ -60,7 +62,7 @@ export function canAccessLibrary(entry: LibraryAccessEntry, email: string | null
   if (!email) {
     return false;
   }
-  const allowlist = emailAllowlistFromEnv(envName);
+  const allowlist = emailAllowlistFromEnv(envName, envMap);
   if (allowlist.size === 0) {
     return false;
   }
@@ -69,13 +71,16 @@ export function canAccessLibrary(entry: LibraryAccessEntry, email: string | null
 
 export function allowedRestrictedLibraryNames(
   siteConfig: LibraryAccessConfig | null | undefined,
-  email: string | null | undefined
+  email: string | null | undefined,
+  envMap: AccessEmailEnvMap = ACCESS_EMAIL_ENV
 ): string[] {
   const libraries = siteConfig?.includedLibraries;
   if (!libraries || libraries.length === 0) {
     return [];
   }
-  return libraries.filter((entry) => libraryAccessEnv(entry) && canAccessLibrary(entry, email)).map(libraryName);
+  return libraries
+    .filter((entry) => libraryAccessEnv(entry) && canAccessLibrary(entry, email, envMap))
+    .map(libraryName);
 }
 
 export function applyVisibleLibraries<T extends LibraryAccessConfig>(
@@ -102,16 +107,15 @@ export function applyVisibleLibraries<T extends LibraryAccessConfig>(
 export function applyLibraryAccessGate<T extends LibraryAccessConfig>(
   siteConfig: T,
   email: string | null | undefined,
-  selectedLibraries: string[] | undefined
+  selectedLibraries: string[] | undefined,
+  envMap: AccessEmailEnvMap = ACCESS_EMAIL_ENV
 ): { siteConfig: T; selectedLibraries: string[] | undefined } {
   const libraries = siteConfig.includedLibraries;
   if (!libraries || libraries.length === 0) {
     return { siteConfig, selectedLibraries };
   }
-  const denied = new Set(
-    libraries.filter((entry) => !canAccessLibrary(entry, email)).map(libraryName)
-  );
-  const gated = applyVisibleLibraries(siteConfig, allowedRestrictedLibraryNames(siteConfig, email));
+  const denied = new Set(libraries.filter((entry) => !canAccessLibrary(entry, email, envMap)).map(libraryName));
+  const gated = applyVisibleLibraries(siteConfig, allowedRestrictedLibraryNames(siteConfig, email, envMap));
   if (!selectedLibraries || selectedLibraries.length === 0) {
     return { siteConfig: gated, selectedLibraries };
   }
@@ -181,10 +185,7 @@ export function applyLibraryAccessRequestOverrides(headers: Headers, allowedName
   const value = encodeLibraryAccessValue(allowedNames);
   headers.delete(LIBRARY_ACCESS_HEADER);
   headers.set(LIBRARY_ACCESS_HEADER, value);
-  headers.set(
-    "cookie",
-    overwriteCookieValue(headers.get("cookie") ?? undefined, LIBRARY_ACCESS_COOKIE, value)
-  );
+  headers.set("cookie", overwriteCookieValue(headers.get("cookie") ?? undefined, LIBRARY_ACCESS_COOKIE, value));
   return headers;
 }
 
