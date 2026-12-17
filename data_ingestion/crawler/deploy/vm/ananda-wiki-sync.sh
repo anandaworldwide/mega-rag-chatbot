@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hourly Ananda family wiki sync on the crawler VM.  # pragma: allowlist secret
+# Ananda family wiki sync on the crawler VM. Timer: every 3 hours PT.  # pragma: allowlist secret
 # Same work as: ingest_cli.py notion --site ananda  # pragma: allowlist secret
 #
 # Fail before Docker if NOTION_WIKI_API_KEY is missing or empty.

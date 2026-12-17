@@ -84,6 +84,8 @@ def test_dockerfile_copies_notion() -> None:
     """The image must copy the Notion wiki package next to the utils link."""
     text = DOCKERFILE.read_text(encoding="utf-8")
     assert NOTION_COPY in text
+    assert "Wiki sync every 3 hours" in text
+    assert "Wiki nightly sync" not in text
 
 
 def test_wiki_sync_import_fails_without_notion_copy(tmp_path: Path) -> None:

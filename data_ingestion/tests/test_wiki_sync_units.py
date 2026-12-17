@@ -75,11 +75,12 @@ def _assert_status_has_no_secret(tmp_path: Path) -> dict:
     return payload
 
 
-def test_timer_is_persistent_hourly_at_30_pacific() -> None:
+def test_timer_is_persistent_every_3_hours_at_30_pacific() -> None:
     text = TIMER.read_text(encoding="utf-8")
-    assert "OnCalendar=*-*-* *:30:00" in text
+    assert "OnCalendar=*-*-* 00/3:30:00" in text
     assert "Timezone=America/Los_Angeles" in text
     assert "Persistent=true" in text
+    assert "every 3 hours" in text.lower()
     assert TIMER.stem == SERVICE.stem
     for line in text.splitlines():
         stripped = line.strip()
@@ -95,7 +96,27 @@ def test_service_runs_wrapper_with_env_file_path() -> None:
     assert "NOTION_WIKI_API_KEY" in text
     assert LOCK_PATH in text
     assert "flock" in text
-    assert "TimeoutStartSec=3000" in text
+    assert "TimeoutStartSec=5400" in text
+    assert "ExecStopPost=-/usr/bin/docker rm -f" in text
+    wrapper = WRAPPER.read_text(encoding="utf-8")
+    container = None
+    for line in wrapper.splitlines():
+        if line.startswith("CONTAINER_NAME="):
+            container = line.split("=", 1)[1].split("#")[0].strip().strip('"')
+            break
+    assert container
+    assert container.endswith("wiki-sync-run")
+    assert f"ExecStopPost=-/usr/bin/docker rm -f {container}" in text
+    stop_post = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip().startswith("ExecStopPost=")
+    ]
+    assert len(stop_post) == 1
+    assert stop_post[0].startswith("ExecStopPost=-/")
+    assert "docker rm -f" in stop_post[0]
+    assert "--name" in wrapper
+    assert '--name "${CONTAINER_NAME}"' in wrapper or f"--name {container}" in wrapper
 
 
 def test_wrapper_holds_lock_and_points_at_env_file() -> None:
