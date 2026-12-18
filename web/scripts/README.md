@@ -105,6 +105,31 @@ node scripts/typecheck.cjs [file1.ts] [file2.tsx] ...
 4. Executes the TypeScript compiler with the appropriate configuration
 5. Reports errors and cleans up temporary files
 
+### `loginHappyPathCheck.ts`
+
+Login happy-path checks for each site with `happyPathCheck.enabled` in `site-config/config.json`.
+
+#### Usage of loginHappyPathCheck.ts
+
+```bash
+npx tsx scripts/loginHappyPathCheck.ts --check daily --target production
+npx tsx scripts/loginHappyPathCheck.ts --check full --target preview --base-url https://example.vercel.app
+npx tsx scripts/loginHappyPathCheck.ts --check daily --target production --site-id SITE
+```
+
+`--target` is required. `--check` is required. The default GitHub Actions target is `preview`.
+`--site-id` is optional. When it is omitted, the script runs every enabled site.
+
+#### How loginHappyPathCheck.ts works
+
+1. Daily: GET `/api/admin/approvers` while logged out. The list must include the configured approver. The check sends no POST.
+2. Full: Playwright opens `/login` and waits for `#email-input`. GET HTML is not enough. Playwright enters the test email and waits for the access-request form. Playwright does not click Request Access. The script then loads the admin list, submits one request, confirms `status: pending`, then Deny that request.
+3. Deny runs only when the request email is the dedicated test email and the name is the automated-test name.
+4. Site config supplies the production URL, requester name, test email, and the full name of the expected approver. An enabled site needs `expectedApproverName`.
+5. A full check against a host that is not loopback is blocked unless GitHub Actions runs the job on a schedule (`GITHUB_ACTIONS=true` and `GITHUB_EVENT_NAME=schedule`). `LOGIN_CHECK_EVENT` has no effect.
+
+Do not run a manual full check against a production host.
+
 ### `find-untested-files.js`
 
 This script identifies files in the codebase that have no unit test coverage. It compares all source files against the

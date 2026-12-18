@@ -38,7 +38,8 @@
     "knip": "knip",
     "check:cjs-uuid": "node ../scripts/check-cjs-uuid-compat.mjs",
     "check:juice-deps": "node ../scripts/check-juice-deps.mjs",
-    "check:ses-outbound": "node scripts/check-ses-outbound-guard.mjs"
+    "check:ses-outbound": "node scripts/check-ses-outbound-guard.mjs",
+    "check:login-happy-path": "tsx scripts/loginHappyPathCheck.ts"
   },
   "dependencies": {
     "@langchain/core": "^1.1.48",
