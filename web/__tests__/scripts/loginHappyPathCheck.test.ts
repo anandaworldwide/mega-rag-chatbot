@@ -535,6 +535,68 @@ describe("Login happy-path HTTP checks", () => {
     assertDailyCallsAreReadOnly(check.calls);
   });
 
+  it.each([
+    ["email", { adminEmail: "", adminPassword: "test-password" }],
+    ["password", { adminEmail: "admin@example.com", adminPassword: "" }],
+  ])("stops a full check before any network call when the admin %s is empty", async (_label, credentials) => {
+    let fetchCalls = 0;
+    let uiCalls = 0;
+    let requestApprovalCalls = 0;
+    const check = new LoginHappyPathCheck(
+      {
+        ...baseConfig("full"),
+        ...credentials,
+      },
+      async (url, init) => {
+        fetchCalls += 1;
+        const method = (init?.method || "GET").toUpperCase();
+        const pathname = new URL(url).pathname;
+        if (method === "POST" && pathname === "/api/admin/requestApproval") {
+          requestApprovalCalls += 1;
+        }
+        throw new Error("network must not run");
+      },
+      async () => {
+        uiCalls += 1;
+        throw new Error("Playwright must not run");
+      }
+    );
+    await expect(check.run()).rejects.toThrow(
+      /Full check needs LOGIN_CHECK_ADMIN_EMAIL and LOGIN_CHECK_ADMIN_PASSWORD/
+    );
+    expect(fetchCalls).toBe(0);
+    expect(uiCalls).toBe(0);
+    expect(requestApprovalCalls).toBe(0);
+    expect(check.calls).toEqual([]);
+  });
+
+  it("daily check runs without admin credentials", async () => {
+    const methods: string[] = [];
+    const check = new LoginHappyPathCheck(
+      {
+        ...baseConfig("daily"),
+        adminEmail: undefined,
+        adminPassword: undefined,
+      },
+      async (url, init) => {
+        const method = (init?.method || "GET").toUpperCase();
+        methods.push(method);
+        expect(url).toBe("http://127.0.0.1:3999/api/admin/approvers");
+        return jsonResponse(200, {
+          regions: [
+            {
+              name: "United States",
+              admins: [{ name: "Michael Olivier", email: "michael@example.org", location: "Nevada City, CA" }],
+            },
+          ],
+        });
+      }
+    );
+    await check.run();
+    expect(methods).toEqual(["GET"]);
+    assertDailyCallsAreReadOnly(check.calls);
+  });
+
   it("full check submits one test request, then denies only that request", async () => {
     const pending = new Map<
       string,

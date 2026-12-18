@@ -217,6 +217,17 @@ export function assertFullCheckHostAllowed(
   );
 }
 
+export function assertFullCheckAdminCredentials(
+  adminEmail: string | undefined | null,
+  adminPassword: string | undefined | null
+): void {
+  const email = (adminEmail ?? "").trim();
+  const password = (adminPassword ?? "").trim();
+  if (!email || !password) {
+    throw new Error("Full check needs LOGIN_CHECK_ADMIN_EMAIL and LOGIN_CHECK_ADMIN_PASSWORD.");
+  }
+}
+
 export function emailsMatch(actual: string | undefined, expected: string): boolean {
   return (actual ?? "").trim().toLowerCase() === expected.trim().toLowerCase();
 }

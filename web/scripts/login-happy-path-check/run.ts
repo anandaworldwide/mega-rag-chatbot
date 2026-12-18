@@ -12,6 +12,7 @@ import {
   PendingRequest,
   SIGN_IN_APPROVER_ERROR,
   assertDailyCallsAreReadOnly,
+  assertFullCheckAdminCredentials,
   assertFullCheckHostAllowed,
   assertSafeToDeny,
   assertSignInPageHealthy,
@@ -84,6 +85,7 @@ export class LoginHappyPathCheck {
       await this.runDaily();
       return;
     }
+    assertFullCheckAdminCredentials(this.config.adminEmail, this.config.adminPassword);
     await this.runFull();
   }
 
