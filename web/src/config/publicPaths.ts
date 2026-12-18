@@ -97,6 +97,10 @@ export const PUBLIC_PATHS: PublicPathsConfig = {
     // signed uuid cookie (it mints one when the cookie is missing).
     // Left out of this list, Luca proxy 401s the POST before the handler runs.
     "/api/clone-conversation",
+    // Logged-out access request on login sites. Handlers still rate-limit,
+    // refuse blacklisted emails, and refuse sites that do not require login.
+    "/api/admin/approvers",
+    "/api/admin/requestApproval",
   ],
 
   // Reserved for paths that are public only on no-login sites.

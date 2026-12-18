@@ -294,10 +294,6 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
     router.push("/request-submitted");
   };
 
-  const handleApprovalError = (errorMessage: string) => {
-    setError(errorMessage);
-  };
-
   const handleBackToEmail = () => {
     setStep("email");
     setError("");
@@ -572,15 +568,9 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
                 requesterEmail={email}
                 siteConfig={siteConfig}
                 onSuccess={handleApprovalSuccess}
-                onError={handleApprovalError}
                 onBack={handleBackToEmail}
               />
 
-              {error && (
-                <div className="mt-4 p-3 bg-red-50 border border-red-200 rounded-lg">
-                  <p className="text-red-600 text-sm">{error}</p>
-                </div>
-              )}
               {info && (
                 <div className="mt-4 p-3 bg-green-50 border border-green-200 rounded-lg" aria-live="polite">
                   <p className="text-green-700 text-sm">{info}</p>

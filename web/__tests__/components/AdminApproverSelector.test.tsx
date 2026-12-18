@@ -224,6 +224,20 @@ describe("AdminApproverSelector", () => {
     });
   });
 
+  it("shows Failed to fetch admin approvers once when GET fails", async () => {
+    fetchWithAuth.mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      json: async () => ({ success: false, message: "Authentication required (Web Middleware)" }),
+    });
+
+    render(<AdminApproverSelector requesterEmail="test@example.com" requesterName="Test User" />);
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Failed to fetch admin approvers")).toHaveLength(1);
+    });
+  });
+
   it("should handle empty admin list", async () => {
     fetchWithAuth.mockResolvedValueOnce({
       ok: true,

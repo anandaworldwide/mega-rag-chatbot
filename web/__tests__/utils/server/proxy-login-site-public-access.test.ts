@@ -34,6 +34,8 @@ const PUBLIC_APIS: Array<{ path: string; method: string }> = [
   { path: "/api/redirect/mg", method: "GET" },
   { path: "/api/manifest.json", method: "GET" },
   { path: "/api/apple-touch-icon", method: "GET" },
+  { path: "/api/admin/approvers", method: "GET" },
+  { path: "/api/admin/requestApproval", method: "POST" },
 ];
 
 const PUBLIC_PAGES = ["/request-submitted", "/verify-email-change"];
@@ -123,6 +125,43 @@ describe("proxy login-site public access (real ananda/jairam config)", () => {
           status: response.status,
           denied: false,
         });
+      }
+    });
+
+    it("returns 401 for other logged-out /api/admin routes", () => {
+      const protectedAdminApis: Array<{ path: string; method: string }> = [
+        { path: "/api/admin/addUser", method: "POST" },
+        { path: "/api/admin/blacklist", method: "GET" },
+        { path: "/api/admin/cleanupExpiredInvitations", method: "POST" },
+        { path: "/api/admin/deleteNewsletterQueue", method: "POST" },
+        { path: "/api/admin/digestSelfProvision", method: "POST" },
+        { path: "/api/admin/downvoteFeedbackAction", method: "POST" },
+        { path: "/api/admin/downvoteFeedbackDigest", method: "GET" },
+        { path: "/api/admin/downvotes/backfill", method: "POST" },
+        { path: "/api/admin/downvotes/classify", method: "POST" },
+        { path: "/api/admin/downvotes/clearStale", method: "POST" },
+        { path: "/api/admin/downvotes/syncStatus", method: "GET" },
+        { path: "/api/admin/leaderboard", method: "GET" },
+        { path: "/api/admin/listActiveUsers", method: "GET" },
+        { path: "/api/admin/listPendingUsers", method: "GET" },
+        { path: "/api/admin/model-performance", method: "GET" },
+        { path: "/api/admin/model-performance-digest", method: "GET" },
+        { path: "/api/admin/newsletters", method: "GET" },
+        { path: "/api/admin/newsletters/history", method: "GET" },
+        { path: "/api/admin/newsletters/nl-id", method: "GET" },
+        { path: "/api/admin/pendingRequests", method: "GET" },
+        { path: "/api/admin/pendingUsersCount", method: "GET" },
+        { path: "/api/admin/processNewsletterBatch", method: "POST" },
+        { path: "/api/admin/resendActivation", method: "POST" },
+        { path: "/api/admin/sendNewsletter", method: "POST" },
+        { path: "/api/admin/syncUserAccess", method: "POST" },
+        { path: "/api/admin/users/user%40example.com", method: "GET" },
+        { path: "/api/admin/vote-stats", method: "GET" },
+      ];
+
+      for (const { path, method } of protectedAdminApis) {
+        const response = proxy(makeRequest(path, { method }));
+        expect({ path, status: response.status }).toEqual({ path, status: 401 });
       }
     });
 
