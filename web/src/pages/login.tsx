@@ -325,51 +325,47 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
 
   return (
     <>
-      <AuthLayout siteConfig={siteConfig} title="Sign In" belowCard={belowCard} priorityImage>
-        <div
-          className={`text-center ${siteConfig?.loginImage ? "px-8 pb-6 lg:pt-8" : "p-8"} ${siteConfig?.loginImage ? "" : "mb-6"}`}
-        >
-          <h1 className="mb-3 text-3xl font-bold text-gray-900 lg:text-[32px] lg:leading-tight lg:text-left">
-            Welcome to {getSiteName(siteConfig)}!
-          </h1>
-          <p className="text-lg text-gray-600 leading-relaxed lg:text-left">{getTagline(siteConfig)}</p>
-        </div>
-        <div className="px-8 pb-8">
-          {step === "email" && (
-            <form onSubmit={submitEmail} aria-busy={isSubmitting}>
-              <div className="mb-5">
-                <label
-                  htmlFor="email-input"
-                  id="email-input-label"
-                  className="block text-sm font-medium text-gray-700 mb-2"
+    <AuthLayout siteConfig={siteConfig} title="Sign In" belowCard={belowCard} priorityImage>
+      <div
+        className={`text-center ${siteConfig?.loginImage ? "px-8 pb-6 lg:pt-8" : "p-8"} ${siteConfig?.loginImage ? "" : "mb-6"}`}
+      >
+        <h1 className="mb-3 text-3xl font-bold text-gray-900 lg:text-[32px] lg:leading-tight lg:text-left">
+          Welcome to {getSiteName(siteConfig)}!
+        </h1>
+        <p className="text-lg text-gray-600 leading-relaxed lg:text-left">{getTagline(siteConfig)}</p>
+      </div>
+      <div className="px-8 pb-8">
+        {step === "email" && (
+          <form onSubmit={submitEmail} aria-busy={isSubmitting}>
+            <div className="mb-5">
+              <label htmlFor="email-input" id="email-input-label" className="block text-sm font-medium text-gray-700 mb-2">
+                Email Address
+              </label>
+              <div className="relative">
+                <input
+                  id="email-input"
+                  name="email"
+                  type="email"
+                  inputMode="email"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  aria-labelledby="email-input-label"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  ref={emailInputRef}
+                  className="w-full px-4 py-3 pr-11 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200 outline-none"
+                  placeholder="Enter your email"
+                />
+                <span
+                  className="material-icons absolute right-3 top-1/2 -translate-y-1/2 text-[#8b3a3a] pointer-events-none"
+                  aria-hidden="true"
                 >
-                  Email Address
-                </label>
-                <div className="relative">
-                  <input
-                    id="email-input"
-                    name="email"
-                    type="email"
-                    inputMode="email"
-                    autoComplete="username"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    aria-labelledby="email-input-label"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    ref={emailInputRef}
-                    className="w-full px-4 py-3 pr-11 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200 outline-none"
-                    placeholder="Enter your email"
-                  />
-                  <span
-                    className="material-icons absolute right-3 top-1/2 -translate-y-1/2 text-[#8b3a3a] pointer-events-none"
-                    aria-hidden="true"
-                  >
-                    mail
-                  </span>
-                </div>
+                  mail
+                </span>
               </div>
+            </div>
 
               {error && (
                 <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg">
@@ -574,6 +570,12 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
                 onSuccess={handleApprovalSuccess}
                 onBack={handleBackToEmail}
               />
+
+              {info && (
+                <div className="mt-4 p-3 bg-green-50 border border-green-200 rounded-lg" aria-live="polite">
+                  <p className="text-green-700 text-sm">{info}</p>
+                </div>
+              )}
             </div>
           )}
         </div>

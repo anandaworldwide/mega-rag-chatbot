@@ -104,7 +104,9 @@ describe("proxy login-site public access (real ananda/jairam config)", () => {
     it("lets each vercel.json cron path through with a matching Bearer and rejects an invalid Bearer", () => {
       expect(VERCEL_CRON_PATHS.length).toBeGreaterThan(0);
       for (const cronPath of VERCEL_CRON_PATHS) {
-        const allowed = proxy(makeRequest(cronPath, { headers: { authorization: `Bearer ${CRON_SECRET}` } }));
+        const allowed = proxy(
+          makeRequest(cronPath, { headers: { authorization: `Bearer ${CRON_SECRET}` } })
+        );
         expect(isDenied(allowed)).toBe(false);
 
         const denied = proxy(makeRequest(cronPath, { headers: { authorization: "Bearer wrong-secret" } }));
@@ -178,7 +180,9 @@ describe("proxy login-site public access (real ananda/jairam config)", () => {
     });
 
     it("does not let a CRON_SECRET Bearer skip the gate on a non-cron route", () => {
-      const response = proxy(makeRequest("/api/chats", { headers: { authorization: `Bearer ${CRON_SECRET}` } }));
+      const response = proxy(
+        makeRequest("/api/chats", { headers: { authorization: `Bearer ${CRON_SECRET}` } })
+      );
       expect(response.status).toBe(401);
     });
 
