@@ -144,6 +144,7 @@ export interface SiteConfig {
     productionHosts?: string[];
     requesterName?: string;
     testEmail?: string;
+    /** Full name of the expected approver. Required when enabled is true. */
     expectedApproverName?: string;
   };
 }

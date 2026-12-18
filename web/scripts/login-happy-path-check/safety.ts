@@ -4,7 +4,6 @@ import path from "path";
 export const DEFAULT_TEST_EMAIL = "login-happy-path-check@example.com";
 export const DEFAULT_DENY_NOTE =
   "Automated test denial. Login happy-path check. This is not a real access request.";
-export const DEFAULT_APPROVER_NAME = "Michael";
 export const SIGN_IN_APPROVER_ERROR = "Failed to fetch admin approvers";
 export const SCHEDULE_EVENT = "schedule";
 
@@ -127,6 +126,9 @@ export function assertSiteHappyPathCheckEnabled(site: SiteHappyPathDefaults): vo
   }
   if (!site.requesterName) {
     throw new Error(`Site ${site.siteId} has no happyPathCheck.requesterName.`);
+  }
+  if (!site.expectedApproverName) {
+    throw new Error(`Site ${site.siteId} has no happyPathCheck.expectedApproverName.`);
   }
 }
 
@@ -272,32 +274,22 @@ export function selectTestPendingRequests(
   return { safe, blocked };
 }
 
-export function findMichaelApprover(
-  regions: ApproverRegion[],
-  expectedFirstName: string,
-  expectedEmail?: string
-): Approver {
-  const first = expectedFirstName.trim().toLowerCase();
-  const all = regions.flatMap((region) => region.admins || []);
-  if (expectedEmail) {
-    const match = all.find((admin) => emailsMatch(admin.email, expectedEmail));
-    if (!match) {
-      throw new Error("Admin list does not include the expected approver email.");
-    }
-    if (!match.name.toLowerCase().includes(first)) {
-      throw new Error(`Expected approver name does not include ${expectedFirstName}.`);
-    }
-    return match;
+export function namesMatchFullName(actual: string | undefined, expected: string): boolean {
+  return (actual ?? "").trim().toLowerCase() === expected.trim().toLowerCase();
+}
+
+export function findExpectedApprover(regions: ApproverRegion[], expectedFullName: string): Approver {
+  const expected = expectedFullName.trim();
+  if (!expected) {
+    throw new Error("Expected approver name is missing.");
   }
-  const byName = all.filter((admin) => {
-    const nameFirst = admin.name.trim().split(/\s+/)[0]?.toLowerCase();
-    return nameFirst === first;
-  });
+  const all = regions.flatMap((region) => region.admins || []);
+  const byName = all.filter((admin) => namesMatchFullName(admin.name, expected));
   if (byName.length === 0) {
-    throw new Error(`Admin list does not include ${expectedFirstName}.`);
+    throw new Error(`Admin list does not include ${expected}.`);
   }
   if (byName.length > 1) {
-    throw new Error(`Admin list has more than one ${expectedFirstName}. Set LOGIN_CHECK_EXPECTED_APPROVER_EMAIL.`);
+    throw new Error(`Admin list has more than one ${expected}.`);
   }
   return byName[0];
 }

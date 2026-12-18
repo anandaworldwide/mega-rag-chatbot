@@ -201,7 +201,7 @@
       "enabled": true,
       "requesterName": "Automated Test Luca Happy Path Check",
       "testEmail": "login-happy-path-check@example.com",
-      "expectedApproverName": "Michael"
+      "expectedApproverName": "Michael Olivier"
     },
     "adminAccessGuidelines": "Any Ananda devotee can use Luca if they are a regular participant, meaning they've at least come to a Sunday service or a meditation group several times, or has had other recurring participation. This is at the discretion of the center leaders. They are **not** required to have taken discipleship in order to use Luca."
   },

@@ -113,21 +113,17 @@ jobs:
       - name: Run login happy-path check
         working-directory: ./web
         env:
-          LOGIN_CHECK_TEST_EMAIL: ${{ vars.LOGIN_CHECK_TEST_EMAIL }}
-          LOGIN_CHECK_SITE_ID: ${{ steps.select.outputs.site_id }}
-          LOGIN_CHECK_EXPECTED_APPROVER_NAME: ${{ vars.LOGIN_CHECK_EXPECTED_APPROVER_NAME }}
-          LOGIN_CHECK_EXPECTED_APPROVER_EMAIL: ${{ secrets.LOGIN_CHECK_EXPECTED_APPROVER_EMAIL }}
           LOGIN_CHECK_ADMIN_EMAIL: ${{ secrets.LOGIN_CHECK_ADMIN_EMAIL }}
           LOGIN_CHECK_ADMIN_PASSWORD: ${{ secrets.LOGIN_CHECK_ADMIN_PASSWORD }}
-          LOGIN_CHECK_BASE_URL: ${{ vars.LOGIN_CHECK_BASE_URL }}
           LOGIN_CHECK_INPUT_BASE_URL: ${{ steps.select.outputs.base_url }}
+          SELECTED_SITE_ID: ${{ steps.select.outputs.site_id }}
         run: |
           extra=()
           if [ -n "${LOGIN_CHECK_INPUT_BASE_URL}" ]; then
             extra+=(--base-url "${LOGIN_CHECK_INPUT_BASE_URL}")
           fi
-          if [ -n "${LOGIN_CHECK_SITE_ID}" ]; then
-            extra+=(--site-id "${LOGIN_CHECK_SITE_ID}")
+          if [ -n "${SELECTED_SITE_ID}" ]; then
+            extra+=(--site-id "${SELECTED_SITE_ID}")
           fi
           npx tsx scripts/loginHappyPathCheck.ts \
             --check "${{ steps.select.outputs.check }}" \

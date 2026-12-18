@@ -5,7 +5,6 @@ import {
   ApproverRegion,
   CheckTarget,
   CheckType,
-  DEFAULT_APPROVER_NAME,
   DEFAULT_DENY_NOTE,
   DEFAULT_TEST_EMAIL,
   HttpCall,
@@ -19,7 +18,7 @@ import {
   assertSiteHappyPathCheckEnabled,
   assertTestEmailNotWhitelisted,
   classifyLoginLinkResponse,
-  findMichaelApprover,
+  findExpectedApprover,
   loadSiteHappyPathDefaults,
   pendingHasRequest,
   resolveEffectiveTarget,
@@ -37,7 +36,6 @@ export interface CheckConfig {
   requesterName: string;
   denyNote: string;
   expectedApproverName: string;
-  expectedApproverEmail?: string;
   siteId: string;
   whitelistPath: string;
   adminEmail?: string;
@@ -100,9 +98,9 @@ export class LoginHappyPathCheck {
   }
 
   private async runDaily(): Promise<void> {
-    const michael = await this.loadApproversLoggedOut();
+    const approver = await this.loadApproversLoggedOut();
     assertDailyCallsAreReadOnly(this.calls);
-    console.log(`Daily check passed. Admin list includes ${michael.name}.`);
+    console.log(`Daily check passed. Admin list includes ${approver.name}.`);
   }
 
   private async runFull(): Promise<void> {
@@ -113,11 +111,11 @@ export class LoginHappyPathCheck {
         testEmail: this.config.testEmail,
       });
       const loginState = await this.enterTestEmail();
-      const michael = await this.loadApproversLoggedOut();
+      const approver = await this.loadApproversLoggedOut();
       if (uiState.outcome === "request-pending" || loginState === "request-pending") {
         await this.clearLeftoverTestRequest();
       }
-      await this.submitAccessRequest(michael);
+      await this.submitAccessRequest(approver);
       await this.confirmPendingThenDeny();
       console.log("Full check passed. Test request is no longer pending.");
     } catch (error) {
@@ -170,7 +168,7 @@ export class LoginHappyPathCheck {
       if (!data.regions) {
         throw new Error(data.error || SIGN_IN_APPROVER_ERROR);
       }
-      return findMichaelApprover(data.regions, this.config.expectedApproverName, this.config.expectedApproverEmail);
+      return findExpectedApprover(data.regions, this.config.expectedApproverName);
     } finally {
       this.authToken = previousToken;
     }
@@ -353,10 +351,7 @@ export function readAuthToken(response: Response): string | null {
   return null;
 }
 
-export function resolveWhitelistPath(siteId: string, explicitPath?: string): string {
-  if (explicitPath) {
-    return explicitPath;
-  }
+export function resolveWhitelistPath(siteId: string): string {
   const candidates = [
     path.resolve(process.cwd(), "web", "site-config", `${siteId}-whitelist.json`),
     path.resolve(process.cwd(), "site-config", `${siteId}-whitelist.json`),
@@ -376,12 +371,9 @@ export function configFromEnv(args: {
   env?: NodeJS.ProcessEnv;
 }): CheckConfig {
   const env = args.env ?? process.env;
-  const site = loadSiteHappyPathDefaults(args.siteId, env.LOGIN_CHECK_CONFIG_FILE?.trim());
+  const site = loadSiteHappyPathDefaults(args.siteId);
   assertSiteHappyPathCheckEnabled(site);
-  const defaultBase =
-    args.target === "production"
-      ? env.LOGIN_CHECK_BASE_URL?.trim() || site.productionBaseUrl
-      : env.LOGIN_CHECK_BASE_URL?.trim();
+  const defaultBase = args.target === "production" ? site.productionBaseUrl : undefined;
   const baseUrl = args.baseUrl?.trim() || defaultBase;
   if (!baseUrl) {
     throw new Error("Base URL is required for preview and local. Pass --base-url.");
@@ -390,14 +382,12 @@ export function configFromEnv(args: {
     checkType: args.checkType,
     target: args.target,
     baseUrl: baseUrl.replace(/\/$/, ""),
-    testEmail: env.LOGIN_CHECK_TEST_EMAIL?.trim() || site.testEmail || DEFAULT_TEST_EMAIL,
-    requesterName: env.LOGIN_CHECK_REQUESTER_NAME?.trim() || site.requesterName,
-    denyNote: env.LOGIN_CHECK_DENY_NOTE?.trim() || DEFAULT_DENY_NOTE,
-    expectedApproverName:
-      env.LOGIN_CHECK_EXPECTED_APPROVER_NAME?.trim() || site.expectedApproverName || DEFAULT_APPROVER_NAME,
-    expectedApproverEmail: env.LOGIN_CHECK_EXPECTED_APPROVER_EMAIL?.trim() || undefined,
+    testEmail: site.testEmail || DEFAULT_TEST_EMAIL,
+    requesterName: site.requesterName,
+    denyNote: DEFAULT_DENY_NOTE,
+    expectedApproverName: site.expectedApproverName as string,
     siteId: site.siteId,
-    whitelistPath: resolveWhitelistPath(site.siteId, env.LOGIN_CHECK_WHITELIST_FILE?.trim()),
+    whitelistPath: resolveWhitelistPath(site.siteId),
     adminEmail: env.LOGIN_CHECK_ADMIN_EMAIL?.trim() || undefined,
     adminPassword: env.LOGIN_CHECK_ADMIN_PASSWORD || undefined,
     githubActions: env.GITHUB_ACTIONS?.trim() || undefined,

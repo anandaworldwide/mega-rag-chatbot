@@ -12,18 +12,14 @@ function readFlag(argv: string[], name: string): string | undefined {
   return argv[index + 1];
 }
 
-function resolveSiteIds(argv: string[], env: NodeJS.ProcessEnv): string[] {
+function resolveSiteIds(argv: string[]): string[] {
   const fromArg = readFlag(argv, "--site-id")?.trim();
-  const fromEnv = env.LOGIN_CHECK_SITE_ID?.trim();
   if (fromArg) {
     return [fromArg];
   }
-  if (fromEnv) {
-    return [fromEnv];
-  }
-  const enabled = listEnabledHappyPathSiteIds(env.LOGIN_CHECK_CONFIG_FILE?.trim());
+  const enabled = listEnabledHappyPathSiteIds();
   if (enabled.length === 0) {
-    throw new Error("No site has happyPathCheck.enabled. Pass --site-id or set LOGIN_CHECK_SITE_ID.");
+    throw new Error("No site has happyPathCheck.enabled. Pass --site-id.");
   }
   return enabled;
 }
@@ -44,7 +40,7 @@ export async function cli(argv: string[], env: NodeJS.ProcessEnv = process.env):
 
   const checkType = parseCheckType(readFlag(argv, "--check"));
   const target = parseTarget(readFlag(argv, "--target"));
-  const siteIds = resolveSiteIds(argv, env);
+  const siteIds = resolveSiteIds(argv);
   for (const siteId of siteIds) {
     const config = configFromEnv({
       checkType,

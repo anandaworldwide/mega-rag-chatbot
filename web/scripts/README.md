@@ -125,7 +125,7 @@ npx tsx scripts/loginHappyPathCheck.ts --check daily --target production --site-
 1. Daily: GET `/api/admin/approvers` while logged out. The list must include the configured approver. The check sends no POST.
 2. Full: Playwright opens `/login` and waits for `#email-input`. GET HTML is not enough. Playwright enters the test email and waits for the access-request form. Playwright does not click Request Access. The script then loads the admin list, submits one request, confirms `status: pending`, then Deny that request.
 3. Deny runs only when the request email is the dedicated test email and the name is the automated-test name.
-4. Site config supplies the production URL, requester name, test email, and expected approver.
+4. Site config supplies the production URL, requester name, test email, and the full name of the expected approver. An enabled site needs `expectedApproverName`.
 5. A full check against a host that is not loopback is blocked unless GitHub Actions runs the job on a schedule (`GITHUB_ACTIONS=true` and `GITHUB_EVENT_NAME=schedule`). `LOGIN_CHECK_EVENT` has no effect.
 
 Do not run a manual full check against a production host.

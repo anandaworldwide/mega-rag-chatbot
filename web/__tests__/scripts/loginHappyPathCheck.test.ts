@@ -13,7 +13,8 @@ import {
   assertSiteHappyPathCheckEnabled,
   assertTestEmailNotWhitelisted,
   classifyLoginLinkResponse,
-  findMichaelApprover,
+  DEFAULT_DENY_NOTE,
+  findExpectedApprover,
   hostnameOf,
   isConfiguredProductionHost,
   isLoopbackHost,
@@ -130,6 +131,7 @@ describe("Login happy-path safety rules", () => {
     expect(site.enabled).toBe(true);
     expect(site.requireLogin).toBe(true);
     expect(site.requesterName).toBe("Automated Test Luca Happy Path Check");
+    expect(site.expectedApproverName).toBe("Michael Olivier");
     expect(site.productionBaseUrl).toMatch(/^https:\/\//);
     expect(() => assertSiteHappyPathCheckEnabled(site)).not.toThrow();
   });
@@ -205,17 +207,91 @@ describe("Login happy-path safety rules", () => {
     expect(() => assertTestEmailNotWhitelisted(TEST_EMAIL, ["ananda.org"])).not.toThrow(); // pragma: allowlist secret
   });
 
-  it("selects Michael from the admin list", () => {
-    const michael = findMichaelApprover(
+  it("selects the expected full name when another admin shares the first name", () => {
+    const approver = findExpectedApprover(
       [
         {
           name: "United States",
-          admins: [{ name: "Michael Olivier", email: "michael@example.org", location: "Nevada City, CA" }],
+          admins: [
+            { name: "Michael Smith", email: "smith@example.org", location: "Other" },
+            { name: "Michael Olivier", email: "olivier@example.org", location: "Nevada City, CA" },
+          ],
         },
       ],
-      "Michael"
+      "Michael Olivier"
     );
-    expect(michael.email).toBe("michael@example.org");
+    expect(approver.email).toBe("olivier@example.org");
+  });
+
+  it("does not match a different full name that starts with the same letters", () => {
+    expect(() =>
+      findExpectedApprover(
+        [
+          {
+            name: "United States",
+            admins: [{ name: "Michaelson Olivier", email: "michaelson@example.org", location: "Other" }],
+          },
+        ],
+        "Michael Olivier"
+      )
+    ).toThrow(/Admin list does not include Michael Olivier/);
+  });
+
+  it("fails when no admin has the expected full name", () => {
+    expect(() =>
+      findExpectedApprover(
+        [
+          {
+            name: "United States",
+            admins: [{ name: "Other Admin", email: "other@example.org", location: "Other" }],
+          },
+        ],
+        "Michael Olivier"
+      )
+    ).toThrow(/Admin list does not include Michael Olivier/);
+  });
+
+  it("fails when more than one admin has the expected full name", () => {
+    expect(() =>
+      findExpectedApprover(
+        [
+          {
+            name: "United States",
+            admins: [
+              { name: "Michael Olivier", email: "one@example.org", location: "A" },
+              { name: "Michael Olivier", email: "two@example.org", location: "B" },
+            ],
+          },
+        ],
+        "Michael Olivier"
+      )
+    ).toThrow(/Admin list has more than one Michael Olivier/);
+  });
+
+  it("matches the expected full name without letter case or edge spaces", () => {
+    const approver = findExpectedApprover(
+      [
+        {
+          name: "United States",
+          admins: [{ name: "  MICHAEL OLIVIER  ", email: "olivier@example.org", location: "Nevada City, CA" }],
+        },
+      ],
+      " michael olivier "
+    );
+    expect(approver.email).toBe("olivier@example.org");
+  });
+
+  it("fails when an enabled site has no expectedApproverName", () => {
+    expect(() =>
+      assertSiteHappyPathCheckEnabled({
+        siteId: "example",
+        enabled: true,
+        requireLogin: true,
+        productionBaseUrl: "https://example.test",
+        productionHosts: ["example.test"],
+        requesterName: "Automated Test Login Happy Path Check",
+      })
+    ).toThrow(/has no happyPathCheck.expectedApproverName/);
   });
 
   it("classifies login-link responses without a known-user path", () => {
@@ -257,6 +333,18 @@ describe("Login happy-path workflow file", () => {
     expect(yaml).not.toContain('extra+=(--base-url "${{ steps.select.outputs.base_url }}")');
     expect(yaml).toContain("--label login-happy-path-check");
     expect(yaml).not.toContain("LOGIN_CHECK_EVENT");
+    expect(yaml).not.toContain("LOGIN_CHECK_TEST_EMAIL");
+    expect(yaml).not.toContain("LOGIN_CHECK_EXPECTED_APPROVER_NAME");
+    expect(yaml).not.toContain("LOGIN_CHECK_EXPECTED_APPROVER_EMAIL");
+    expect(yaml).not.toContain("vars.LOGIN_CHECK_BASE_URL");
+    expect(yaml).not.toContain("LOGIN_CHECK_SITE_ID");
+    expect(yaml).not.toContain("LOGIN_CHECK_REQUESTER_NAME");
+    expect(yaml).not.toContain("LOGIN_CHECK_DENY_NOTE");
+    expect(yaml).not.toContain("LOGIN_CHECK_WHITELIST_FILE");
+    expect(yaml).not.toContain("LOGIN_CHECK_CONFIG_FILE");
+    const cliSource = fs.readFileSync(path.resolve(__dirname, "../../scripts/loginHappyPathCheck.ts"), "utf8");
+    expect(cliSource).not.toContain("LOGIN_CHECK_SITE_ID");
+    expect(cliSource).not.toContain("LOGIN_CHECK_CONFIG_FILE");
   });
 });
 
@@ -267,7 +355,6 @@ describe("Login happy-path CLI gates", () => {
       ...process.env,
       GITHUB_ACTIONS: "true",
       GITHUB_EVENT_NAME: "workflow_dispatch",
-      LOGIN_CHECK_WHITELIST_FILE: path.join(os.tmpdir(), "missing-whitelist.json"),
     });
     await expect(codePromise).rejects.toThrow(/Full check against a non-loopback host is blocked for manual runs/);
   });
@@ -279,7 +366,6 @@ describe("Login happy-path CLI gates", () => {
     const codePromise = cli(["--check", "full", "--target", "production", "--site-id", SITE_ID], {
       ...env,
       LOGIN_CHECK_EVENT: "schedule",
-      LOGIN_CHECK_WHITELIST_FILE: path.join(os.tmpdir(), "missing-whitelist.json"),
     });
     await expect(codePromise).rejects.toThrow(/Full check against a non-loopback host is blocked for manual runs/);
   });
@@ -314,7 +400,7 @@ describe("Login happy-path HTTP checks", () => {
       testEmail: TEST_EMAIL,
       requesterName: TEST_NAME,
       denyNote: "Automated test denial. Login happy-path check. This is not a real access request.",
-      expectedApproverName: "Michael",
+      expectedApproverName: "Michael Olivier",
       siteId: SITE_ID,
       whitelistPath,
       adminEmail: "admin@example.com",
@@ -365,18 +451,17 @@ describe("Login happy-path HTTP checks", () => {
     }
   );
 
-  it("blocks a full check when LOGIN_CHECK_BASE_URL is a configured production host", async () => {
+  it("blocks a full check when --base-url is a configured production host", async () => {
     let fetchCalls = 0;
     const site = loadSiteHappyPathDefaults(SITE_ID);
     const config = configFromEnv({
       checkType: "full",
       target: "preview",
       siteId: SITE_ID,
+      baseUrl: site.productionBaseUrl,
       env: {
         GITHUB_ACTIONS: "true",
         GITHUB_EVENT_NAME: "workflow_dispatch",
-        LOGIN_CHECK_BASE_URL: site.productionBaseUrl,
-        LOGIN_CHECK_WHITELIST_FILE: whitelistPath,
       },
     });
     expect(config.requesterName).toBe("Automated Test Luca Happy Path Check");
@@ -404,7 +489,6 @@ describe("Login happy-path HTTP checks", () => {
       siteId: SITE_ID,
       env: {
         LOGIN_CHECK_EVENT: "schedule",
-        LOGIN_CHECK_WHITELIST_FILE: whitelistPath,
         LOGIN_CHECK_ADMIN_EMAIL: "admin@example.com",
         LOGIN_CHECK_ADMIN_PASSWORD: "test-password",
       },
@@ -438,7 +522,6 @@ describe("Login happy-path HTTP checks", () => {
       env: {
         GITHUB_ACTIONS: "true",
         GITHUB_EVENT_NAME: "workflow_dispatch",
-        LOGIN_CHECK_WHITELIST_FILE: whitelistPath,
         LOGIN_CHECK_ADMIN_EMAIL: "admin@example.com",
         LOGIN_CHECK_ADMIN_PASSWORD: "test-password",
       },
@@ -469,7 +552,6 @@ describe("Login happy-path HTTP checks", () => {
       siteId: SITE_ID,
       env: {
         GITHUB_EVENT_NAME: "schedule",
-        LOGIN_CHECK_WHITELIST_FILE: whitelistPath,
         LOGIN_CHECK_ADMIN_EMAIL: "admin@example.com",
         LOGIN_CHECK_ADMIN_PASSWORD: "test-password",
       },
@@ -501,7 +583,6 @@ describe("Login happy-path HTTP checks", () => {
       env: {
         GITHUB_ACTIONS: "true",
         GITHUB_EVENT_NAME: "schedule",
-        LOGIN_CHECK_WHITELIST_FILE: whitelistPath,
         LOGIN_CHECK_ADMIN_EMAIL: "admin@example.com",
         LOGIN_CHECK_ADMIN_PASSWORD: "test-password",
       },
@@ -519,15 +600,39 @@ describe("Login happy-path HTTP checks", () => {
       checkType: "daily",
       target: "production",
       siteId: SITE_ID,
-      env: {
-        LOGIN_CHECK_WHITELIST_FILE: whitelistPath,
-      },
     });
     expect(config.baseUrl).toBe(site.productionBaseUrl);
     expect(config.requesterName).toBe("Automated Test Luca Happy Path Check");
     expect(config.testEmail).toBe(TEST_EMAIL);
-    expect(config.expectedApproverName).toBe("Michael");
+    expect(config.expectedApproverName).toBe("Michael Olivier");
+    expect(config.denyNote).toBe(DEFAULT_DENY_NOTE);
     expect(config.productionHosts.length).toBeGreaterThan(0);
+  });
+
+  it("reads site values from configuration and ignores removed environment variables", () => {
+    const site = loadSiteHappyPathDefaults(SITE_ID);
+    const config = configFromEnv({
+      checkType: "daily",
+      target: "production",
+      siteId: SITE_ID,
+      env: {
+        LOGIN_CHECK_TEST_EMAIL: "override@example.com",
+        LOGIN_CHECK_EXPECTED_APPROVER_NAME: "Someone Else",
+        LOGIN_CHECK_EXPECTED_APPROVER_EMAIL: "someone@example.com",
+        LOGIN_CHECK_BASE_URL: "https://override.example.test",
+        LOGIN_CHECK_REQUESTER_NAME: "Override Requester",
+        LOGIN_CHECK_DENY_NOTE: "Override deny note",
+        LOGIN_CHECK_WHITELIST_FILE: path.join(os.tmpdir(), "missing-whitelist.json"),
+        LOGIN_CHECK_CONFIG_FILE: path.join(os.tmpdir(), "missing-config.json"),
+        LOGIN_CHECK_SITE_ID: "jairam",
+      },
+    });
+    expect(config.baseUrl).toBe(site.productionBaseUrl);
+    expect(config.testEmail).toBe(site.testEmail);
+    expect(config.requesterName).toBe(site.requesterName);
+    expect(config.expectedApproverName).toBe(site.expectedApproverName);
+    expect(config.denyNote).toBe(DEFAULT_DENY_NOTE);
+    expect(config.siteId).toBe(SITE_ID);
   });
 
   it("allows a scheduled full check against a production host and uses mock fetch only", async () => {
