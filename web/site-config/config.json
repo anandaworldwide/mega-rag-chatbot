@@ -199,13 +199,10 @@
     },
     "loginHelp": {
       "accessInfo": {
-        "prompt": "Any \u0041nanda devotee can get access to Luca.",
+        "prompt": "Any Ananda devotee can get access to Luca.", "pragma: allowlist secret": true,
         "actionLabel": "Who can use Luca?",
         "title": "Who can use Luca?",
-        "paragraphs": [
-          "Any \u0041nanda devotee can use Luca if they are a regular participant. That means they've at least come to a Sunday service or a meditation group several times, or have had other recurring participation. Access is at the discretion of the center leaders. You are not required to have taken discipleship to use Luca.",
-          "To request access, enter your email address on this page. If your email isn't recognized yet, you'll be asked for your full name and to choose an admin from your region to review your request."
-        ]
+        "paragraphs": ["Any Ananda devotee can use Luca if they are a regular participant. That means they've at least come to a Sunday service or a meditation group several times, or have had other recurring participation. Access is at the discretion of the center leaders. You are not required to have taken discipleship to use Luca.", "To request access, enter your email address on this page. If your email isn't recognized yet, you'll be asked for your full name and to choose an admin from your region to review your request."], "pragma: allowlist secret": true
       },
       "showContactUs": true
     },
