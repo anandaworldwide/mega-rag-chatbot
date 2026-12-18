@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Luca sign-in fixture</title>
+  </head>
+  <body>
+    <div id="__next"><main></main></div>
+    <script id="__NEXT_DATA__" type="application/json">
+      {
+        "props": {
+          "pageProps": {
+            "contactEmail": "support@example.com",
+            "emailGreeting": "hello"
+          }
+        }
+      }
+    </script>
+    <script>
+      window.__LUCA_ACCESS_REQUEST_SUBMITTED = false;
+      function renderEmailForm() {
+        const main = document.querySelector("main");
+        const form = document.createElement("form");
+        const label = document.createElement("label");
+        label.setAttribute("for", "email-" + "input");
+        label.textContent = "Email Address";
+        const input = document.createElement("input");
+        input.id = "email-" + "input";
+        input.type = "email";
+        input.name = "email";
+        const button = document.createElement("button");
+        button.type = "submit";
+        button.textContent = "Continue";
+        form.appendChild(label);
+        form.appendChild(input);
+        form.appendChild(button);
+        form.addEventListener("submit", function (event) {
+          event.preventDefault();
+          renderAccessForm();
+        });
+        main.replaceChildren(form);
+      }
+      function renderAccessForm() {
+        const main = document.querySelector("main");
+        const form = document.createElement("form");
+        const nameInput = document.createElement("input");
+        nameInput.id = "requester-name";
+        nameInput.type = "text";
+        const admin = document.createElement("select");
+        admin.id = "admin-selector";
+        const option = document.createElement("option");
+        option.value = "michael";
+        option.textContent = "Michael";
+        admin.appendChild(option);
+        const submit = document.createElement("button");
+        submit.type = "submit";
+        submit.textContent = "Request Access";
+        form.appendChild(nameInput);
+        form.appendChild(admin);
+        form.appendChild(submit);
+        form.addEventListener("submit", function (event) {
+          event.preventDefault();
+          window.__LUCA_ACCESS_REQUEST_SUBMITTED = true;
+        });
+        main.replaceChildren(form);
+      }
+      window.setTimeout(renderEmailForm, 50);
+    </script>
+  </body>
+</html>

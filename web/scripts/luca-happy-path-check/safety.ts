@@ -182,15 +182,16 @@ export function assertDailyCallsAreReadOnly(calls: HttpCall[]): void {
   }
 }
 
+export function rawHtmlHasEmailInput(html: string): boolean {
+  return /id\s*=\s*["']email-input["']/i.test(html);
+}
+
 export function assertSignInPageHealthy(html: string, status: number): void {
   if (status < 200 || status >= 400) {
     throw new Error(`Sign-in page failed with HTTP ${status}.`);
   }
   if (html.toLowerCase().includes(SIGN_IN_APPROVER_ERROR.toLowerCase())) {
     throw new Error(`Sign-in page shows "${SIGN_IN_APPROVER_ERROR}".`);
-  }
-  if (!/email/i.test(html)) {
-    throw new Error("Sign-in page does not show an email field.");
   }
 }
 

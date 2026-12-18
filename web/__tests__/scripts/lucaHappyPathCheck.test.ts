@@ -10,16 +10,18 @@ import {
   assertProductionFullAllowed,
   assertSafeToDeny,
   assertScheduledRunAllowed,
+  assertSignInPageHealthy,
   assertTestEmailNotWhitelisted,
   classifyLoginLinkResponse,
   findMichaelApprover,
   isCheckEnabled,
   parseCheckType,
   parseTarget,
+  rawHtmlHasEmailInput,
   resolveEffectiveTarget,
   selectTestPendingRequests,
 } from "../../scripts/luca-happy-path-check/safety";
-import { LucaHappyPathCheck } from "../../scripts/luca-happy-path-check/run";
+import { LucaHappyPathCheck, type SignInUiFn } from "../../scripts/luca-happy-path-check/run";
 import { cli } from "../../scripts/lucaHappyPathCheck";
 
 const TEST_EMAIL = "luca-happy-path-check@example.com";
@@ -171,6 +173,21 @@ describe("Luca happy-path safety rules", () => {
     expect(() => classifyLoginLinkResponse({ message: "login-link-sent" })).toThrow(/known user/);
     expect(() => classifyLoginLinkResponse({ message: "activation-sent" })).toThrow(/pre-approved/);
   });
+
+  it("does not treat the word email in GET HTML as the email input", () => {
+    const html =
+      '<html><body><div id="__next"><main></main></div>' +
+      '<script id="__NEXT_DATA__">{"contactEmail":"support@example.com","emailGreeting":"hello"}</script>' +
+      "</body></html>";
+    expect(/email/i.test(html)).toBe(true);
+    expect(rawHtmlHasEmailInput(html)).toBe(false);
+    expect(() => assertSignInPageHealthy(html, 200)).not.toThrow();
+    expect(() => assertSignInPageHealthy(html, 500)).toThrow(/HTTP 500/);
+    expect(() =>
+      assertSignInPageHealthy(`<p>Failed to fetch admin approvers</p>`, 200)
+    ).toThrow(/Failed to fetch admin approvers/);
+    expect(rawHtmlHasEmailInput('<input id="email-input" type="email" />')).toBe(true);
+  });
 });
 
 describe("Luca happy-path workflow file", () => {
@@ -183,6 +200,8 @@ describe("Luca happy-path workflow file", () => {
     expect(yaml).toContain("default: preview");
     expect(yaml).toMatch(/if: github\.event_name != 'schedule' \|\| vars\.LUCA_CHECK_ENABLED == 'true'/);
     expect(yaml).not.toMatch(/LUCA_CHECK_ENABLED:\s*['"]?true['"]?/);
+    expect(yaml).toContain("Install Playwright Chromium");
+    expect(yaml).toContain("npx playwright install --with-deps chromium");
   });
 });
 
@@ -225,6 +244,8 @@ describe("Luca happy-path HTTP checks", () => {
       enabledValue: "false",
     };
   }
+
+  const mockSignInUi: SignInUiFn = async () => ({ outcome: "request-approval" });
 
   it("daily check loads approvers while logged out and sends no POST", async () => {
     const methods: string[] = [];
@@ -322,7 +343,7 @@ describe("Luca happy-path HTTP checks", () => {
         return jsonResponse(200, { message: "Request denied successfully", requestId: body.requestId });
       }
       return jsonResponse(404, { error: `unexpected ${method} ${pathname}` });
-    });
+    }, mockSignInUi);
 
     await check.run();
     expect(pending.size).toBe(0);
@@ -395,7 +416,7 @@ describe("Luca happy-path HTTP checks", () => {
         return jsonResponse(200, { requestId: "req_new" });
       }
       return jsonResponse(404, { error: `unexpected ${method} ${pathname}` });
-    });
+    }, mockSignInUi);
 
     await check.run();
     expect(denied).toEqual(["req_left", "req_new"]);
@@ -447,9 +468,74 @@ describe("Luca happy-path HTTP checks", () => {
         return jsonResponse(200, { message: "denied" });
       }
       return jsonResponse(404, { error: `unexpected ${method} ${pathname}` });
-    });
+    }, mockSignInUi);
 
     await expect(check.run()).rejects.toThrow(/name is not the automated-test name|Refuse deny/);
     expect(denied).toEqual([]);
   });
+
+  it("full check calls the Playwright sign-in UI", async () => {
+    let uiCalls = 0;
+    const rows: Array<{ requestId: string; requesterEmail: string; requesterName: string; status: string }> = [];
+    const ui: SignInUiFn = async (options) => {
+      uiCalls += 1;
+      expect(options.testEmail).toBe(TEST_EMAIL);
+      expect(options.baseUrl).toBe("http://127.0.0.1:3999");
+      return { outcome: "request-approval" };
+    };
+    const check = new LucaHappyPathCheck(
+      baseConfig("full"),
+      async (url, init) => {
+        const method = (init?.method || "GET").toUpperCase();
+        const pathname = new URL(url).pathname;
+        if (method === "GET" && pathname === "/login") {
+          return htmlResponse(200, "<main></main>");
+        }
+        if (method === "POST" && pathname === "/api/auth/checkAuthMethod") {
+          return jsonResponse(200, { hasPassword: false });
+        }
+        if (method === "POST" && pathname === "/api/auth/requestLoginLink") {
+          return jsonResponse(200, { next: "request-approval" });
+        }
+        if (method === "GET" && pathname === "/api/admin/approvers") {
+          return jsonResponse(200, {
+            regions: [
+              {
+                name: "Global",
+                admins: [{ name: "Michael Olivier", email: "michael@example.org", location: "Global" }],
+              },
+            ],
+          });
+        }
+        if (method === "POST" && pathname === "/api/auth/loginWithPassword") {
+          return jsonResponse(200, { message: "ok" }, { "Set-Cookie": "authToken=admin-jwt; Path=/" });
+        }
+        if (method === "GET" && pathname === "/api/admin/pendingRequests") {
+          return jsonResponse(200, { requests: rows.filter((row) => row.status === "pending") });
+        }
+        if (method === "POST" && pathname === "/api/admin/requestApproval") {
+          rows.push({
+            requestId: "req_ui",
+            requesterEmail: TEST_EMAIL,
+            requesterName: TEST_NAME,
+            status: "pending",
+          });
+          return jsonResponse(200, { requestId: "req_ui" });
+        }
+        if (method === "POST" && pathname === "/api/admin/pendingRequests") {
+          const body = JSON.parse(String(init?.body)) as { requestId: string };
+          const row = rows.find((item) => item.requestId === body.requestId);
+          if (row) {
+            row.status = "denied";
+          }
+          return jsonResponse(200, { message: "denied" });
+        }
+        return jsonResponse(404, { error: `unexpected ${method} ${pathname}` });
+      },
+      ui
+    );
+    await check.run();
+    expect(uiCalls).toBe(1);
+  });
+
 });

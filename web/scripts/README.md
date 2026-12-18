@@ -121,7 +121,7 @@ npx tsx scripts/lucaHappyPathCheck.ts --check full --target preview --base-url h
 #### How lucaHappyPathCheck.ts works
 
 1. Daily: GET `/api/admin/approvers` while logged out. The list must include Michael. The check sends no POST.
-2. Full: load `/login`, enter the dedicated test email, load the admin list, submit one request to Michael, confirm pending, then Deny that request.
+2. Full: Playwright opens `/login` and waits for `#email-input`. GET HTML is not enough. Playwright enters the test email and waits for the access-request form. Playwright does not click Request Access. The script then loads the admin list, submits one request to Michael, confirms `status: pending`, then Deny that request.
 3. Deny runs only when the request email is the dedicated test email and the name is the automated-test name.
 4. Scheduled runs and full production runs require `LUCA_CHECK_ENABLED=true`.
 

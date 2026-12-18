@@ -113,6 +113,10 @@ const server = http.createServer((req, res) => {
     serveWidgetHtml(res);
     return;
   }
+  if (pathname === "/login") {
+    send(res, 200, fs.readFileSync(path.join(here, "fixtures", "luca-login.html")), CONTENT_TYPES[".html"]);
+    return;
+  }
   if (pathname === "/admin-ajax.php") {
     handleAdminAjax(req, res, requestUrl);
     return;

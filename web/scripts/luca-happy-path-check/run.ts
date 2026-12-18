@@ -25,6 +25,9 @@ import {
   resolveEffectiveTarget,
   selectTestPendingRequests,
 } from "./safety";
+import type { SignInUiOptions, SignInUiResult } from "./signInUi";
+
+export type SignInUiFn = (options: SignInUiOptions) => Promise<SignInUiResult>;
 
 export interface CheckConfig {
   checkType: CheckType;
@@ -51,12 +54,20 @@ export class LucaHappyPathCheck {
   private authToken: string | null = null;
   private submittedRequestId: string | null = null;
   private readonly fetchImpl: FetchLike;
+  private readonly signInUi: SignInUiFn;
 
   constructor(
     private readonly config: CheckConfig,
-    fetchImpl: FetchLike = fetch
+    fetchImpl: FetchLike = fetch,
+    signInUi?: SignInUiFn
   ) {
     this.fetchImpl = fetchImpl;
+    this.signInUi =
+      signInUi ??
+      (async (options) => {
+        const { verifySignInUi } = await import("./signInUi");
+        return verifySignInUi(options);
+      });
   }
 
   async run(): Promise<void> {
@@ -89,9 +100,13 @@ export class LucaHappyPathCheck {
   private async runFull(): Promise<void> {
     try {
       await this.loadSignInPage();
+      const uiState = await this.signInUi({
+        baseUrl: this.config.baseUrl,
+        testEmail: this.config.testEmail,
+      });
       const loginState = await this.enterTestEmail();
       const michael = await this.loadApproversLoggedOut();
-      if (loginState === "request-pending") {
+      if (uiState.outcome === "request-pending" || loginState === "request-pending") {
         await this.clearLeftoverTestRequest();
       }
       await this.submitAccessRequest(michael);

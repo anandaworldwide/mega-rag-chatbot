@@ -97,6 +97,11 @@ jobs:
           echo "base_url=$base_url" >> "$GITHUB_OUTPUT"
           echo "Selected check=$check target=$target"
 
+      - name: Install Playwright Chromium
+        if: steps.select.outputs.check == 'full'
+        working-directory: ./web
+        run: npx playwright install --with-deps chromium
+
       - name: Run Luca happy-path check
         working-directory: ./web
         env:
