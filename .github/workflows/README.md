@@ -73,6 +73,24 @@ This directory contains automated CI/CD workflows for the Ananda Library Chatbot
 
 **Status:** This workflow reports hygiene failures. It does not replace Monorepo CI.
 
+### `luca-happy-path-check.yml` - Luca production happy-path checks
+
+**Triggers:**
+
+- Daily at 16:00 UTC (08:00 PT in winter, 09:00 PT in summer)
+- Tuesday and Friday at 16:30 UTC (08:30 PT in winter, 09:30 PT in summer)
+- Manual trigger. The operator must choose a target. The default target is `preview`.
+
+**What it does:**
+
+- Daily job: logged-out GET `/api/admin/approvers`. The list must include Michael. The job sends no POST.
+- Full job: sign-in page, unused test email, admin list, one access request to Michael, pending confirm, then Deny cleanup.
+- Scheduled runs stay off until repository variable `LUCA_CHECK_ENABLED` is `true`.
+- Full check against production also requires `LUCA_CHECK_ENABLED=true`.
+- A failure opens or updates a GitHub issue assigned to `mowliv`. A pass sends no notice.
+
+**Status:** Keep this workflow off until the pull request is merged and Michael approves.
+
 ## Required Status Checks
 
 To configure required status checks in GitHub:
