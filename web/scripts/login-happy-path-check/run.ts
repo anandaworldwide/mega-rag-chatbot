@@ -7,20 +7,19 @@ import {
   CheckType,
   DEFAULT_APPROVER_NAME,
   DEFAULT_DENY_NOTE,
-  DEFAULT_REQUESTER_NAME,
-  DEFAULT_SITE_ID,
   DEFAULT_TEST_EMAIL,
   HttpCall,
   PendingRequest,
-  PRODUCTION_BASE_URL,
   SIGN_IN_APPROVER_ERROR,
   assertDailyCallsAreReadOnly,
   assertFullCheckHostAllowed,
   assertSafeToDeny,
   assertSignInPageHealthy,
+  assertSiteHappyPathCheckEnabled,
   assertTestEmailNotWhitelisted,
   classifyLoginLinkResponse,
   findMichaelApprover,
+  loadSiteHappyPathDefaults,
   pendingHasRequest,
   resolveEffectiveTarget,
   selectTestPendingRequests,
@@ -42,14 +41,15 @@ export interface CheckConfig {
   whitelistPath: string;
   adminEmail?: string;
   adminPassword?: string;
-  enabledValue?: string;
+  eventName?: string;
+  productionHosts: string[];
 }
 
 export interface FetchLike {
   (input: string, init?: RequestInit): Promise<Response>;
 }
 
-export class LucaHappyPathCheck {
+export class LoginHappyPathCheck {
   readonly calls: HttpCall[] = [];
   private authToken: string | null = null;
   private submittedRequestId: string | null = null;
@@ -71,8 +71,13 @@ export class LucaHappyPathCheck {
   }
 
   async run(): Promise<void> {
-    assertFullCheckHostAllowed(this.config.checkType, this.config.baseUrl, this.config.enabledValue);
-    resolveEffectiveTarget(this.config.target, this.config.baseUrl);
+    assertFullCheckHostAllowed(
+      this.config.checkType,
+      this.config.baseUrl,
+      this.config.eventName,
+      this.config.productionHosts
+    );
+    resolveEffectiveTarget(this.config.target, this.config.baseUrl, this.config.productionHosts);
     this.assertWhitelist();
 
     if (this.config.checkType === "daily") {
@@ -262,7 +267,7 @@ export class LucaHappyPathCheck {
       return;
     }
     if (!this.config.adminEmail || !this.config.adminPassword) {
-      throw new Error("Admin login needs LUCA_CHECK_ADMIN_EMAIL and LUCA_CHECK_ADMIN_PASSWORD.");
+      throw new Error("Admin login needs LOGIN_CHECK_ADMIN_EMAIL and LOGIN_CHECK_ADMIN_PASSWORD.");
     }
     const response = await this.request("POST", "/api/auth/loginWithPassword", {
       json: {
@@ -364,14 +369,16 @@ export function configFromEnv(args: {
   checkType: CheckType;
   target: CheckTarget;
   baseUrl?: string;
+  siteId: string;
   env?: NodeJS.ProcessEnv;
 }): CheckConfig {
   const env = args.env ?? process.env;
-  const siteId = env.LUCA_CHECK_SITE_ID?.trim() || DEFAULT_SITE_ID;
+  const site = loadSiteHappyPathDefaults(args.siteId, env.LOGIN_CHECK_CONFIG_FILE?.trim());
+  assertSiteHappyPathCheckEnabled(site);
   const defaultBase =
     args.target === "production"
-      ? env.LUCA_CHECK_BASE_URL?.trim() || PRODUCTION_BASE_URL
-      : env.LUCA_CHECK_BASE_URL?.trim();
+      ? env.LOGIN_CHECK_BASE_URL?.trim() || site.productionBaseUrl
+      : env.LOGIN_CHECK_BASE_URL?.trim();
   const baseUrl = args.baseUrl?.trim() || defaultBase;
   if (!baseUrl) {
     throw new Error("Base URL is required for preview and local. Pass --base-url.");
@@ -380,15 +387,17 @@ export function configFromEnv(args: {
     checkType: args.checkType,
     target: args.target,
     baseUrl: baseUrl.replace(/\/$/, ""),
-    testEmail: env.LUCA_CHECK_TEST_EMAIL?.trim() || DEFAULT_TEST_EMAIL,
-    requesterName: env.LUCA_CHECK_REQUESTER_NAME?.trim() || DEFAULT_REQUESTER_NAME,
-    denyNote: env.LUCA_CHECK_DENY_NOTE?.trim() || DEFAULT_DENY_NOTE,
-    expectedApproverName: env.LUCA_CHECK_EXPECTED_APPROVER_NAME?.trim() || DEFAULT_APPROVER_NAME,
-    expectedApproverEmail: env.LUCA_CHECK_EXPECTED_APPROVER_EMAIL?.trim() || undefined,
-    siteId,
-    whitelistPath: resolveWhitelistPath(siteId, env.LUCA_CHECK_WHITELIST_FILE?.trim()),
-    adminEmail: env.LUCA_CHECK_ADMIN_EMAIL?.trim() || undefined,
-    adminPassword: env.LUCA_CHECK_ADMIN_PASSWORD || undefined,
-    enabledValue: env.LUCA_CHECK_ENABLED,
+    testEmail: env.LOGIN_CHECK_TEST_EMAIL?.trim() || site.testEmail || DEFAULT_TEST_EMAIL,
+    requesterName: env.LOGIN_CHECK_REQUESTER_NAME?.trim() || site.requesterName,
+    denyNote: env.LOGIN_CHECK_DENY_NOTE?.trim() || DEFAULT_DENY_NOTE,
+    expectedApproverName:
+      env.LOGIN_CHECK_EXPECTED_APPROVER_NAME?.trim() || site.expectedApproverName || DEFAULT_APPROVER_NAME,
+    expectedApproverEmail: env.LOGIN_CHECK_EXPECTED_APPROVER_EMAIL?.trim() || undefined,
+    siteId: site.siteId,
+    whitelistPath: resolveWhitelistPath(site.siteId, env.LOGIN_CHECK_WHITELIST_FILE?.trim()),
+    adminEmail: env.LOGIN_CHECK_ADMIN_EMAIL?.trim() || undefined,
+    adminPassword: env.LOGIN_CHECK_ADMIN_PASSWORD || undefined,
+    eventName: env.LOGIN_CHECK_EVENT?.trim() || undefined,
+    productionHosts: site.productionHosts,
   };
 }

@@ -1,9 +1,9 @@
-name: Luca Happy Path Check
+name: Login Happy Path Check
 
 # Daily: 16:00 UTC = 08:00 PT in winter (PST) and 09:00 PT in summer (PDT).
 # Full: Tuesday and Friday 16:30 UTC = 08:30 PT in winter and 09:30 PT in summer.
-# Scheduled jobs stay off until LUCA_CHECK_ENABLED is true.
-# Do not turn this on until the PR is merged and Michael approves.
+# Scheduled jobs run for each site with happyPathCheck.enabled in site-config/config.json.
+# Manual full checks against a production host stay blocked.
 
 on:
   schedule:
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "Check target. Use preview or local. Use production only after Michael turns the schedule on."
+        description: "Check target. Use preview or local. Production full checks run on the schedule only."
         required: true
         type: choice
         options:
@@ -32,21 +32,24 @@ on:
         description: "Required for preview or local. Example: https://example.vercel.app"
         required: false
         type: string
+      site_id:
+        description: "Optional. One site ID. The default is every site with happyPathCheck.enabled."
+        required: false
+        type: string
 
 permissions:
   contents: read
   issues: write
 
 concurrency:
-  group: luca-happy-path-check
+  group: login-happy-path-check
   cancel-in-progress: false
 
 jobs:
-  luca-happy-path-check:
-    name: Luca happy-path check
+  login-happy-path-check:
+    name: Login happy-path check
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    if: github.event_name != 'schedule' || vars.LUCA_CHECK_ENABLED == 'true'
 
     steps:
       - name: Checkout code
@@ -72,19 +75,23 @@ jobs:
           INPUT_CHECK: ${{ inputs.check }}
           INPUT_TARGET: ${{ inputs.target }}
           INPUT_BASE_URL: ${{ inputs.base_url }}
+          INPUT_SITE_ID: ${{ inputs.site_id }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             check="$INPUT_CHECK"
             target="$INPUT_TARGET"
             base_url="$INPUT_BASE_URL"
+            site_id="$INPUT_SITE_ID"
           elif [ "$EVENT_SCHEDULE" = "30 16 * * 2,5" ]; then
             check="full"
             target="production"
             base_url=""
+            site_id=""
           else
             check="daily"
             target="production"
             base_url=""
+            site_id=""
           fi
 
           if [ -z "$check" ] || [ -z "$target" ]; then
@@ -95,6 +102,7 @@ jobs:
           echo "check=$check" >> "$GITHUB_OUTPUT"
           echo "target=$target" >> "$GITHUB_OUTPUT"
           echo "base_url=$base_url" >> "$GITHUB_OUTPUT"
+          echo "site_id=$site_id" >> "$GITHUB_OUTPUT"
           echo "Selected check=$check target=$target"
 
       - name: Install Playwright Chromium
@@ -102,25 +110,27 @@ jobs:
         working-directory: ./web
         run: npx playwright install --with-deps chromium
 
-      - name: Run Luca happy-path check
+      - name: Run login happy-path check
         working-directory: ./web
         env:
-          LUCA_CHECK_ENABLED: ${{ vars.LUCA_CHECK_ENABLED }}
-          LUCA_CHECK_EVENT: ${{ github.event_name }}
-          LUCA_CHECK_TEST_EMAIL: ${{ vars.LUCA_CHECK_TEST_EMAIL }}
-          LUCA_CHECK_SITE_ID: ${{ vars.LUCA_CHECK_SITE_ID }}
-          LUCA_CHECK_EXPECTED_APPROVER_NAME: ${{ vars.LUCA_CHECK_EXPECTED_APPROVER_NAME }}
-          LUCA_CHECK_EXPECTED_APPROVER_EMAIL: ${{ secrets.LUCA_CHECK_EXPECTED_APPROVER_EMAIL }}
-          LUCA_CHECK_ADMIN_EMAIL: ${{ secrets.LUCA_CHECK_ADMIN_EMAIL }}
-          LUCA_CHECK_ADMIN_PASSWORD: ${{ secrets.LUCA_CHECK_ADMIN_PASSWORD }}
-          LUCA_CHECK_BASE_URL: ${{ vars.LUCA_CHECK_BASE_URL }}
-          LUCA_CHECK_INPUT_BASE_URL: ${{ steps.select.outputs.base_url }}
+          LOGIN_CHECK_EVENT: ${{ github.event_name }}
+          LOGIN_CHECK_TEST_EMAIL: ${{ vars.LOGIN_CHECK_TEST_EMAIL }}
+          LOGIN_CHECK_SITE_ID: ${{ steps.select.outputs.site_id }}
+          LOGIN_CHECK_EXPECTED_APPROVER_NAME: ${{ vars.LOGIN_CHECK_EXPECTED_APPROVER_NAME }}
+          LOGIN_CHECK_EXPECTED_APPROVER_EMAIL: ${{ secrets.LOGIN_CHECK_EXPECTED_APPROVER_EMAIL }}
+          LOGIN_CHECK_ADMIN_EMAIL: ${{ secrets.LOGIN_CHECK_ADMIN_EMAIL }}
+          LOGIN_CHECK_ADMIN_PASSWORD: ${{ secrets.LOGIN_CHECK_ADMIN_PASSWORD }}
+          LOGIN_CHECK_BASE_URL: ${{ vars.LOGIN_CHECK_BASE_URL }}
+          LOGIN_CHECK_INPUT_BASE_URL: ${{ steps.select.outputs.base_url }}
         run: |
           extra=()
-          if [ -n "${LUCA_CHECK_INPUT_BASE_URL}" ]; then
-            extra+=(--base-url "${LUCA_CHECK_INPUT_BASE_URL}")
+          if [ -n "${LOGIN_CHECK_INPUT_BASE_URL}" ]; then
+            extra+=(--base-url "${LOGIN_CHECK_INPUT_BASE_URL}")
           fi
-          npx tsx scripts/lucaHappyPathCheck.ts \
+          if [ -n "${LOGIN_CHECK_SITE_ID}" ]; then
+            extra+=(--site-id "${LOGIN_CHECK_SITE_ID}")
+          fi
+          npx tsx scripts/loginHappyPathCheck.ts \
             --check "${{ steps.select.outputs.check }}" \
             --target "${{ steps.select.outputs.target }}" \
             "${extra[@]}"
@@ -133,9 +143,9 @@ jobs:
           TARGET: ${{ steps.select.outputs.target }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          title="Luca happy-path check failed"
+          title="Login happy-path check failed"
           body=$(cat <<EOF
-          The Luca happy-path check failed.
+          The login happy-path check failed.
 
           - Check type: ${CHECK_TYPE}
           - Target: ${TARGET}
@@ -147,13 +157,13 @@ jobs:
 
           existing=$(gh issue list \
             --state open \
-            --label luca-happy-path-check \
+            --label login-happy-path-check \
             --limit 1 \
             --json number \
             --jq '.[0].number // empty')
 
-          gh label create luca-happy-path-check \
-            --description "Luca happy-path check failure" \
+          gh label create login-happy-path-check \
+            --description "Login happy-path check failure" \
             --color "D93F0B" \
             --force
 
@@ -163,7 +173,7 @@ jobs:
           else
             gh issue create \
               --title "$title" \
-              --label luca-happy-path-check \
+              --label login-happy-path-check \
               --assignee mowliv \
               --body "$body"
           fi

@@ -73,7 +73,7 @@ This directory contains automated CI/CD workflows for the Ananda Library Chatbot
 
 **Status:** This workflow reports hygiene failures. It does not replace Monorepo CI.
 
-### `luca-happy-path-check.yml` - Luca production happy-path checks
+### `login-happy-path-check.yml` - Login happy-path checks
 
 **Triggers:**
 
@@ -83,13 +83,13 @@ This directory contains automated CI/CD workflows for the Ananda Library Chatbot
 
 **What it does:**
 
-- Daily job: logged-out GET `/api/admin/approvers`. The list must include Michael. The job sends no POST.
-- Full job: Playwright sign-in page check, unused test email, admin list, one access request to Michael, confirm `status: pending`, then Deny cleanup.
-- Scheduled runs stay off until repository variable `LUCA_CHECK_ENABLED` is `true`.
-- Full check against a host that is not loopback also requires `LUCA_CHECK_ENABLED=true`. The job may run a full check with the value off only against `localhost`, `127.0.0.1`, or `::1`.
+- Daily job: logged-out GET `/api/admin/approvers`. The list must include the configured approver. The job sends no POST.
+- Full job: Playwright sign-in page check, unused test email, admin list, one access request, confirm `status: pending`, then Deny cleanup.
+- Scheduled runs execute for each site with `happyPathCheck.enabled` in `web/site-config/config.json`.
+- A manual full check against a host that is not loopback is blocked. A scheduled full check against a production host is allowed.
 - A failure opens or updates a GitHub issue assigned to `mowliv`. A pass sends no notice.
 
-**Status:** Keep this workflow off until the pull request is merged and Michael approves.
+**Status:** The schedule is on after merge for sites whose configuration enables the check.
 
 ## Required Status Checks
 

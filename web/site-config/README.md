@@ -93,6 +93,7 @@ When `enableAutoAuthorScope` is enabled:
   `defaultLevel` defines public/default access, `superuserLevel` defines the highest local role level, and
   `salesforceOnlyLevels` can reserve levels for Salesforce-derived access.
 - `loginImage`: Image to display on the login screen
+- `happyPathCheck`: Optional login happy-path check. Set `enabled` to `true` for a login site to run the scheduled check. Put the production URL in `productionBaseUrl`, extra production host names in `productionHosts`, the automated-test requester name in `requesterName`, and optional `testEmail` and `expectedApproverName`. Other sites stay off unless this object has `enabled: true`.
 
 ## Prompts
 

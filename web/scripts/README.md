@@ -105,27 +105,30 @@ node scripts/typecheck.cjs [file1.ts] [file2.tsx] ...
 4. Executes the TypeScript compiler with the appropriate configuration
 5. Reports errors and cleans up temporary files
 
-### `lucaHappyPathCheck.ts`
+### `loginHappyPathCheck.ts`
 
-Production happy-path checks for Luca at https://luca.ananda.org.
+Login happy-path checks for each site with `happyPathCheck.enabled` in `site-config/config.json`.
 
-#### Usage of lucaHappyPathCheck.ts
+#### Usage of loginHappyPathCheck.ts
 
 ```bash
-npx tsx scripts/lucaHappyPathCheck.ts --check daily --target production
-npx tsx scripts/lucaHappyPathCheck.ts --check full --target preview --base-url https://example.vercel.app
+npx tsx scripts/loginHappyPathCheck.ts --check daily --target production
+npx tsx scripts/loginHappyPathCheck.ts --check full --target preview --base-url https://example.vercel.app
+npx tsx scripts/loginHappyPathCheck.ts --check daily --target production --site-id SITE
 ```
 
 `--target` is required. `--check` is required. The default GitHub Actions target is `preview`.
+`--site-id` is optional. When it is omitted, the script runs every enabled site.
 
-#### How lucaHappyPathCheck.ts works
+#### How loginHappyPathCheck.ts works
 
-1. Daily: GET `/api/admin/approvers` while logged out. The list must include Michael. The check sends no POST.
-2. Full: Playwright opens `/login` and waits for `#email-input`. GET HTML is not enough. Playwright enters the test email and waits for the access-request form. Playwright does not click Request Access. The script then loads the admin list, submits one request to Michael, confirms `status: pending`, then Deny that request.
+1. Daily: GET `/api/admin/approvers` while logged out. The list must include the configured approver. The check sends no POST.
+2. Full: Playwright opens `/login` and waits for `#email-input`. GET HTML is not enough. Playwright enters the test email and waits for the access-request form. Playwright does not click Request Access. The script then loads the admin list, submits one request, confirms `status: pending`, then Deny that request.
 3. Deny runs only when the request email is the dedicated test email and the name is the automated-test name.
-4. Scheduled runs require `LUCA_CHECK_ENABLED=true`. A full check against a host that is not loopback also requires that value.
+4. Site config supplies the production URL, requester name, test email, and expected approver.
+5. A manual full check against a host that is not loopback is blocked. A scheduled full check against a production host is allowed.
 
-Do not run the full check against a non-loopback host until Michael turns the schedule on.
+Do not run a manual full check against a production host.
 
 ### `find-untested-files.js`
 

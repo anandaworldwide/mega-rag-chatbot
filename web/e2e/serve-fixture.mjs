@@ -114,7 +114,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (pathname === "/login") {
-    send(res, 200, fs.readFileSync(path.join(here, "fixtures", "luca-login.html")), CONTENT_TYPES[".html"]);
+    send(res, 200, fs.readFileSync(path.join(here, "fixtures", "login-happy-path.html")), CONTENT_TYPES[".html"]);
     return;
   }
   if (pathname === "/admin-ajax.php") {

@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Luca sign-in fixture</title>
+    <title>Login happy-path sign-in fixture</title>
   </head>
   <body>
     <div id="__next"><main></main></div>
@@ -17,7 +17,7 @@
       }
     </script>
     <script>
-      window.__LUCA_ACCESS_REQUEST_SUBMITTED = false;
+      window.__LOGIN_ACCESS_REQUEST_SUBMITTED = false;
       function renderEmailForm() {
         const main = document.querySelector("main");
         const form = document.createElement("form");
@@ -60,7 +60,7 @@
         form.appendChild(submit);
         form.addEventListener("submit", function (event) {
           event.preventDefault();
-          window.__LUCA_ACCESS_REQUEST_SUBMITTED = true;
+          window.__LOGIN_ACCESS_REQUEST_SUBMITTED = true;
         });
         main.replaceChildren(form);
       }

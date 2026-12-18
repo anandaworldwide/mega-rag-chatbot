@@ -9,26 +9,29 @@ import {
   assertDailyCallsAreReadOnly,
   assertFullCheckHostAllowed,
   assertSafeToDeny,
-  assertScheduledRunAllowed,
   assertSignInPageHealthy,
+  assertSiteHappyPathCheckEnabled,
   assertTestEmailNotWhitelisted,
   classifyLoginLinkResponse,
   findMichaelApprover,
   hostnameOf,
-  isCheckEnabled,
+  isConfiguredProductionHost,
   isLoopbackHost,
+  listEnabledHappyPathSiteIds,
+  loadSiteHappyPathDefaults,
   parseCheckType,
   parseTarget,
   rawHtmlHasEmailInput,
   resolveEffectiveTarget,
   selectTestPendingRequests,
-} from "../../scripts/luca-happy-path-check/safety";
-import { configFromEnv, LucaHappyPathCheck, type SignInUiFn } from "../../scripts/luca-happy-path-check/run";
-import { cli } from "../../scripts/lucaHappyPathCheck";
+} from "../../scripts/login-happy-path-check/safety";
+import { configFromEnv, LoginHappyPathCheck, type SignInUiFn } from "../../scripts/login-happy-path-check/run";
+import { cli } from "../../scripts/loginHappyPathCheck";
 
-const TEST_EMAIL = "luca-happy-path-check@example.com";
-const TEST_NAME = "Automated Test Luca Happy Path Check";
-const WORKFLOW_PATH = path.resolve(__dirname, "../../../.github/workflows/luca-happy-path-check.yml");
+const TEST_EMAIL = "login-happy-path-check@example.com";
+const TEST_NAME = "Automated Test Login Happy Path Check";
+const SITE_ID = "ananda"; // pragma: allowlist secret
+const WORKFLOW_PATH = path.resolve(__dirname, "../../../.github/workflows/login-happy-path-check.yml");
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -44,7 +47,7 @@ function htmlResponse(status: number, html: string): Response {
   });
 }
 
-describe("Luca happy-path safety rules", () => {
+describe("Login happy-path safety rules", () => {
   it("refuses deny when the request email is not the dedicated test email", () => {
     expect(() =>
       assertSafeToDeny(
@@ -119,31 +122,48 @@ describe("Luca happy-path safety rules", () => {
     expect(selected.blocked.map((item) => item.requestId)).toEqual(["req_wrong_name"]);
   });
 
-  it("treats the schedule as off unless LUCA_CHECK_ENABLED is true", () => {
-    expect(isCheckEnabled(undefined)).toBe(false);
-    expect(isCheckEnabled("")).toBe(false);
-    expect(isCheckEnabled("false")).toBe(false);
-    expect(isCheckEnabled("true")).toBe(true);
-    expect(() => assertScheduledRunAllowed(undefined)).toThrow(/Scheduled Luca happy-path check is off/);
-    expect(() => assertScheduledRunAllowed("true")).not.toThrow();
+  it("turns the check on from site config, not from a repository enable variable", () => {
+    const enabled = listEnabledHappyPathSiteIds();
+    expect(enabled).toEqual([SITE_ID]);
+    const site = loadSiteHappyPathDefaults(SITE_ID);
+    expect(site.enabled).toBe(true);
+    expect(site.requireLogin).toBe(true);
+    expect(site.requesterName).toBe("Automated Test Luca Happy Path Check");
+    expect(site.productionBaseUrl).toMatch(/^https:\/\//);
+    expect(() => assertSiteHappyPathCheckEnabled(site)).not.toThrow();
   });
 
-  it("blocks a full check on a non-loopback host unless LUCA_CHECK_ENABLED is true", () => {
-    expect(() => assertFullCheckHostAllowed("full", "https://luca.ananda.org", undefined)).toThrow( // pragma: allowlist secret
-      /Full check against a non-loopback host is blocked/
+  it("keeps the check off for sites that do not enable it", () => {
+    for (const siteId of ["ananda-public", "jairam", "crystal", "photo"]) { // pragma: allowlist secret
+      const site = loadSiteHappyPathDefaults(siteId); // pragma: allowlist secret
+      expect(site.enabled).toBe(false);
+      expect(() => assertSiteHappyPathCheckEnabled(site)).toThrow(
+        /Login happy-path check is off|requires requireLogin/
+      );
+    }
+  });
+
+  it("blocks a manual full check on a production host and allows a scheduled full check", () => {
+    const productionUrl = loadSiteHappyPathDefaults(SITE_ID).productionBaseUrl;
+    expect(() => assertFullCheckHostAllowed("full", productionUrl, undefined, [])).toThrow(
+      /Full check against a non-loopback host is blocked for manual runs/
     );
     expect(() =>
-      assertFullCheckHostAllowed(
-        "full",
-        "https://ananda-chatbot-ananda-web-services-projects.vercel.app", // pragma: allowlist secret
-        undefined
-      )
-    ).toThrow(/Full check against a non-loopback host is blocked/);
-    expect(() => assertFullCheckHostAllowed("daily", "https://luca.ananda.org", undefined)).not.toThrow(); // pragma: allowlist secret
-    expect(() => assertFullCheckHostAllowed("full", "http://127.0.0.1:3000", undefined)).not.toThrow();
-    expect(() => assertFullCheckHostAllowed("full", "http://localhost:3000", undefined)).not.toThrow(); // pragma: allowlist secret
-    expect(() => assertFullCheckHostAllowed("full", "http://[::1]:3000", undefined)).not.toThrow();
-    expect(() => assertFullCheckHostAllowed("full", "https://luca.ananda.org", "true")).not.toThrow(); // pragma: allowlist secret
+      assertFullCheckHostAllowed("full", productionUrl, "workflow_dispatch", [])
+    ).toThrow(/Full check against a non-loopback host is blocked for manual runs/);
+    expect(() => assertFullCheckHostAllowed("full", productionUrl, "schedule", [])).not.toThrow();
+    expect(() => assertFullCheckHostAllowed("daily", productionUrl, undefined, [])).not.toThrow();
+    expect(() => assertFullCheckHostAllowed("full", "http://127.0.0.1:3000", undefined, [])).not.toThrow();
+    expect(() => assertFullCheckHostAllowed("full", "http://localhost:3000", undefined, [])).not.toThrow(); // pragma: allowlist secret
+    expect(() => assertFullCheckHostAllowed("full", "http://[::1]:3000", undefined, [])).not.toThrow();
+  });
+
+  it("treats an unknown remote host as production when the host list is empty", () => {
+    expect(isConfiguredProductionHost("preview.example.test", [])).toBe(true);
+    expect(isConfiguredProductionHost("127.0.0.1", [])).toBe(false);
+    expect(
+      isConfiguredProductionHost("preview.example.test", ["prod.example.test"])
+    ).toBe(false);
   });
 
   it("normalizes host names before the production guard", () => {
@@ -157,12 +177,10 @@ describe("Luca happy-path safety rules", () => {
     expect(isLoopbackHost("luca.ananda.org")).toBe(false); // pragma: allowlist secret
   });
 
-  it("treats every remote host as production even when the target flag is preview", () => {
-    expect(resolveEffectiveTarget("preview", "https://luca.ananda.org")).toBe("production"); // pragma: allowlist secret
-    expect(
-      resolveEffectiveTarget("local", "https://ananda-chatbot-ananda-web-services-projects.vercel.app") // pragma: allowlist secret
-    ).toBe("production");
-    expect(resolveEffectiveTarget("local", "http://127.0.0.1:3000")).toBe("local");
+  it("treats configured production hosts as production even when the target flag is preview", () => {
+    const site = loadSiteHappyPathDefaults(SITE_ID);
+    expect(resolveEffectiveTarget("preview", site.productionBaseUrl, site.productionHosts)).toBe("production");
+    expect(resolveEffectiveTarget("local", "http://127.0.0.1:3000", site.productionHosts)).toBe("local");
   });
 
   it("requires an explicit check type and target", () => {
@@ -215,38 +233,47 @@ describe("Luca happy-path safety rules", () => {
   });
 });
 
-describe("Luca happy-path workflow file", () => {
-  it("keeps scheduled runs off unless LUCA_CHECK_ENABLED is true", () => {
+describe("Login happy-path workflow file", () => {
+  it("keeps scheduled runs on and passes the base URL through an environment variable", () => {
     const yaml = fs.readFileSync(WORKFLOW_PATH, "utf8");
-    expect(yaml).toContain("luca-happy-path-check");
+    expect(yaml).toContain("login-happy-path-check");
     expect(yaml).toContain('cron: "0 16 * * *"');
     expect(yaml).toContain('cron: "30 16 * * 2,5"');
-    expect(yaml).toMatch(/vars\.LUCA_CHECK_ENABLED == 'true'/);
     expect(yaml).toContain("default: preview");
-    expect(yaml).toMatch(/if: github\.event_name != 'schedule' \|\| vars\.LUCA_CHECK_ENABLED == 'true'/);
-    expect(yaml).not.toMatch(/LUCA_CHECK_ENABLED:\s*['"]?true['"]?/);
+    expect(yaml).not.toContain("LOGIN_CHECK_ENABLED");
+    expect(yaml).not.toMatch(/if: github\.event_name != 'schedule'/);
     expect(yaml).toContain("Install Playwright Chromium");
     expect(yaml).toContain("npx playwright install --with-deps chromium");
-    expect(yaml).toContain("LUCA_CHECK_INPUT_BASE_URL: ${{ steps.select.outputs.base_url }}");
-    expect(yaml).toContain('"${LUCA_CHECK_INPUT_BASE_URL}"');
+    expect(yaml).toContain("LOGIN_CHECK_INPUT_BASE_URL: ${{ steps.select.outputs.base_url }}");
+    expect(yaml).toContain('"${LOGIN_CHECK_INPUT_BASE_URL}"');
     expect(yaml).not.toContain('extra+=(--base-url "${{ steps.select.outputs.base_url }}")');
+    expect(yaml).toContain("--label login-happy-path-check");
   });
 });
 
-describe("Luca happy-path CLI gates", () => {
-  it("refuses a scheduled run when the enable setting is off", async () => {
-    const codePromise = cli(["--check", "daily", "--target", "production"], {
+describe("Login happy-path CLI gates", () => {
+  it("refuses a full check against a production host on a manual run", async () => {
+    const site = loadSiteHappyPathDefaults(SITE_ID);
+    const codePromise = cli(["--check", "full", "--target", "preview", "--base-url", site.productionBaseUrl, "--site-id", SITE_ID], {
       ...process.env,
-      LUCA_CHECK_EVENT: "schedule",
-      LUCA_CHECK_ENABLED: "",
+      LOGIN_CHECK_EVENT: "workflow_dispatch",
+      LOGIN_CHECK_WHITELIST_FILE: path.join(os.tmpdir(), "missing-whitelist.json"),
     });
-    await expect(codePromise).rejects.toThrow(/Scheduled Luca happy-path check is off/);
+    await expect(codePromise).rejects.toThrow(/Full check against a non-loopback host is blocked for manual runs/);
+  });
+
+  it("refuses a site whose happy-path check is off", async () => {
+    const codePromise = cli(["--check", "daily", "--target", "production", "--site-id", "jairam"], {
+      ...process.env,
+      LOGIN_CHECK_EVENT: "schedule",
+    });
+    await expect(codePromise).rejects.toThrow(/Login happy-path check is off/);
   });
 });
 
-describe("Luca happy-path HTTP checks", () => {
-  const whitelistDir = fs.mkdtempSync(path.join(os.tmpdir(), "luca-check-"));
-  const whitelistPath = path.join(whitelistDir, "ananda-whitelist.json");
+describe("Login happy-path HTTP checks", () => {
+  const whitelistDir = fs.mkdtempSync(path.join(os.tmpdir(), "login-check-"));
+  const whitelistPath = path.join(whitelistDir, `${SITE_ID}-whitelist.json`);
 
   beforeAll(() => {
     fs.writeFileSync(whitelistPath, JSON.stringify(["ananda.org", "crystalclarity.com"])); // pragma: allowlist secret
@@ -263,13 +290,14 @@ describe("Luca happy-path HTTP checks", () => {
       baseUrl: "http://127.0.0.1:3999",
       testEmail: TEST_EMAIL,
       requesterName: TEST_NAME,
-      denyNote: "Automated test denial. Luca happy-path check. This is not a real access request.",
+      denyNote: "Automated test denial. Login happy-path check. This is not a real access request.",
       expectedApproverName: "Michael",
-      siteId: "ananda",
+      siteId: SITE_ID,
       whitelistPath,
       adminEmail: "admin@example.com",
       adminPassword: "test-password",
-      enabledValue: "false",
+      eventName: undefined,
+      productionHosts: [],
     };
   }
 
@@ -289,12 +317,12 @@ describe("Luca happy-path HTTP checks", () => {
     async (baseUrl, target) => {
       let fetchCalls = 0;
       let uiCalls = 0;
-      const check = new LucaHappyPathCheck(
+      const check = new LoginHappyPathCheck(
         {
           ...baseConfig("full"),
           target,
           baseUrl,
-          enabledValue: "",
+          eventName: "workflow_dispatch",
         },
         async () => {
           fetchCalls += 1;
@@ -305,26 +333,28 @@ describe("Luca happy-path HTTP checks", () => {
           throw new Error("Playwright must not run");
         }
       );
-      await expect(check.run()).rejects.toThrow(/Full check against a non-loopback host is blocked/);
+      await expect(check.run()).rejects.toThrow(/Full check against a non-loopback host is blocked for manual runs/);
       expect(fetchCalls).toBe(0);
       expect(uiCalls).toBe(0);
       expect(check.calls).toEqual([]);
     }
   );
 
-  it("blocks a full check when LUCA_CHECK_BASE_URL is the production Vercel host", async () => {
+  it("blocks a full check when LOGIN_CHECK_BASE_URL is a configured production host", async () => {
     let fetchCalls = 0;
+    const site = loadSiteHappyPathDefaults(SITE_ID);
     const config = configFromEnv({
       checkType: "full",
       target: "preview",
+      siteId: SITE_ID,
       env: {
-        LUCA_CHECK_ENABLED: "",
-        LUCA_CHECK_BASE_URL: "https://ananda-chatbot-ananda-web-services-projects.vercel.app", // pragma: allowlist secret
-        LUCA_CHECK_WHITELIST_FILE: whitelistPath,
-        LUCA_CHECK_SITE_ID: "ananda", // pragma: allowlist secret
+        LOGIN_CHECK_EVENT: "workflow_dispatch",
+        LOGIN_CHECK_BASE_URL: site.productionBaseUrl,
+        LOGIN_CHECK_WHITELIST_FILE: whitelistPath,
       },
     });
-    const check = new LucaHappyPathCheck(
+    expect(config.requesterName).toBe("Automated Test Luca Happy Path Check");
+    const check = new LoginHappyPathCheck(
       config,
       async () => {
         fetchCalls += 1;
@@ -334,22 +364,103 @@ describe("Luca happy-path HTTP checks", () => {
         throw new Error("Playwright must not run");
       }
     );
-    await expect(check.run()).rejects.toThrow(/Full check against a non-loopback host is blocked/);
+    await expect(check.run()).rejects.toThrow(/Full check against a non-loopback host is blocked for manual runs/);
     expect(fetchCalls).toBe(0);
     expect(check.calls).toEqual([]);
   });
 
-  it("allows a full check against http://127.0.0.1:3000 with target local while the enable value is off", async () => {
+  it("reads production URL and requester name from site configuration", () => {
+    const site = loadSiteHappyPathDefaults(SITE_ID);
+    const config = configFromEnv({
+      checkType: "daily",
+      target: "production",
+      siteId: SITE_ID,
+      env: {
+        LOGIN_CHECK_WHITELIST_FILE: whitelistPath,
+      },
+    });
+    expect(config.baseUrl).toBe(site.productionBaseUrl);
+    expect(config.requesterName).toBe("Automated Test Luca Happy Path Check");
+    expect(config.testEmail).toBe(TEST_EMAIL);
+    expect(config.expectedApproverName).toBe("Michael");
+    expect(config.productionHosts.length).toBeGreaterThan(0);
+  });
+
+  it("allows a scheduled full check against a production host and uses mock fetch only", async () => {
+    const site = loadSiteHappyPathDefaults(SITE_ID);
     const pending = new Map<
       string,
       { requestId: string; requesterEmail: string; requesterName: string; status: string }
     >();
-    const check = new LucaHappyPathCheck(
+    const check = new LoginHappyPathCheck(
+      {
+        ...baseConfig("full"),
+        target: "production",
+        baseUrl: site.productionBaseUrl,
+        eventName: "schedule",
+        productionHosts: site.productionHosts,
+      },
+      async (url, init) => {
+        const method = (init?.method || "GET").toUpperCase();
+        const pathname = new URL(url).pathname;
+        expect(url.startsWith(site.productionBaseUrl)).toBe(true);
+        if (method === "GET" && pathname === "/login") {
+          return htmlResponse(200, "<main></main>");
+        }
+        if (method === "POST" && pathname === "/api/auth/checkAuthMethod") {
+          return jsonResponse(200, { hasPassword: false });
+        }
+        if (method === "POST" && pathname === "/api/auth/requestLoginLink") {
+          return jsonResponse(200, { next: "request-approval" });
+        }
+        if (method === "GET" && pathname === "/api/admin/approvers") {
+          return jsonResponse(200, {
+            regions: [
+              {
+                name: "Global",
+                admins: [{ name: "Michael Olivier", email: "michael@example.org", location: "Global" }],
+              },
+            ],
+          });
+        }
+        if (method === "POST" && pathname === "/api/auth/loginWithPassword") {
+          return jsonResponse(200, { message: "ok" }, { "Set-Cookie": "authToken=admin-jwt; Path=/" });
+        }
+        if (method === "GET" && pathname === "/api/admin/pendingRequests") {
+          return jsonResponse(200, { requests: Array.from(pending.values()) });
+        }
+        if (method === "POST" && pathname === "/api/admin/requestApproval") {
+          pending.set("req_scheduled", {
+            requestId: "req_scheduled",
+            requesterEmail: TEST_EMAIL,
+            requesterName: TEST_NAME,
+            status: "pending",
+          });
+          return jsonResponse(200, { requestId: "req_scheduled" });
+        }
+        if (method === "POST" && pathname === "/api/admin/pendingRequests") {
+          pending.delete("req_scheduled");
+          return jsonResponse(200, { message: "denied" });
+        }
+        return jsonResponse(404, { error: `unexpected ${method} ${pathname}` });
+      },
+      mockSignInUi
+    );
+    await check.run();
+    expect(pending.size).toBe(0);
+    expect(check.calls.length).toBeGreaterThan(0);
+  });
+
+  it("allows a full check against http://127.0.0.1:3000 with target local on a manual run", async () => {
+    const pending = new Map<
+      string,
+      { requestId: string; requesterEmail: string; requesterName: string; status: string }
+    >();
+    const check = new LoginHappyPathCheck(
       {
         ...baseConfig("full"),
         target: "local",
         baseUrl: "http://127.0.0.1:3000",
-        enabledValue: "",
       },
       async (url, init) => {
         const method = (init?.method || "GET").toUpperCase();
@@ -404,7 +515,7 @@ describe("Luca happy-path HTTP checks", () => {
 
   it("daily check loads approvers while logged out and sends no POST", async () => {
     const methods: string[] = [];
-    const check = new LucaHappyPathCheck(baseConfig("daily"), async (url, init) => {
+    const check = new LoginHappyPathCheck(baseConfig("daily"), async (url, init) => {
       const method = (init?.method || "GET").toUpperCase();
       methods.push(method);
       expect(url).toBe("http://127.0.0.1:3999/api/admin/approvers");
@@ -431,7 +542,7 @@ describe("Luca happy-path HTTP checks", () => {
     >();
     const posts: string[] = [];
 
-    const check = new LucaHappyPathCheck(baseConfig("full"), async (url, init) => {
+    const check = new LoginHappyPathCheck(baseConfig("full"), async (url, init) => {
       const method = (init?.method || "GET").toUpperCase();
       const parsed = new URL(url);
       const pathname = parsed.pathname;
@@ -523,7 +634,7 @@ describe("Luca happy-path HTTP checks", () => {
       },
     ];
 
-    const check = new LucaHappyPathCheck(baseConfig("full"), async (url, init) => {
+    const check = new LoginHappyPathCheck(baseConfig("full"), async (url, init) => {
       const method = (init?.method || "GET").toUpperCase();
       const pathname = new URL(url).pathname;
       if (method === "GET" && pathname === "/login") {
@@ -580,7 +691,7 @@ describe("Luca happy-path HTTP checks", () => {
 
   it("fails with a clear message when a leftover test-email request has the wrong name", async () => {
     const denied: string[] = [];
-    const check = new LucaHappyPathCheck(baseConfig("full"), async (url, init) => {
+    const check = new LoginHappyPathCheck(baseConfig("full"), async (url, init) => {
       const method = (init?.method || "GET").toUpperCase();
       const pathname = new URL(url).pathname;
       if (method === "GET" && pathname === "/login") {
@@ -638,7 +749,7 @@ describe("Luca happy-path HTTP checks", () => {
       expect(options.baseUrl).toBe("http://127.0.0.1:3999");
       return { outcome: "request-approval" };
     };
-    const check = new LucaHappyPathCheck(
+    const check = new LoginHappyPathCheck(
       baseConfig("full"),
       async (url, init) => {
         const method = (init?.method || "GET").toUpperCase();

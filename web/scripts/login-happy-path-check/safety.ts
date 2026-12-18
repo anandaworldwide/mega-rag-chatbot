@@ -1,12 +1,12 @@
-export const DEFAULT_TEST_EMAIL = "luca-happy-path-check@example.com";
-export const DEFAULT_REQUESTER_NAME = "Automated Test Luca Happy Path Check";
-export const DEFAULT_DENY_NOTE = "Automated test denial. Luca happy-path check. This is not a real access request.";
+import fs from "fs";
+import path from "path";
+
+export const DEFAULT_TEST_EMAIL = "login-happy-path-check@example.com";
+export const DEFAULT_DENY_NOTE =
+  "Automated test denial. Login happy-path check. This is not a real access request.";
 export const DEFAULT_APPROVER_NAME = "Michael";
-export const PRODUCTION_HOST = "luca.ananda.org";
-export const PRODUCTION_BASE_URL = "https://luca.ananda.org";
-export const DEFAULT_SITE_ID = "ananda";
-export const ENABLE_VALUE = "true";
 export const SIGN_IN_APPROVER_ERROR = "Failed to fetch admin approvers";
+export const SCHEDULE_EVENT = "schedule";
 
 export type CheckType = "daily" | "full";
 export type CheckTarget = "production" | "preview" | "local";
@@ -37,13 +37,96 @@ export interface HttpCall {
   url: string;
 }
 
-export function isCheckEnabled(value: string | undefined | null): boolean {
-  return (value ?? "").trim().toLowerCase() === ENABLE_VALUE;
+export interface SiteHappyPathDefaults {
+  siteId: string;
+  enabled: boolean;
+  requireLogin: boolean;
+  productionBaseUrl: string;
+  productionHosts: string[];
+  requesterName: string;
+  testEmail?: string;
+  expectedApproverName?: string;
 }
 
-export function assertScheduledRunAllowed(enabledValue: string | undefined | null): void {
-  if (!isCheckEnabled(enabledValue)) {
-    throw new Error("Scheduled Luca happy-path check is off. Set LUCA_CHECK_ENABLED to true after Michael approves.");
+interface RawHappyPathCheck {
+  enabled?: boolean;
+  productionBaseUrl?: string;
+  productionHosts?: string[];
+  requesterName?: string;
+  testEmail?: string;
+  expectedApproverName?: string;
+}
+
+interface RawSiteConfig {
+  requireLogin?: boolean;
+  accessControl?: { originUrl?: string };
+  happyPathCheck?: RawHappyPathCheck;
+}
+
+export function resolveSiteConfigPath(explicitPath?: string): string {
+  const candidates = [
+    explicitPath,
+    path.resolve(process.cwd(), "web", "site-config", "config.json"),
+    path.resolve(process.cwd(), "site-config", "config.json"),
+  ].filter((item): item is string => Boolean(item));
+  const found = candidates.find((candidate) => fs.existsSync(candidate));
+  if (!found) {
+    throw new Error("Site config file was not found.");
+  }
+  return found;
+}
+
+function readAllSiteConfigs(configPath?: string): Record<string, RawSiteConfig> {
+  const raw = fs.readFileSync(resolveSiteConfigPath(configPath), "utf8");
+  const parsed = JSON.parse(raw) as unknown;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Site config file is invalid.");
+  }
+  return parsed as Record<string, RawSiteConfig>;
+}
+
+export function listEnabledHappyPathSiteIds(configPath?: string): string[] {
+  return Object.entries(readAllSiteConfigs(configPath))
+    .filter(([, site]) => site?.happyPathCheck?.enabled === true)
+    .map(([siteId]) => siteId);
+}
+
+export function loadSiteHappyPathDefaults(siteId: string, configPath?: string): SiteHappyPathDefaults {
+  const site = readAllSiteConfigs(configPath)[siteId];
+  if (!site) {
+    throw new Error(`Site config does not include site ${siteId}.`);
+  }
+  const happy = site.happyPathCheck || {};
+  const productionBaseUrl = (happy.productionBaseUrl || site.accessControl?.originUrl || "").trim().replace(/\/$/, "");
+  const hosts = [...(happy.productionHosts || [])];
+  if (productionBaseUrl) {
+    hosts.push(hostnameOf(productionBaseUrl));
+  }
+  const productionHosts = [...new Set(hosts.map((item) => normalizeHostname(item)).filter(Boolean))];
+  return {
+    siteId,
+    enabled: happy.enabled === true,
+    requireLogin: site.requireLogin === true,
+    productionBaseUrl,
+    productionHosts,
+    requesterName: (happy.requesterName || "").trim(),
+    testEmail: happy.testEmail?.trim() || undefined,
+    expectedApproverName: happy.expectedApproverName?.trim() || undefined,
+  };
+}
+
+export function assertSiteHappyPathCheckEnabled(site: SiteHappyPathDefaults): void {
+  if (!site.requireLogin) {
+    throw new Error(`Login happy-path check requires requireLogin on site ${site.siteId}.`);
+  }
+  if (!site.enabled) {
+    throw new Error(`Login happy-path check is off for site ${site.siteId}.`);
+  }
+  if (!site.productionBaseUrl) {
+    throw new Error(`Site ${site.siteId} has no happyPathCheck.productionBaseUrl or accessControl.originUrl.`);
+  }
+  if (!site.requesterName) {
+    throw new Error(`Site ${site.siteId} has no happyPathCheck.requesterName.`);
   }
 }
 
@@ -94,17 +177,21 @@ export function isLoopbackHost(hostname: string): boolean {
   return host === "localhost" || host === "127.0.0.1" || host === "::1";
 }
 
-export function isProductionHost(hostname: string): boolean {
-  return !isLoopbackHost(hostname);
+export function isConfiguredProductionHost(hostname: string, productionHosts: string[]): boolean {
+  const host = normalizeHostname(hostname);
+  if (productionHosts.length === 0) {
+    return !isLoopbackHost(host);
+  }
+  return productionHosts.some((item) => normalizeHostname(item) === host);
 }
 
-export function resolveEffectiveTarget(target: CheckTarget, baseUrl: string): CheckTarget {
+export function resolveEffectiveTarget(target: CheckTarget, baseUrl: string, productionHosts: string[]): CheckTarget {
   const host = hostnameOf(baseUrl);
-  if (isProductionHost(host)) {
+  if (isConfiguredProductionHost(host, productionHosts)) {
     return "production";
   }
   if (target === "production") {
-    throw new Error(`Target production requires a remote host. Got ${host}.`);
+    throw new Error(`Target production requires a production host. Got ${host}.`);
   }
   return target;
 }
@@ -112,19 +199,22 @@ export function resolveEffectiveTarget(target: CheckTarget, baseUrl: string): Ch
 export function assertFullCheckHostAllowed(
   checkType: CheckType,
   baseUrl: string,
-  enabledValue: string | undefined | null
+  eventName: string | undefined | null,
+  _productionHosts: string[] = []
 ): void {
   if (checkType !== "full") {
     return;
   }
-  if (isCheckEnabled(enabledValue)) {
+  const host = hostnameOf(baseUrl);
+  if (isLoopbackHost(host)) {
     return;
   }
-  if (!isLoopbackHost(hostnameOf(baseUrl))) {
-    throw new Error(
-      "Full check against a non-loopback host is blocked. Set LUCA_CHECK_ENABLED to true after Michael approves."
-    );
+  if ((eventName ?? "").trim() === SCHEDULE_EVENT) {
+    return;
   }
+  throw new Error(
+    "Full check against a non-loopback host is blocked for manual runs. Scheduled runs can target production."
+  );
 }
 
 export function emailsMatch(actual: string | undefined, expected: string): boolean {
@@ -186,7 +276,7 @@ export function findMichaelApprover(
     throw new Error(`Admin list does not include ${expectedFirstName}.`);
   }
   if (byName.length > 1) {
-    throw new Error(`Admin list has more than one ${expectedFirstName}. Set LUCA_CHECK_EXPECTED_APPROVER_EMAIL.`);
+    throw new Error(`Admin list has more than one ${expectedFirstName}. Set LOGIN_CHECK_EXPECTED_APPROVER_EMAIL.`);
   }
   return byName[0];
 }
