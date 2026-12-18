@@ -1,12 +1,21 @@
 import React, { useEffect, useRef } from "react";
 import { LoginContactUsLink } from "@/components/LoginContactUsLink";
 
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 interface LoginAccessInfoModalProps {
   isOpen: boolean;
   onClose: () => void;
   title: string;
   paragraphs: readonly string[];
   showContactUs?: boolean;
+}
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (element) => element.getAttribute("aria-hidden") !== "true"
+  );
 }
 
 export default function LoginAccessInfoModal({
@@ -17,7 +26,6 @@ export default function LoginAccessInfoModal({
   showContactUs = false,
 }: LoginAccessInfoModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
-  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -27,41 +35,63 @@ export default function LoginAccessInfoModal({
       return;
     }
 
-    previousFocusRef.current = document.activeElement as HTMLElement | null;
-    closeButtonRef.current?.focus();
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-    const handleKeyDown = (event: KeyboardEvent) => {
+    const dialog = dialogRef.current;
+    if (dialog) {
+      const focusable = getFocusableElements(dialog);
+      (focusable[0] ?? dialog).focus();
+    }
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
         onCloseRef.current();
         return;
       }
 
-      if (event.key !== "Tab" || !dialogRef.current) {
+      if (event.key !== "Tab") {
         return;
       }
 
-      const focusable = dialogRef.current.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      );
+      const container = dialogRef.current;
+      if (!container) {
+        return;
+      }
+
+      const focusable = getFocusableElements(container);
       if (focusable.length === 0) {
+        event.preventDefault();
+        container.focus();
         return;
       }
 
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
+      const active = document.activeElement;
+      const focusIsOutside = !container.contains(active);
+
+      if (event.shiftKey) {
+        if (active === first || focusIsOutside) {
+          event.preventDefault();
+          last.focus();
+        }
+        return;
+      }
+
+      if (active === last || focusIsOutside) {
         event.preventDefault();
         first.focus();
       }
-    };
+    }
 
     document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = previousOverflow;
       previousFocusRef.current?.focus();
     };
   }, [isOpen]);
@@ -83,12 +113,25 @@ export default function LoginAccessInfoModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="relative mx-4 max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg bg-white p-6 shadow-lg"
+        tabIndex={-1}
+        className="relative mx-4 max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg bg-white p-6 shadow-lg outline-none"
         onClick={(event) => event.stopPropagation()}
       >
-        <h2 id={titleId} className="mb-4 text-xl font-semibold">
-          {title}
-        </h2>
+        <div className="mb-4 flex items-start justify-between gap-3">
+          <h2 id={titleId} className="text-xl font-semibold">
+            {title}
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-gray-400 hover:text-gray-600 transition-colors"
+            aria-label="Close"
+          >
+            <span className="material-icons" aria-hidden="true">
+              close
+            </span>
+          </button>
+        </div>
         {paragraphs.map((paragraph) => (
           <p key={paragraph} className="mb-4 text-gray-700">
             {paragraph}
@@ -101,7 +144,6 @@ export default function LoginAccessInfoModal({
         ) : null}
         <div className="mt-6 flex justify-end">
           <button
-            ref={closeButtonRef}
             type="button"
             onClick={onClose}
             className="rounded bg-blue-600 px-4 py-2 text-white hover:bg-blue-700"

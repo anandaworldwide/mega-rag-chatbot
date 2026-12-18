@@ -69,6 +69,72 @@ describe("LoginAccessInfoModal", () => {
     expect(dialog.contains(document.activeElement)).toBe(true);
   });
 
+  it("sets tabIndex -1 on the dialog", () => {
+    renderOpen();
+
+    expect(screen.getByRole("dialog")).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("locks body scroll while the dialog is open", () => {
+    document.body.style.overflow = "auto";
+    renderOpen();
+
+    expect(document.body.style.overflow).toBe("hidden");
+    document.body.style.overflow = "";
+  });
+
+  it("restores body overflow after the dialog closes", () => {
+    document.body.style.overflow = "auto";
+    const { rerender } = render(
+      <LoginAccessInfoModal isOpen={true} onClose={jest.fn()} title={APPROVED_TITLE} paragraphs={APPROVED_PARAGRAPHS} />
+    );
+
+    expect(document.body.style.overflow).toBe("hidden");
+
+    rerender(
+      <LoginAccessInfoModal
+        isOpen={false}
+        onClose={jest.fn()}
+        title={APPROVED_TITLE}
+        paragraphs={APPROVED_PARAGRAPHS}
+      />
+    );
+
+    expect(document.body.style.overflow).toBe("auto");
+    document.body.style.overflow = "";
+  });
+
+  it("returns focus to the dialog when Tab is pressed outside it", async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <button type="button">Outside</button>
+        <LoginAccessInfoModal
+          isOpen={true}
+          onClose={jest.fn()}
+          title={APPROVED_TITLE}
+          paragraphs={APPROVED_PARAGRAPHS}
+          showContactUs
+        />
+      </>
+    );
+
+    const dialog = screen.getByRole("dialog");
+    const outside = screen.getByRole("button", { name: "Outside" });
+    const focusable = Array.from(dialog.querySelectorAll<HTMLElement>("a[href], button"));
+    expect(focusable.length).toBeGreaterThan(0);
+
+    outside.focus();
+    expect(dialog.contains(document.activeElement)).toBe(false);
+
+    await user.tab();
+    expect(document.activeElement).toBe(focusable[0]);
+
+    outside.focus();
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(focusable[focusable.length - 1]);
+  });
+
   it("keeps keyboard focus inside the dialog", async () => {
     const user = userEvent.setup();
     renderOpen();
@@ -91,6 +157,21 @@ describe("LoginAccessInfoModal", () => {
     renderOpen(onClose);
 
     await user.click(screen.getByText("Close"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes from the header X button with aria-label Close", async () => {
+    const user = userEvent.setup();
+    const onClose = jest.fn();
+    renderOpen(onClose);
+
+    const xButton = screen.getByLabelText("Close");
+    expect(xButton).toHaveAttribute("aria-label", "Close");
+    const icon = xButton.querySelector(".material-icons");
+    expect(icon).toHaveTextContent("close");
+    expect(icon).toHaveAttribute("aria-hidden", "true");
+
+    await user.click(xButton);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
