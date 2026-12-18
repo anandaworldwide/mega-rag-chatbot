@@ -42,7 +42,8 @@ export interface CheckConfig {
   whitelistPath: string;
   adminEmail?: string;
   adminPassword?: string;
-  eventName?: string;
+  githubActions?: string;
+  githubEventName?: string;
   productionHosts: string[];
 }
 
@@ -75,8 +76,8 @@ export class LoginHappyPathCheck {
     assertFullCheckHostAllowed(
       this.config.checkType,
       this.config.baseUrl,
-      this.config.eventName,
-      this.config.productionHosts
+      this.config.githubActions,
+      this.config.githubEventName
     );
     resolveEffectiveTarget(this.config.target, this.config.baseUrl, this.config.productionHosts);
     this.assertWhitelist();
@@ -399,7 +400,8 @@ export function configFromEnv(args: {
     whitelistPath: resolveWhitelistPath(site.siteId, env.LOGIN_CHECK_WHITELIST_FILE?.trim()),
     adminEmail: env.LOGIN_CHECK_ADMIN_EMAIL?.trim() || undefined,
     adminPassword: env.LOGIN_CHECK_ADMIN_PASSWORD || undefined,
-    eventName: env.LOGIN_CHECK_EVENT?.trim() || undefined,
+    githubActions: env.GITHUB_ACTIONS?.trim() || undefined,
+    githubEventName: env.GITHUB_EVENT_NAME?.trim() || undefined,
     productionHosts: site.productionHosts,
   };
 }

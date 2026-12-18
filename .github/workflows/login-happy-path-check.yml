@@ -113,7 +113,6 @@ jobs:
       - name: Run login happy-path check
         working-directory: ./web
         env:
-          LOGIN_CHECK_EVENT: ${{ github.event_name }}
           LOGIN_CHECK_TEST_EMAIL: ${{ vars.LOGIN_CHECK_TEST_EMAIL }}
           LOGIN_CHECK_SITE_ID: ${{ steps.select.outputs.site_id }}
           LOGIN_CHECK_EXPECTED_APPROVER_NAME: ${{ vars.LOGIN_CHECK_EXPECTED_APPROVER_NAME }}

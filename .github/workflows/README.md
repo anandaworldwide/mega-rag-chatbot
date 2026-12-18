@@ -86,7 +86,7 @@ This directory contains automated CI/CD workflows for the Ananda Library Chatbot
 - Daily job: logged-out GET `/api/admin/approvers`. The list must include the configured approver. The job sends no POST.
 - Full job: Playwright sign-in page check, unused test email, admin list, one access request, confirm `status: pending`, then Deny cleanup.
 - Scheduled runs execute for each site with `happyPathCheck.enabled` in `web/site-config/config.json`.
-- A manual full check against a host that is not loopback is blocked. A scheduled full check against a production host is allowed.
+- A full check against a host that is not loopback is blocked unless GitHub Actions runs the job on a schedule (`GITHUB_ACTIONS=true` and `GITHUB_EVENT_NAME=schedule`). `LOGIN_CHECK_EVENT` has no effect.
 - A failure opens or updates a GitHub issue assigned to `mowliv`. A pass sends no notice.
 
 **Status:** The schedule is on after merge for sites whose configuration enables the check.

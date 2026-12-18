@@ -17,6 +17,7 @@ import {
   hostnameOf,
   isConfiguredProductionHost,
   isLoopbackHost,
+  isScheduledGitHubRun,
   listEnabledHappyPathSiteIds,
   loadSiteHappyPathDefaults,
   parseCheckType,
@@ -143,19 +144,26 @@ describe("Login happy-path safety rules", () => {
     }
   });
 
-  it("blocks a manual full check on a production host and allows a scheduled full check", () => {
+  it("blocks a manual full check on a production host and allows a scheduled GitHub Actions full check", () => {
     const productionUrl = loadSiteHappyPathDefaults(SITE_ID).productionBaseUrl;
-    expect(() => assertFullCheckHostAllowed("full", productionUrl, undefined, [])).toThrow(
+    expect(isScheduledGitHubRun("true", "schedule")).toBe(true);
+    expect(isScheduledGitHubRun("true", "workflow_dispatch")).toBe(false);
+    expect(isScheduledGitHubRun(undefined, "schedule")).toBe(false);
+    expect(isScheduledGitHubRun("TRUE", "schedule")).toBe(false);
+    expect(() => assertFullCheckHostAllowed("full", productionUrl, undefined, undefined)).toThrow(
       /Full check against a non-loopback host is blocked for manual runs/
     );
     expect(() =>
-      assertFullCheckHostAllowed("full", productionUrl, "workflow_dispatch", [])
+      assertFullCheckHostAllowed("full", productionUrl, "true", "workflow_dispatch")
     ).toThrow(/Full check against a non-loopback host is blocked for manual runs/);
-    expect(() => assertFullCheckHostAllowed("full", productionUrl, "schedule", [])).not.toThrow();
-    expect(() => assertFullCheckHostAllowed("daily", productionUrl, undefined, [])).not.toThrow();
-    expect(() => assertFullCheckHostAllowed("full", "http://127.0.0.1:3000", undefined, [])).not.toThrow();
-    expect(() => assertFullCheckHostAllowed("full", "http://localhost:3000", undefined, [])).not.toThrow(); // pragma: allowlist secret
-    expect(() => assertFullCheckHostAllowed("full", "http://[::1]:3000", undefined, [])).not.toThrow();
+    expect(() => assertFullCheckHostAllowed("full", productionUrl, undefined, "schedule")).toThrow(
+      /Full check against a non-loopback host is blocked for manual runs/
+    );
+    expect(() => assertFullCheckHostAllowed("full", productionUrl, "true", "schedule")).not.toThrow();
+    expect(() => assertFullCheckHostAllowed("daily", productionUrl, undefined, undefined)).not.toThrow();
+    expect(() => assertFullCheckHostAllowed("full", "http://127.0.0.1:3000", undefined, undefined)).not.toThrow();
+    expect(() => assertFullCheckHostAllowed("full", "http://localhost:3000", undefined, undefined)).not.toThrow(); // pragma: allowlist secret
+    expect(() => assertFullCheckHostAllowed("full", "http://[::1]:3000", undefined, undefined)).not.toThrow();
   });
 
   it("treats an unknown remote host as production when the host list is empty", () => {
@@ -248,6 +256,7 @@ describe("Login happy-path workflow file", () => {
     expect(yaml).toContain('"${LOGIN_CHECK_INPUT_BASE_URL}"');
     expect(yaml).not.toContain('extra+=(--base-url "${{ steps.select.outputs.base_url }}")');
     expect(yaml).toContain("--label login-happy-path-check");
+    expect(yaml).not.toContain("LOGIN_CHECK_EVENT");
   });
 });
 
@@ -256,7 +265,20 @@ describe("Login happy-path CLI gates", () => {
     const site = loadSiteHappyPathDefaults(SITE_ID);
     const codePromise = cli(["--check", "full", "--target", "preview", "--base-url", site.productionBaseUrl, "--site-id", SITE_ID], {
       ...process.env,
-      LOGIN_CHECK_EVENT: "workflow_dispatch",
+      GITHUB_ACTIONS: "true",
+      GITHUB_EVENT_NAME: "workflow_dispatch",
+      LOGIN_CHECK_WHITELIST_FILE: path.join(os.tmpdir(), "missing-whitelist.json"),
+    });
+    await expect(codePromise).rejects.toThrow(/Full check against a non-loopback host is blocked for manual runs/);
+  });
+
+  it("refuses a local full check against production when LOGIN_CHECK_EVENT is schedule", async () => {
+    const env = { ...process.env };
+    delete env.GITHUB_ACTIONS;
+    delete env.GITHUB_EVENT_NAME;
+    const codePromise = cli(["--check", "full", "--target", "production", "--site-id", SITE_ID], {
+      ...env,
+      LOGIN_CHECK_EVENT: "schedule",
       LOGIN_CHECK_WHITELIST_FILE: path.join(os.tmpdir(), "missing-whitelist.json"),
     });
     await expect(codePromise).rejects.toThrow(/Full check against a non-loopback host is blocked for manual runs/);
@@ -265,7 +287,8 @@ describe("Login happy-path CLI gates", () => {
   it("refuses a site whose happy-path check is off", async () => {
     const codePromise = cli(["--check", "daily", "--target", "production", "--site-id", "jairam"], {
       ...process.env,
-      LOGIN_CHECK_EVENT: "schedule",
+      GITHUB_ACTIONS: "true",
+      GITHUB_EVENT_NAME: "schedule",
     });
     await expect(codePromise).rejects.toThrow(/Login happy-path check is off/);
   });
@@ -296,7 +319,8 @@ describe("Login happy-path HTTP checks", () => {
       whitelistPath,
       adminEmail: "admin@example.com",
       adminPassword: "test-password",
-      eventName: undefined,
+      githubActions: undefined,
+      githubEventName: undefined,
       productionHosts: [],
     };
   }
@@ -322,7 +346,8 @@ describe("Login happy-path HTTP checks", () => {
           ...baseConfig("full"),
           target,
           baseUrl,
-          eventName: "workflow_dispatch",
+          githubActions: "true",
+          githubEventName: "workflow_dispatch",
         },
         async () => {
           fetchCalls += 1;
@@ -348,7 +373,8 @@ describe("Login happy-path HTTP checks", () => {
       target: "preview",
       siteId: SITE_ID,
       env: {
-        LOGIN_CHECK_EVENT: "workflow_dispatch",
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "workflow_dispatch",
         LOGIN_CHECK_BASE_URL: site.productionBaseUrl,
         LOGIN_CHECK_WHITELIST_FILE: whitelistPath,
       },
@@ -367,6 +393,124 @@ describe("Login happy-path HTTP checks", () => {
     await expect(check.run()).rejects.toThrow(/Full check against a non-loopback host is blocked for manual runs/);
     expect(fetchCalls).toBe(0);
     expect(check.calls).toEqual([]);
+  });
+
+  it("blocks a local full check against production when LOGIN_CHECK_EVENT is schedule", async () => {
+    let fetchCalls = 0;
+    let uiCalls = 0;
+    const config = configFromEnv({
+      checkType: "full",
+      target: "production",
+      siteId: SITE_ID,
+      env: {
+        LOGIN_CHECK_EVENT: "schedule",
+        LOGIN_CHECK_WHITELIST_FILE: whitelistPath,
+        LOGIN_CHECK_ADMIN_EMAIL: "admin@example.com",
+        LOGIN_CHECK_ADMIN_PASSWORD: "test-password",
+      },
+    });
+    expect(config.githubActions).toBeUndefined();
+    expect(config.githubEventName).toBeUndefined();
+    const check = new LoginHappyPathCheck(
+      config,
+      async () => {
+        fetchCalls += 1;
+        throw new Error("network must not run");
+      },
+      async () => {
+        uiCalls += 1;
+        throw new Error("Playwright must not run");
+      }
+    );
+    await expect(check.run()).rejects.toThrow(/Full check against a non-loopback host is blocked for manual runs/);
+    expect(fetchCalls).toBe(0);
+    expect(uiCalls).toBe(0);
+    expect(check.calls).toEqual([]);
+  });
+
+  it("blocks a GitHub Actions workflow_dispatch full check against production", async () => {
+    let fetchCalls = 0;
+    let uiCalls = 0;
+    const config = configFromEnv({
+      checkType: "full",
+      target: "production",
+      siteId: SITE_ID,
+      env: {
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        LOGIN_CHECK_WHITELIST_FILE: whitelistPath,
+        LOGIN_CHECK_ADMIN_EMAIL: "admin@example.com",
+        LOGIN_CHECK_ADMIN_PASSWORD: "test-password",
+      },
+    });
+    const check = new LoginHappyPathCheck(
+      config,
+      async () => {
+        fetchCalls += 1;
+        throw new Error("network must not run");
+      },
+      async () => {
+        uiCalls += 1;
+        throw new Error("Playwright must not run");
+      }
+    );
+    await expect(check.run()).rejects.toThrow(/Full check against a non-loopback host is blocked for manual runs/);
+    expect(fetchCalls).toBe(0);
+    expect(uiCalls).toBe(0);
+    expect(check.calls).toEqual([]);
+  });
+
+  it("blocks a full check against production when GITHUB_EVENT_NAME is schedule and GITHUB_ACTIONS is not true", async () => {
+    let fetchCalls = 0;
+    let uiCalls = 0;
+    const config = configFromEnv({
+      checkType: "full",
+      target: "production",
+      siteId: SITE_ID,
+      env: {
+        GITHUB_EVENT_NAME: "schedule",
+        LOGIN_CHECK_WHITELIST_FILE: whitelistPath,
+        LOGIN_CHECK_ADMIN_EMAIL: "admin@example.com",
+        LOGIN_CHECK_ADMIN_PASSWORD: "test-password",
+      },
+    });
+    expect(config.githubActions).toBeUndefined();
+    expect(config.githubEventName).toBe("schedule");
+    const check = new LoginHappyPathCheck(
+      config,
+      async () => {
+        fetchCalls += 1;
+        throw new Error("network must not run");
+      },
+      async () => {
+        uiCalls += 1;
+        throw new Error("Playwright must not run");
+      }
+    );
+    await expect(check.run()).rejects.toThrow(/Full check against a non-loopback host is blocked for manual runs/);
+    expect(fetchCalls).toBe(0);
+    expect(uiCalls).toBe(0);
+    expect(check.calls).toEqual([]);
+  });
+
+  it("allows a GitHub Actions scheduled full check against the production URL", () => {
+    const config = configFromEnv({
+      checkType: "full",
+      target: "production",
+      siteId: SITE_ID,
+      env: {
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "schedule",
+        LOGIN_CHECK_WHITELIST_FILE: whitelistPath,
+        LOGIN_CHECK_ADMIN_EMAIL: "admin@example.com",
+        LOGIN_CHECK_ADMIN_PASSWORD: "test-password",
+      },
+    });
+    expect(config.githubActions).toBe("true");
+    expect(config.githubEventName).toBe("schedule");
+    expect(() =>
+      assertFullCheckHostAllowed(config.checkType, config.baseUrl, config.githubActions, config.githubEventName)
+    ).not.toThrow();
   });
 
   it("reads production URL and requester name from site configuration", () => {
@@ -397,7 +541,8 @@ describe("Login happy-path HTTP checks", () => {
         ...baseConfig("full"),
         target: "production",
         baseUrl: site.productionBaseUrl,
-        eventName: "schedule",
+        githubActions: "true",
+        githubEventName: "schedule",
         productionHosts: site.productionHosts,
       },
       async (url, init) => {

@@ -196,11 +196,21 @@ export function resolveEffectiveTarget(target: CheckTarget, baseUrl: string, pro
   return target;
 }
 
+export function isScheduledGitHubRun(
+  githubActions: string | undefined | null,
+  githubEventName: string | undefined | null
+): boolean {
+  if ((githubActions ?? "").trim() !== "true") {
+    return false;
+  }
+  return (githubEventName ?? "").trim() === SCHEDULE_EVENT;
+}
+
 export function assertFullCheckHostAllowed(
   checkType: CheckType,
   baseUrl: string,
-  eventName: string | undefined | null,
-  _productionHosts: string[] = []
+  githubActions: string | undefined | null,
+  githubEventName: string | undefined | null
 ): void {
   if (checkType !== "full") {
     return;
@@ -209,7 +219,7 @@ export function assertFullCheckHostAllowed(
   if (isLoopbackHost(host)) {
     return;
   }
-  if ((eventName ?? "").trim() === SCHEDULE_EVENT) {
+  if (isScheduledGitHubRun(githubActions, githubEventName)) {
     return;
   }
   throw new Error(
