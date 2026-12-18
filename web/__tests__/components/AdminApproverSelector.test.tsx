@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import AdminApproverSelector from "@/components/AdminApproverSelector";
 import { fetchWithAuth } from "@/utils/client/tokenManager";
+import { SiteConfig } from "@/types/siteConfig";
 
 // Mock the tokenManager
 jest.mock("@/utils/client/tokenManager", () => ({
@@ -343,5 +344,81 @@ describe("AdminApproverSelector", () => {
     const supportOption = options.find((option) => option.value.includes("support@ananda.org"));
     expect(supportOption).toBeTruthy();
     expect(supportOption?.textContent).toBe("Support (Global Support Team)");
+  });
+
+  it("adds a Contact us link to /contact next to Failed to fetch admin approvers for Luca", async () => {
+    fetchWithAuth.mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      json: async () => ({ success: false, message: "Authentication required (Web Middleware)" }),
+    });
+
+    render(
+      <AdminApproverSelector
+        requesterEmail="test@example.com"
+        requesterName="Test User"
+        siteConfig={{ siteId: "ananda" } as SiteConfig}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Failed to fetch admin approvers")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("link", { name: "Contact us" })).toHaveAttribute("href", "/contact");
+  });
+
+  it("does not add a Contact us link next to Failed to fetch admin approvers for jairam", async () => {
+    fetchWithAuth.mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      json: async () => ({ success: false, message: "Authentication required (Web Middleware)" }),
+    });
+
+    render(
+      <AdminApproverSelector
+        requesterEmail="test@example.com"
+        requesterName="Test User"
+        siteConfig={{ siteId: "jairam" } as SiteConfig}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Failed to fetch admin approvers")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("link", { name: "Contact us" })).not.toBeInTheDocument();
+  });
+
+  it("adds a Contact us link to /contact next to a Luca access-request form error", async () => {
+    fetchWithAuth
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => mockApproversData,
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({ error: "Failed to submit request" }),
+      });
+
+    render(
+      <AdminApproverSelector
+        requesterEmail="test@example.com"
+        requesterName="Test User"
+        siteConfig={{ siteId: "ananda" } as SiteConfig}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/select an admin to contact/i)).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "admin1@example.com|Admin User One|Test City, CA" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /request access/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Failed to submit request")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("link", { name: "Contact us" })).toHaveAttribute("href", "/contact");
   });
 });

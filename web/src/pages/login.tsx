@@ -8,6 +8,8 @@ import { safeInternalPath } from "@/utils/safeInternalPath";
 import AdminApproverSelector from "@/components/AdminApproverSelector";
 import AuthLayout from "@/components/AuthLayout";
 import FeedbackModal from "@/components/FeedbackModal";
+import LucaContactUsLink, { LucaContactUsFollowUp } from "@/components/LucaContactUsLink";
+import LucaWhoCanUseModal from "@/components/LucaWhoCanUseModal";
 import { loadSiteConfig } from "@/utils/server/loadSiteConfig";
 
 interface LoginProps {
@@ -61,9 +63,13 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
   const [resendSeconds, setResendSeconds] = useState(0);
   const [lastSendType, setLastSendType] = useState<"login" | "activation" | null>(null);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
+  const [showWhoCanUseModal, setShowWhoCanUseModal] = useState(false);
   const [pendingRequestInfo, setPendingRequestInfo] = useState<PendingRequestInfo | null>(null);
   const emailInputRef = useRef<HTMLInputElement | null>(null);
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
+  const whoCanUseButtonRef = useRef<HTMLButtonElement | null>(null);
+  const isLuca = siteConfig?.siteId === "ananda";
+  const isLucaEmailStep = step === "email" && isLuca;
 
   // Tick countdown while active; when it reaches 0, re-enable button
   useEffect(() => {
@@ -312,10 +318,19 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
           For access, please contact the Free Joe Hunt team.
         </p>
       )}
-      <p className="mt-6">
+      <p className="mt-6 text-sm">
+        {isLuca && (
+          <>
+            <span className="text-gray-600">Having trouble? </span>
+            <LucaContactUsLink className="text-blue-600 hover:text-blue-800 font-medium transition-colors" />
+            <span className="text-gray-400 mx-3" aria-hidden="true">
+              ·
+            </span>
+          </>
+        )}
         <a
           href="https://github.com/anandaworldwide/mega-rag-chatbot"
-          className="text-blue-600 hover:text-blue-800 text-sm font-medium transition-colors"
+          className="text-blue-600 hover:text-blue-800 font-medium transition-colors"
         >
           Open Source Project
         </a>
@@ -325,51 +340,71 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
 
   return (
     <>
-    <AuthLayout siteConfig={siteConfig} title="Sign In" belowCard={belowCard} priorityImage>
-      <div
-        className={`text-center ${siteConfig?.loginImage ? "px-8 pb-6 lg:pt-8" : "p-8"} ${siteConfig?.loginImage ? "" : "mb-6"}`}
-      >
-        <h1 className="mb-3 text-3xl font-bold text-gray-900 lg:text-[32px] lg:leading-tight lg:text-left">
-          Welcome to {getSiteName(siteConfig)}!
-        </h1>
-        <p className="text-lg text-gray-600 leading-relaxed lg:text-left">{getTagline(siteConfig)}</p>
-      </div>
-      <div className="px-8 pb-8">
-        {step === "email" && (
-          <form onSubmit={submitEmail} aria-busy={isSubmitting}>
-            <div className="mb-5">
-              <label htmlFor="email-input" id="email-input-label" className="block text-sm font-medium text-gray-700 mb-2">
-                Email Address
-              </label>
-              <div className="relative">
-                <input
-                  id="email-input"
-                  name="email"
-                  type="email"
-                  inputMode="email"
-                  autoComplete="username"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  aria-labelledby="email-input-label"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  ref={emailInputRef}
-                  className="w-full px-4 py-3 pr-11 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200 outline-none"
-                  placeholder="Enter your email"
-                />
-                <span
-                  className="material-icons absolute right-3 top-1/2 -translate-y-1/2 text-[#8b3a3a] pointer-events-none"
-                  aria-hidden="true"
+      <AuthLayout siteConfig={siteConfig} title="Sign In" belowCard={belowCard} priorityImage>
+        <div
+          className={`text-center ${siteConfig?.loginImage ? "px-8 pb-6 lg:pt-8" : "p-8"} ${siteConfig?.loginImage ? "" : "mb-6"}`}
+        >
+          <h1 className="mb-3 text-3xl font-bold text-gray-900 lg:text-[32px] lg:leading-tight lg:text-left">
+            Welcome to {getSiteName(siteConfig)}!
+          </h1>
+          <p className="text-lg text-gray-600 leading-relaxed lg:text-left">{getTagline(siteConfig)}</p>
+          {isLucaEmailStep && (
+            <p className="mt-3 text-sm text-gray-600 leading-relaxed lg:text-left">
+              Any Ananda devotee can get access to Luca.{" "}
+              <button
+                type="button"
+                ref={whoCanUseButtonRef}
+                onClick={() => setShowWhoCanUseModal(true)}
+                className="text-blue-600 hover:text-blue-800 font-medium underline transition-colors"
+              >
+                Who can use Luca?
+              </button>
+            </p>
+          )}
+        </div>
+        <div className="px-8 pb-8">
+          {step === "email" && (
+            <form onSubmit={submitEmail} aria-busy={isSubmitting}>
+              <div className="mb-5">
+                <label
+                  htmlFor="email-input"
+                  id="email-input-label"
+                  className="block text-sm font-medium text-gray-700 mb-2"
                 >
-                  mail
-                </span>
+                  Email Address
+                </label>
+                <div className="relative">
+                  <input
+                    id="email-input"
+                    name="email"
+                    type="email"
+                    inputMode="email"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    aria-labelledby="email-input-label"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    ref={emailInputRef}
+                    className="w-full px-4 py-3 pr-11 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200 outline-none"
+                    placeholder="Enter your email"
+                  />
+                  <span
+                    className="material-icons absolute right-3 top-1/2 -translate-y-1/2 text-[#8b3a3a] pointer-events-none"
+                    aria-hidden="true"
+                  >
+                    mail
+                  </span>
+                </div>
               </div>
-            </div>
 
               {error && (
                 <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg">
-                  <p className="text-red-600 text-sm">{error}</p>
+                  <p className="text-red-600 text-sm">
+                    <span>{error}</span>
+                    <LucaContactUsFollowUp siteId={siteConfig?.siteId} />
+                  </p>
                 </div>
               )}
               {info && (
@@ -445,7 +480,10 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
 
               {error && (
                 <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg">
-                  <p className="text-red-600 text-sm">{error}</p>
+                  <p className="text-red-600 text-sm">
+                    <span>{error}</span>
+                    <LucaContactUsFollowUp siteId={siteConfig?.siteId} />
+                  </p>
                 </div>
               )}
               {info && (
@@ -582,6 +620,9 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
       </AuthLayout>
       {showFeedbackModal && (
         <FeedbackModal isOpen={showFeedbackModal} onClose={() => setShowFeedbackModal(false)} siteConfig={siteConfig} />
+      )}
+      {isLucaEmailStep && (
+        <LucaWhoCanUseModal isOpen={showWhoCanUseModal} onClose={() => setShowWhoCanUseModal(false)} />
       )}
     </>
   );
