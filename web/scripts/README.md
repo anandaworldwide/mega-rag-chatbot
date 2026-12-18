@@ -105,6 +105,28 @@ node scripts/typecheck.cjs [file1.ts] [file2.tsx] ...
 4. Executes the TypeScript compiler with the appropriate configuration
 5. Reports errors and cleans up temporary files
 
+### `lucaHappyPathCheck.ts`
+
+Production happy-path checks for Luca at https://luca.ananda.org.
+
+#### Usage of lucaHappyPathCheck.ts
+
+```bash
+npx tsx scripts/lucaHappyPathCheck.ts --check daily --target production
+npx tsx scripts/lucaHappyPathCheck.ts --check full --target preview --base-url https://example.vercel.app
+```
+
+`--target` is required. `--check` is required. The default GitHub Actions target is `preview`.
+
+#### How lucaHappyPathCheck.ts works
+
+1. Daily: GET `/api/admin/approvers` while logged out. The list must include Michael. The check sends no POST.
+2. Full: load `/login`, enter the dedicated test email, load the admin list, submit one request to Michael, confirm pending, then Deny that request.
+3. Deny runs only when the request email is the dedicated test email and the name is the automated-test name.
+4. Scheduled runs and full production runs require `LUCA_CHECK_ENABLED=true`.
+
+Do not run the full check against production until Michael turns the schedule on.
+
 ### `find-untested-files.js`
 
 This script identifies files in the codebase that have no unit test coverage. It compares all source files against the
