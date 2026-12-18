@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { fetchWithAuth } from "@/utils/client/tokenManager";
 import { SiteConfig } from "@/types/siteConfig";
-import { LucaContactUsFollowUp } from "@/components/LucaContactUsLink";
+import { LoginContactUsFollowUp, isLoginContactUsEnabled } from "@/components/LoginContactUsLink";
 
 interface AdminApprover {
   name: string;
@@ -199,7 +199,7 @@ export default function AdminApproverSelector({
       <div className="bg-red-50 border border-red-200 rounded-lg p-4">
         <p className="text-red-800 text-sm">
           <span>{error}</span>
-          <LucaContactUsFollowUp siteId={siteConfig?.siteId} />
+          <LoginContactUsFollowUp enabled={isLoginContactUsEnabled(siteConfig)} />
         </p>
       </div>
     );
@@ -210,7 +210,7 @@ export default function AdminApproverSelector({
       <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
         <p className="text-yellow-800 text-sm">
           <span>No admin approvers are currently available. Please contact support.</span>
-          <LucaContactUsFollowUp siteId={siteConfig?.siteId} />
+          <LoginContactUsFollowUp enabled={isLoginContactUsEnabled(siteConfig)} />
         </p>
       </div>
     );
@@ -223,7 +223,7 @@ export default function AdminApproverSelector({
       <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
         <p className="text-yellow-800 text-sm">
           <span>No admin approvers are currently available. Please contact support.</span>
-          <LucaContactUsFollowUp siteId={siteConfig?.siteId} />
+          <LoginContactUsFollowUp enabled={isLoginContactUsEnabled(siteConfig)} />
         </p>
       </div>
     );
@@ -454,7 +454,7 @@ export default function AdminApproverSelector({
           <div className="bg-red-50 border border-red-200 rounded-lg p-3">
             <p className="text-red-800 text-sm">
               <span>{error}</span>
-              <LucaContactUsFollowUp siteId={siteConfig?.siteId} />
+              <LoginContactUsFollowUp enabled={isLoginContactUsEnabled(siteConfig)} />
             </p>
           </div>
         )}

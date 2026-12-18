@@ -7,7 +7,6 @@ import { SiteConfig } from "@/types/siteConfig";
 import { fetchWithAuth } from "@/utils/client/tokenManager";
 import { loadSiteConfig } from "@/utils/server/loadSiteConfig";
 import type { GetServerSidePropsContext } from "next";
-import { LUCA_WHO_CAN_USE_PARAGRAPHS, LUCA_WHO_CAN_USE_TITLE } from "@/components/LucaWhoCanUseModal";
 
 jest.mock("next/router", () => ({
   useRouter: () => ({
@@ -35,7 +34,7 @@ jest.mock("@/components/AdminApproverSelector", () => {
     siteConfig,
   }: {
     onError?: (error: string) => void;
-    siteConfig?: { siteId?: string } | null;
+    siteConfig?: { siteId?: string; loginHelp?: { showContactUs?: boolean } } | null;
   }) {
     React.useEffect(() => {
       onError?.("Failed to fetch admin approvers");
@@ -44,7 +43,7 @@ jest.mock("@/components/AdminApproverSelector", () => {
       <div data-testid="admin-approver-selector">
         <p>
           <span>Failed to fetch admin approvers</span>
-          {siteConfig?.siteId === "ananda" && (
+          {siteConfig?.loginHelp?.showContactUs && (
             <>
               {" "}
               <a href="/contact">Contact us</a>
@@ -112,6 +111,18 @@ const mockSiteConfig: SiteConfig = {
   queriesPerUserPerDay: 200,
   showSourceContent: true,
   showVoting: true,
+  loginHelp: {
+    accessInfo: {
+      prompt: "Any Ananda devotee can get access to Luca.", // pragma: allowlist secret
+      actionLabel: "Who can use Luca?",
+      title: "Who can use Luca?",
+      paragraphs: [
+        "Any Ananda devotee can use Luca if they are a regular participant. That means they've at least come to a Sunday service or a meditation group several times, or have had other recurring participation. Access is at the discretion of the center leaders. You are not required to have taken discipleship to use Luca.", // pragma: allowlist secret
+        "To request access, enter your email address on this page. If your email isn't recognized yet, you'll be asked for your full name and to choose an admin from your region to review your request.",
+      ],
+    },
+    showContactUs: true,
+  },
 };
 
 describe("Login page Voice Control accessibility", () => {
@@ -288,6 +299,12 @@ const jairamSiteConfig: SiteConfig = {
   shortname: "Free Joe Hunt Chatbot",
   name: "The Free Joe Hunt Chatbot",
   tagline: "Uncover the Truth. Explore Joe Hunt's Fight for Justice.",
+  loginHelp: undefined,
+};
+
+const siteConfigWithoutLoginHelp: SiteConfig = {
+  ...mockSiteConfig,
+  loginHelp: undefined,
 };
 
 function getWhoCanUseLine(container: HTMLElement) {
@@ -296,12 +313,12 @@ function getWhoCanUseLine(container: HTMLElement) {
   );
 }
 
-describe("Login page Luca who-can-use access line", () => {
+describe("Login page sign-in access information", () => {
   beforeEach(() => {
     jest.mocked(fetchWithAuth).mockReset();
   });
 
-  it("shows the access line under the tagline on the Luca email step", () => {
+  it("shows the access line under the tagline on the email step when loginHelp is set", () => {
     const { container } = render(<Login siteConfig={mockSiteConfig} contactEmail="support@example.com" />);
 
     expect(screen.getByText("Explore, Discover, Learn")).toBeInTheDocument();
@@ -309,7 +326,7 @@ describe("Login page Luca who-can-use access line", () => {
     expect(screen.getByRole("button", { name: "Who can use Luca?" })).toBeInTheDocument();
   });
 
-  it("opens a pop-up with the exact Luca access text", async () => {
+  it("opens a pop-up with the approved access text", async () => {
     const user = userEvent.setup();
     render(<Login siteConfig={mockSiteConfig} contactEmail="support@example.com" />);
 
@@ -319,10 +336,18 @@ describe("Login page Luca who-can-use access line", () => {
 
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveAttribute("aria-modal", "true");
-    expect(dialog).toHaveAccessibleName(LUCA_WHO_CAN_USE_TITLE);
-    expect(screen.getByRole("heading", { name: LUCA_WHO_CAN_USE_TITLE })).toBeInTheDocument();
-    expect(screen.getByText(LUCA_WHO_CAN_USE_PARAGRAPHS[0])).toBeInTheDocument();
-    expect(screen.getByText(LUCA_WHO_CAN_USE_PARAGRAPHS[1])).toBeInTheDocument();
+    expect(dialog).toHaveAccessibleName("Who can use Luca?");
+    expect(screen.getByRole("heading", { name: "Who can use Luca?" })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Any Ananda devotee can use Luca if they are a regular participant. That means they've at least come to a Sunday service or a meditation group several times, or have had other recurring participation. Access is at the discretion of the center leaders. You are not required to have taken discipleship to use Luca." // pragma: allowlist secret
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "To request access, enter your email address on this page. If your email isn't recognized yet, you'll be asked for your full name and to choose an admin from your region to review your request."
+      )
+    ).toBeInTheDocument();
     expect(within(dialog).getByRole("link", { name: "Contact us" })).toHaveAttribute("href", "/contact");
   });
 
@@ -359,7 +384,7 @@ describe("Login page Luca who-can-use access line", () => {
     await user.click(screen.getByRole("button", { name: "Who can use Luca?" }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
 
-    await user.click(screen.getByTestId("who-can-use-luca-backdrop"));
+    await user.click(screen.getByTestId("login-access-info-backdrop"));
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
@@ -379,7 +404,18 @@ describe("Login page Luca who-can-use access line", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("shows Having trouble? Contact us next to Open Source Project on every Luca sign-in step", async () => {
+  it("does not show the access line or Contact us links when loginHelp is absent", () => {
+    const { container } = render(<Login siteConfig={siteConfigWithoutLoginHelp} contactEmail="support@example.com" />);
+
+    expect(getWhoCanUseLine(container)).toBeUndefined();
+    expect(screen.queryByRole("button", { name: "Who can use Luca?" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Any Ananda devotee can get access to Luca.")).not.toBeInTheDocument(); // pragma: allowlist secret
+    expect(screen.queryByText(/Having trouble\?/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Contact us" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("shows Having trouble? Contact us next to Open Source Project on every sign-in step when loginHelp is set", async () => {
     jest.mocked(fetchWithAuth).mockResolvedValue({
       ok: true,
       json: async () => ({ hasPassword: true }),

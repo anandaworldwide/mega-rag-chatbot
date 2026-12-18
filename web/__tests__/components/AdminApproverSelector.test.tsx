@@ -346,7 +346,7 @@ describe("AdminApproverSelector", () => {
     expect(supportOption?.textContent).toBe("Support (Global Support Team)");
   });
 
-  it("adds a Contact us link to /contact next to Failed to fetch admin approvers for Luca", async () => {
+  it("adds a Contact us link to /contact next to Failed to fetch admin approvers when loginHelp is set", async () => {
     fetchWithAuth.mockResolvedValueOnce({
       ok: false,
       status: 401,
@@ -357,7 +357,7 @@ describe("AdminApproverSelector", () => {
       <AdminApproverSelector
         requesterEmail="test@example.com"
         requesterName="Test User"
-        siteConfig={{ siteId: "ananda" } as SiteConfig}
+        siteConfig={{ siteId: "example-site", loginHelp: { showContactUs: true } } as SiteConfig}
       />
     );
 
@@ -365,6 +365,27 @@ describe("AdminApproverSelector", () => {
       expect(screen.getByText("Failed to fetch admin approvers")).toBeInTheDocument();
     });
     expect(screen.getByRole("link", { name: "Contact us" })).toHaveAttribute("href", "/contact");
+  });
+
+  it("does not add a Contact us link next to Failed to fetch admin approvers when loginHelp is absent", async () => {
+    fetchWithAuth.mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      json: async () => ({ success: false, message: "Authentication required (Web Middleware)" }),
+    });
+
+    render(
+      <AdminApproverSelector
+        requesterEmail="test@example.com"
+        requesterName="Test User"
+        siteConfig={{ siteId: "example-site" } as SiteConfig}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Failed to fetch admin approvers")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("link", { name: "Contact us" })).not.toBeInTheDocument();
   });
 
   it("does not add a Contact us link next to Failed to fetch admin approvers for jairam", async () => {
@@ -388,7 +409,7 @@ describe("AdminApproverSelector", () => {
     expect(screen.queryByRole("link", { name: "Contact us" })).not.toBeInTheDocument();
   });
 
-  it("adds a Contact us link to /contact next to a Luca access-request form error", async () => {
+  it("adds a Contact us link to /contact next to an access-request form error when loginHelp is set", async () => {
     fetchWithAuth
       .mockResolvedValueOnce({
         ok: true,
@@ -403,7 +424,7 @@ describe("AdminApproverSelector", () => {
       <AdminApproverSelector
         requesterEmail="test@example.com"
         requesterName="Test User"
-        siteConfig={{ siteId: "ananda" } as SiteConfig}
+        siteConfig={{ siteId: "example-site", loginHelp: { showContactUs: true } } as SiteConfig}
       />
     );
 

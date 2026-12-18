@@ -8,8 +8,8 @@ import { safeInternalPath } from "@/utils/safeInternalPath";
 import AdminApproverSelector from "@/components/AdminApproverSelector";
 import AuthLayout from "@/components/AuthLayout";
 import FeedbackModal from "@/components/FeedbackModal";
-import LucaContactUsLink, { LucaContactUsFollowUp } from "@/components/LucaContactUsLink";
-import LucaWhoCanUseModal from "@/components/LucaWhoCanUseModal";
+import LoginAccessInfoModal from "@/components/LoginAccessInfoModal";
+import { LoginContactUsFollowUp, LoginContactUsLink, isLoginContactUsEnabled } from "@/components/LoginContactUsLink";
 import { loadSiteConfig } from "@/utils/server/loadSiteConfig";
 
 interface LoginProps {
@@ -63,13 +63,13 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
   const [resendSeconds, setResendSeconds] = useState(0);
   const [lastSendType, setLastSendType] = useState<"login" | "activation" | null>(null);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
-  const [showWhoCanUseModal, setShowWhoCanUseModal] = useState(false);
+  const [showAccessInfoModal, setShowAccessInfoModal] = useState(false);
   const [pendingRequestInfo, setPendingRequestInfo] = useState<PendingRequestInfo | null>(null);
   const emailInputRef = useRef<HTMLInputElement | null>(null);
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
-  const whoCanUseButtonRef = useRef<HTMLButtonElement | null>(null);
-  const isLuca = siteConfig?.siteId === "ananda";
-  const isLucaEmailStep = step === "email" && isLuca;
+  const accessInfo = siteConfig?.loginHelp?.accessInfo;
+  const showLoginContactUs = isLoginContactUsEnabled(siteConfig);
+  const showAccessInfo = step === "email" && Boolean(accessInfo);
 
   // Tick countdown while active; when it reaches 0, re-enable button
   useEffect(() => {
@@ -319,10 +319,10 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
         </p>
       )}
       <p className="mt-6 text-sm">
-        {isLuca && (
+        {showLoginContactUs && (
           <>
             <span className="text-gray-600">Having trouble? </span>
-            <LucaContactUsLink className="text-blue-600 hover:text-blue-800 font-medium transition-colors" />
+            <LoginContactUsLink className="text-blue-600 hover:text-blue-800 font-medium transition-colors" />
             <span className="text-gray-400 mx-3" aria-hidden="true">
               ·
             </span>
@@ -348,16 +348,15 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
             Welcome to {getSiteName(siteConfig)}!
           </h1>
           <p className="text-lg text-gray-600 leading-relaxed lg:text-left">{getTagline(siteConfig)}</p>
-          {isLucaEmailStep && (
+          {showAccessInfo && accessInfo && (
             <p className="mt-3 text-sm text-gray-600 leading-relaxed lg:text-left">
-              Any Ananda devotee can get access to Luca.{" "}
+              {accessInfo.prompt}{" "}
               <button
                 type="button"
-                ref={whoCanUseButtonRef}
-                onClick={() => setShowWhoCanUseModal(true)}
+                onClick={() => setShowAccessInfoModal(true)}
                 className="text-blue-600 hover:text-blue-800 font-medium underline transition-colors"
               >
-                Who can use Luca?
+                {accessInfo.actionLabel}
               </button>
             </p>
           )}
@@ -403,7 +402,7 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
                 <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg">
                   <p className="text-red-600 text-sm">
                     <span>{error}</span>
-                    <LucaContactUsFollowUp siteId={siteConfig?.siteId} />
+                    <LoginContactUsFollowUp enabled={showLoginContactUs} />
                   </p>
                 </div>
               )}
@@ -482,7 +481,7 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
                 <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg">
                   <p className="text-red-600 text-sm">
                     <span>{error}</span>
-                    <LucaContactUsFollowUp siteId={siteConfig?.siteId} />
+                    <LoginContactUsFollowUp enabled={showLoginContactUs} />
                   </p>
                 </div>
               )}
@@ -621,8 +620,14 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
       {showFeedbackModal && (
         <FeedbackModal isOpen={showFeedbackModal} onClose={() => setShowFeedbackModal(false)} siteConfig={siteConfig} />
       )}
-      {isLucaEmailStep && (
-        <LucaWhoCanUseModal isOpen={showWhoCanUseModal} onClose={() => setShowWhoCanUseModal(false)} />
+      {showAccessInfo && accessInfo && (
+        <LoginAccessInfoModal
+          isOpen={showAccessInfoModal}
+          onClose={() => setShowAccessInfoModal(false)}
+          title={accessInfo.title}
+          paragraphs={accessInfo.paragraphs}
+          showContactUs={showLoginContactUs}
+        />
       )}
     </>
   );
