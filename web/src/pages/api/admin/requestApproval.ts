@@ -10,7 +10,7 @@ import { createEmailParams } from "@/utils/server/emailTemplates";
 import { isDevelopment } from "@/utils/env";
 import { isEmailDomainWhitelisted } from "@/utils/server/domainWhitelistUtils";
 import { getUsersCollectionName } from "@/utils/server/firestoreUtils";
-import { firestoreGet, firestoreSet } from "@/utils/server/firestoreRetryUtils";
+import { firestoreGet, firestoreQueryGet, firestoreSet } from "@/utils/server/firestoreRetryUtils";
 import {
   generateInviteToken,
   hashInviteToken,
@@ -21,7 +21,6 @@ import { sanitizeEmail, sanitizeUserText, sanitizeName } from "@/utils/server/in
 import { getSafeErrorMessage, sanitizeErrorForLogging } from "@/utils/server/errorSanitization";
 import { unescapeName } from "@/utils/shared/nameUtils";
 import { isEmailBlacklisted } from "@/utils/server/blacklist";
-
 
 interface ApprovalRequestData {
   requesterEmail: string;
@@ -173,6 +172,43 @@ The ${brand} Team`;
   await sendOutboundEmail(params);
 }
 
+/**
+ * Resolve the stored approver address for a requested admin email.
+ * Match GET /api/admin/approvers: isApprover true and role admin or superuser.
+ * Document ID is the email. Compare without case differences.
+ * CONTACT_EMAIL is valid only when that query returns no approvers.
+ * Return null when the requested email is not an approver.
+ */
+async function resolveStoredApproverEmail(requestedEmail: string): Promise<string | null> {
+  if (!db) {
+    return null;
+  }
+
+  const usersCol = getUsersCollectionName();
+  const approversQuery = db
+    .collection(usersCol)
+    .where("isApprover", "==", true)
+    .where("role", "in", ["admin", "superuser"]);
+
+  const approversSnapshot = await firestoreQueryGet(approversQuery, "fetch admin approvers", "requestApproval");
+
+  const requested = requestedEmail.toLowerCase();
+  for (const doc of approversSnapshot.docs) {
+    if (doc.id.toLowerCase() === requested) {
+      return doc.id.toLowerCase();
+    }
+  }
+
+  if (approversSnapshot.docs.length === 0) {
+    const contactEmail = process.env.CONTACT_EMAIL;
+    if (contactEmail && contactEmail.toLowerCase() === requested) {
+      return contactEmail.toLowerCase();
+    }
+  }
+
+  return null;
+}
+
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -289,6 +325,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     if (!siteId) {
       return res.status(500).json({ error: "SITE_ID environment variable is not configured" });
     }
+
+    const storedApproverEmail = await resolveStoredApproverEmail(sanitizedAdminEmail);
+    if (!storedApproverEmail) {
+      return res.status(400).json({ error: "Selected admin is not an approver for this site" });
+    }
+    sanitizedAdminEmail = storedApproverEmail;
+
     if (await isEmailBlacklisted(sanitizedRequesterEmail, siteId)) {
       await writeAuditLog(req, "blacklist_block", sanitizedRequesterEmail.toLowerCase(), {
         endpoint: "requestApproval",
