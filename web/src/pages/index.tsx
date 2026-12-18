@@ -71,6 +71,8 @@ import {
 } from "@/types/titleScope";
 import { parseSseDataLine, readSseStream } from "@/utils/client/sseLineBuffer";
 import {
+  applyStreamAnswerFrame,
+  buildChatApiRequestBody,
   buildFilterExplicitnessPayload,
   formatTimingMetricsDisplay,
   generateChatPageTitle,
@@ -1268,8 +1270,8 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         updateMessageState("Gathering additional sources...", null);
       }
 
+      accumulatedResponseRef.current = applyStreamAnswerFrame(accumulatedResponseRef.current, data);
       if (data.token) {
-        accumulatedResponseRef.current += data.token;
         updateMessageState(accumulatedResponseRef.current, null);
 
         // Any new content should reset the scroll state
@@ -1644,20 +1646,22 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          question: submittedQuery,
-          history: historyRef.current,
-          collection,
-          temporarySession,
-          mediaTypes,
-          selectedLibraries: selectedLibrariesRef.current,
-          titleScope: requestTitleScope,
-          filterExplicitness: buildFilterExplicitnessPayloadFn(),
-          sourceCount: sourceCountRef.current,
-          uuid: getChatUuid(),
-          convId: currentConvIdRef.current, // Pass current conversation ID for follow-ups
-          metricsId: ttfbSession.metricsId,
-        }),
+        body: JSON.stringify(
+          buildChatApiRequestBody({
+            question: submittedQuery,
+            history: historyRef.current,
+            collection,
+            temporarySession,
+            mediaTypes,
+            selectedLibraries: selectedLibrariesRef.current,
+            titleScope: requestTitleScope,
+            filterExplicitness: buildFilterExplicitnessPayloadFn(),
+            sourceCount: sourceCountRef.current,
+            uuid: getChatUuid(),
+            convId: currentConvIdRef.current, // Pass current conversation ID for follow-ups
+            metricsId: ttfbSession.metricsId,
+          })
+        ),
         signal: newAbortController.signal,
       });
 
@@ -2008,21 +2012,25 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         const response = await fetchWithAuth("/api/chat/v1", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            question: userMessage.message,
-            history: historyRef.current.slice(0, messageIndex - 1), // Include conversation history before this Q&A pair
-            collection: apiMessage.collection || collection,
-            mediaTypes: mediaTypes,
-            selectedLibraries: selectedLibrariesRef.current,
-            titleScope:
-              isTitleScopeSelectionEnabled && selectedTitleScopeRef.current ? selectedTitleScopeRef.current : undefined,
-            filterExplicitness: buildFilterExplicitnessPayloadFn(),
-            sourceCount: apiMessage.sourceDocs?.length || sourceCountRef.current,
-            temporarySession: temporarySession,
-            uuid: getChatUuid(),
-            convId: currentConvIdRef.current,
-            metricsId: ttfbSession.metricsId,
-          }),
+          body: JSON.stringify(
+            buildChatApiRequestBody({
+              question: userMessage.message,
+              history: historyRef.current.slice(0, messageIndex - 1), // Include conversation history before this Q&A pair
+              collection: apiMessage.collection || collection,
+              mediaTypes: mediaTypes,
+              selectedLibraries: selectedLibrariesRef.current,
+              titleScope:
+                isTitleScopeSelectionEnabled && selectedTitleScopeRef.current
+                  ? selectedTitleScopeRef.current
+                  : undefined,
+              filterExplicitness: buildFilterExplicitnessPayloadFn(),
+              sourceCount: apiMessage.sourceDocs?.length || sourceCountRef.current,
+              temporarySession: temporarySession,
+              uuid: getChatUuid(),
+              convId: currentConvIdRef.current,
+              metricsId: ttfbSession.metricsId,
+            })
+          ),
           signal: newAbortController.signal,
         });
 
@@ -2153,8 +2161,8 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
               });
             }
 
+            accumulatedResponseRef.current = applyStreamAnswerFrame(accumulatedResponseRef.current, data);
             if (data.token) {
-              accumulatedResponseRef.current += data.token;
               setMessageState((prevState) => {
                 const newMessages = [...prevState.messages];
                 newMessages[messageIndex] = {
@@ -2401,21 +2409,25 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         const response = await fetchWithAuth("/api/chat/v1", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            collection,
-            question: editedText,
-            history: newHistory,
-            temporarySession,
-            mediaTypes,
-            selectedLibraries: selectedLibrariesRef.current,
-            titleScope:
-              isTitleScopeSelectionEnabled && selectedTitleScopeRef.current ? selectedTitleScopeRef.current : undefined,
-            filterExplicitness: buildFilterExplicitnessPayloadFn(),
-            sourceCount: sourceCountRef.current,
-            uuid: getChatUuid(),
-            convId: currentConvIdRef.current,
-            metricsId: ttfbSession.metricsId,
-          }),
+          body: JSON.stringify(
+            buildChatApiRequestBody({
+              collection,
+              question: editedText,
+              history: newHistory,
+              temporarySession,
+              mediaTypes,
+              selectedLibraries: selectedLibrariesRef.current,
+              titleScope:
+                isTitleScopeSelectionEnabled && selectedTitleScopeRef.current
+                  ? selectedTitleScopeRef.current
+                  : undefined,
+              filterExplicitness: buildFilterExplicitnessPayloadFn(),
+              sourceCount: sourceCountRef.current,
+              uuid: getChatUuid(),
+              convId: currentConvIdRef.current,
+              metricsId: ttfbSession.metricsId,
+            })
+          ),
           signal: newAbortController.signal,
         });
 
@@ -2508,8 +2520,8 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
               updateMessageState("Gathering additional sources...", null);
             }
 
+            accumulatedResponseRef.current = applyStreamAnswerFrame(accumulatedResponseRef.current, data);
             if (data.token) {
-              accumulatedResponseRef.current += data.token;
               updateMessageState(accumulatedResponseRef.current, null);
             }
 

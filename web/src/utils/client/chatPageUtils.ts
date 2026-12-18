@@ -91,3 +91,36 @@ export function generateChatPageTitle(conversationTitle: string | null, siteName
 export function shouldUsePinnedChatShell(requireLogin: boolean, messageCount: number): boolean {
   return requireLogin || messageCount > 1;
 }
+
+/**
+ * Apply one SSE answer frame to the accumulated text.
+ * A frame with replace=true sets the text to the token. It does not append.
+ * Zero-leak rule: use replace only when the client has no visible answer prose yet.
+ */
+export function applyStreamAnswerFrame(
+  accumulated: string,
+  data: { replace?: boolean; token?: string }
+): string {
+  let next = accumulated;
+  if (data.replace === true) {
+    next = "";
+  }
+  if (data.token) {
+    next += data.token;
+  }
+  return next;
+}
+
+/**
+ * Build the chat POST body.
+ * streamFollowUp is off by default. Do not send it unless the caller sets true.
+ */
+export function buildChatApiRequestBody<T extends Record<string, unknown>>(
+  fields: T,
+  options?: { streamFollowUp?: boolean }
+): T & { streamFollowUp?: boolean } {
+  if (options?.streamFollowUp === true) {
+    return { ...fields, streamFollowUp: true };
+  }
+  return { ...fields };
+}

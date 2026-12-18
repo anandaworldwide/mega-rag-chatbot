@@ -1,0 +1,53 @@
+import fs from "fs";
+import path from "path";
+import { applyStreamAnswerFrame, buildChatApiRequestBody } from "@/utils/client/chatPageUtils";
+
+const INDEX_SOURCE = fs.readFileSync(path.join(__dirname, "../../../src/pages/index.tsx"), "utf8");
+
+describe("web chat stream replace frame", () => {
+  test("replace frame sets the web client text and does not append", () => {
+    let text = "held-prose";
+    text = applyStreamAnswerFrame(text, { token: "Hello" });
+    expect(text).toBe("held-proseHello");
+
+    text = applyStreamAnswerFrame(text, { replace: true, token: "Follow-up answer" });
+    expect(text).toBe("Follow-up answer");
+  });
+
+  test("status handling stays separate from replace", () => {
+    let text = "held";
+    const statusFrame = { status: "retrieving_more_sources" as const, token: undefined };
+    text = applyStreamAnswerFrame(text, statusFrame);
+    expect(text).toBe("held");
+
+    text = applyStreamAnswerFrame(text, { replace: true, token: "New" });
+    expect(text).toBe("New");
+  });
+});
+
+describe("web chat request body helper", () => {
+  test("does not send streamFollowUp by default", () => {
+    expect(buildChatApiRequestBody({ question: "Q", metricsId: "id-1" })).toEqual({
+      question: "Q",
+      metricsId: "id-1",
+    });
+    expect(buildChatApiRequestBody({ question: "Q" }, { streamFollowUp: false })).toEqual({
+      question: "Q",
+    });
+  });
+
+  test("adds streamFollowUp only when the option is true", () => {
+    expect(buildChatApiRequestBody({ question: "Q" }, { streamFollowUp: true })).toEqual({
+      question: "Q",
+      streamFollowUp: true,
+    });
+  });
+
+  test("index uses the helper in each stream reader and does not send the flag", () => {
+    expect(INDEX_SOURCE).toMatch(/applyStreamAnswerFrame\(/);
+    const helperCalls = INDEX_SOURCE.match(/applyStreamAnswerFrame\(/g) || [];
+    expect(helperCalls.length).toBe(3);
+    expect(INDEX_SOURCE).not.toMatch(/streamFollowUp:\s*true/);
+    expect(INDEX_SOURCE).toMatch(/buildChatApiRequestBody\(/);
+  });
+});
