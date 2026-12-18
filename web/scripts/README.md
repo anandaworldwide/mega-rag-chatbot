@@ -123,9 +123,9 @@ npx tsx scripts/lucaHappyPathCheck.ts --check full --target preview --base-url h
 1. Daily: GET `/api/admin/approvers` while logged out. The list must include Michael. The check sends no POST.
 2. Full: Playwright opens `/login` and waits for `#email-input`. GET HTML is not enough. Playwright enters the test email and waits for the access-request form. Playwright does not click Request Access. The script then loads the admin list, submits one request to Michael, confirms `status: pending`, then Deny that request.
 3. Deny runs only when the request email is the dedicated test email and the name is the automated-test name.
-4. Scheduled runs and full production runs require `LUCA_CHECK_ENABLED=true`.
+4. Scheduled runs require `LUCA_CHECK_ENABLED=true`. A full check against a host that is not loopback also requires that value.
 
-Do not run the full check against production until Michael turns the schedule on.
+Do not run the full check against a non-loopback host until Michael turns the schedule on.
 
 ### `find-untested-files.js`
 

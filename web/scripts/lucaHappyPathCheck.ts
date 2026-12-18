@@ -19,7 +19,7 @@ export async function cli(argv: string[], env: NodeJS.ProcessEnv = process.env):
         "Usage: npx tsx scripts/lucaHappyPathCheck.ts --check daily|full --target preview|local|production [--base-url URL]",
         "",
         "Scheduled runs require LUCA_CHECK_ENABLED=true.",
-        "Full check against production also requires LUCA_CHECK_ENABLED=true.",
+        "Full check against a non-loopback host also requires LUCA_CHECK_ENABLED=true.",
         "Manual runs require an explicit --target. Default in GitHub Actions is preview.",
       ].join("\n")
     );

@@ -79,31 +79,51 @@ export function assertTestEmailNotWhitelisted(email: string, whitelist: string[]
   }
 }
 
+export function normalizeHostname(hostname: string): string {
+  const stripped = hostname.trim().toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
+  const ipv6 = stripped.match(/^\[(.+)]$/);
+  return ipv6 ? ipv6[1] : stripped;
+}
+
 export function hostnameOf(baseUrl: string): string {
-  return new URL(baseUrl).hostname.replace(/^www\./, "").toLowerCase();
+  return normalizeHostname(new URL(baseUrl).hostname);
+}
+
+export function isLoopbackHost(hostname: string): boolean {
+  const host = normalizeHostname(hostname);
+  return host === "localhost" || host === "127.0.0.1" || host === "::1";
 }
 
 export function isProductionHost(hostname: string): boolean {
-  return hostname.replace(/^www\./, "").toLowerCase() === PRODUCTION_HOST;
+  return !isLoopbackHost(hostname);
 }
 
 export function resolveEffectiveTarget(target: CheckTarget, baseUrl: string): CheckTarget {
-  if (isProductionHost(hostnameOf(baseUrl))) {
+  const host = hostnameOf(baseUrl);
+  if (isProductionHost(host)) {
     return "production";
   }
   if (target === "production") {
-    throw new Error(`Target production requires host ${PRODUCTION_HOST}. Got ${hostnameOf(baseUrl)}.`);
+    throw new Error(`Target production requires a remote host. Got ${host}.`);
   }
   return target;
 }
 
-export function assertProductionFullAllowed(
-  target: CheckTarget,
+export function assertFullCheckHostAllowed(
   checkType: CheckType,
+  baseUrl: string,
   enabledValue: string | undefined | null
 ): void {
-  if (target === "production" && checkType === "full" && !isCheckEnabled(enabledValue)) {
-    throw new Error("Full check against production is blocked. Set LUCA_CHECK_ENABLED to true after Michael approves.");
+  if (checkType !== "full") {
+    return;
+  }
+  if (isCheckEnabled(enabledValue)) {
+    return;
+  }
+  if (!isLoopbackHost(hostnameOf(baseUrl))) {
+    throw new Error(
+      "Full check against a non-loopback host is blocked. Set LUCA_CHECK_ENABLED to true after Michael approves."
+    );
   }
 }
 

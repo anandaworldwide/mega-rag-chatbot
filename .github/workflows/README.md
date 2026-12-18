@@ -86,7 +86,7 @@ This directory contains automated CI/CD workflows for the Ananda Library Chatbot
 - Daily job: logged-out GET `/api/admin/approvers`. The list must include Michael. The job sends no POST.
 - Full job: Playwright sign-in page check, unused test email, admin list, one access request to Michael, confirm `status: pending`, then Deny cleanup.
 - Scheduled runs stay off until repository variable `LUCA_CHECK_ENABLED` is `true`.
-- Full check against production also requires `LUCA_CHECK_ENABLED=true`.
+- Full check against a host that is not loopback also requires `LUCA_CHECK_ENABLED=true`. The job may run a full check with the value off only against `localhost`, `127.0.0.1`, or `::1`.
 - A failure opens or updates a GitHub issue assigned to `mowliv`. A pass sends no notice.
 
 **Status:** Keep this workflow off until the pull request is merged and Michael approves.

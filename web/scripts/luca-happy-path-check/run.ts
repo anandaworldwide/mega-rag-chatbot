@@ -15,7 +15,7 @@ import {
   PRODUCTION_BASE_URL,
   SIGN_IN_APPROVER_ERROR,
   assertDailyCallsAreReadOnly,
-  assertProductionFullAllowed,
+  assertFullCheckHostAllowed,
   assertSafeToDeny,
   assertSignInPageHealthy,
   assertTestEmailNotWhitelisted,
@@ -71,8 +71,8 @@ export class LucaHappyPathCheck {
   }
 
   async run(): Promise<void> {
-    const effectiveTarget = resolveEffectiveTarget(this.config.target, this.config.baseUrl);
-    assertProductionFullAllowed(effectiveTarget, this.config.checkType, this.config.enabledValue);
+    assertFullCheckHostAllowed(this.config.checkType, this.config.baseUrl, this.config.enabledValue);
+    resolveEffectiveTarget(this.config.target, this.config.baseUrl);
     this.assertWhitelist();
 
     if (this.config.checkType === "daily") {

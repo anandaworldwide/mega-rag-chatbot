@@ -114,10 +114,11 @@ jobs:
           LUCA_CHECK_ADMIN_EMAIL: ${{ secrets.LUCA_CHECK_ADMIN_EMAIL }}
           LUCA_CHECK_ADMIN_PASSWORD: ${{ secrets.LUCA_CHECK_ADMIN_PASSWORD }}
           LUCA_CHECK_BASE_URL: ${{ vars.LUCA_CHECK_BASE_URL }}
+          LUCA_CHECK_INPUT_BASE_URL: ${{ steps.select.outputs.base_url }}
         run: |
           extra=()
-          if [ -n "${{ steps.select.outputs.base_url }}" ]; then
-            extra+=(--base-url "${{ steps.select.outputs.base_url }}")
+          if [ -n "${LUCA_CHECK_INPUT_BASE_URL}" ]; then
+            extra+=(--base-url "${LUCA_CHECK_INPUT_BASE_URL}")
           fi
           npx tsx scripts/lucaHappyPathCheck.ts \
             --check "${{ steps.select.outputs.check }}" \
