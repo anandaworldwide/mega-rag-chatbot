@@ -1,4 +1,3 @@
-import { sendOpsAlert } from "./emailOps";
 import { loadSiteConfigSync } from "./loadSiteConfig";
 
 const ALERT_THROTTLE_MS = 15 * 60 * 1000;
@@ -17,7 +16,7 @@ export function isAdminApproversApiPath(pathname: string | undefined | null): bo
 
 /**
  * Send a throttled ops alert for admin approver list failures.
- * Alert errors must not throw to the caller.
+ * Load emailOps only when this function runs. Alert errors must not throw.
  */
 export async function notifyAdminApproversOpsFailure(args: {
   siteId: string | undefined | null;
@@ -27,6 +26,7 @@ export async function notifyAdminApproversOpsFailure(args: {
 }): Promise<void> {
   const siteId = args.siteId && args.siteId.trim() ? args.siteId.trim() : "unknown";
   try {
+    const { sendOpsAlert } = await import("./emailOps");
     await sendOpsAlert(
       "Admin approver list failure",
       `Admin approver list failed for site ${siteId}. Reason: ${args.reason}`,
@@ -53,11 +53,11 @@ export async function notifyAdminApproversOpsFailure(args: {
  * Skip non-login sites. Those sites return 403 from the handler on purpose.
  * This function does not throw.
  */
-export function notifyAdminApproversAuthRejection(args: {
+export async function notifyAdminApproversAuthRejection(args: {
   pathname: string | undefined | null;
   status: 401 | 403;
   reason: string;
-}): void {
+}): Promise<void> {
   if (!isAdminApproversApiPath(args.pathname)) {
     return;
   }
@@ -65,7 +65,7 @@ export function notifyAdminApproversAuthRejection(args: {
   if (!siteConfig?.requireLogin) {
     return;
   }
-  void notifyAdminApproversOpsFailure({
+  await notifyAdminApproversOpsFailure({
     siteId: siteConfig.siteId || process.env.SITE_ID || "unknown",
     reason: args.reason,
     throttleSuffix: `auth-${args.status}`,

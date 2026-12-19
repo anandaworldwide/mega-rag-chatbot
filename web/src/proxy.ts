@@ -412,7 +412,7 @@ export function proxy(req: NextRequest) {
   // Perform security checks
   const securityResult = performSecurityChecks(req, url);
   if (securityResult.block) {
-    notifyAdminApproversAuthRejection({
+    void notifyAdminApproversAuthRejection({
       pathname: url.pathname,
       status: 403,
       reason: "Proxy rejected the request with status 403.",
@@ -505,7 +505,7 @@ export function proxy(req: NextRequest) {
       if (authFailed) {
         // For API routes within /web/src/pages/api, return a 401
         if (url.pathname.startsWith("/api")) {
-          notifyAdminApproversAuthRejection({
+          void notifyAdminApproversAuthRejection({
             pathname: url.pathname,
             status: 401,
             reason: "Proxy rejected the request with status 401.",

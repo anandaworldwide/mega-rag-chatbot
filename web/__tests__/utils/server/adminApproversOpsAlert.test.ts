@@ -96,13 +96,13 @@ describe("adminApproversOpsAlert", () => {
   });
 
   describe("notifyAdminApproversAuthRejection", () => {
-    it("sends a throttled alert on a login site", () => {
+    it("sends a throttled alert on a login site", async () => {
       mockLoadSiteConfigSync.mockReturnValue({
         siteId: "login-site",
         requireLogin: true,
       } as ReturnType<typeof loadSiteConfigSync>);
 
-      notifyAdminApproversAuthRejection({
+      await notifyAdminApproversAuthRejection({
         pathname: "/api/admin/approvers",
         status: 401,
         reason: "Proxy rejected the request with status 401.",
@@ -154,20 +154,20 @@ describe("adminApproversOpsAlert", () => {
       expect(mockSendOpsAlert).not.toHaveBeenCalled();
     });
 
-    it("does not throw when sendOpsAlert rejects", () => {
+    it("does not throw when sendOpsAlert rejects", async () => {
       mockLoadSiteConfigSync.mockReturnValue({
         siteId: "login-site",
         requireLogin: true,
       } as ReturnType<typeof loadSiteConfigSync>);
       mockSendOpsAlert.mockRejectedValueOnce(new Error("SES down"));
 
-      expect(() =>
+      await expect(
         notifyAdminApproversAuthRejection({
           pathname: "/api/admin/approvers",
           status: 401,
           reason: "Proxy rejected the request with status 401.",
         })
-      ).not.toThrow();
+      ).resolves.toBeUndefined();
     });
   });
 });

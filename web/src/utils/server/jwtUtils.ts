@@ -175,7 +175,7 @@ export function withJwtAuth(
         Object.entries(corsHeaders).forEach(([key, value]) => {
           res.setHeader(key, value);
         });
-        notifyAdminApproversAuthRejection({
+        await notifyAdminApproversAuthRejection({
           pathname: req.url,
           status: 401,
           reason: "JWT auth rejected the request with status 401.",
@@ -202,7 +202,7 @@ export function withJwtAuth(
             Object.entries(corsHeaders).forEach(([key, value]) => {
               res.setHeader(key, value);
             });
-            notifyAdminApproversAuthRejection({
+            await notifyAdminApproversAuthRejection({
               pathname: req.url,
               status: 401,
               reason: "JWT auth rejected the request with status 401.",
@@ -215,7 +215,7 @@ export function withJwtAuth(
       return handler(req, res, ...args);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Authentication failed";
-      notifyAdminApproversAuthRejection({
+      await notifyAdminApproversAuthRejection({
         pathname: req.url,
         status: 401,
         reason: "JWT auth rejected the request with status 401.",

@@ -207,9 +207,10 @@ describe("middleware requireLogin static vs private paths", () => {
     expect(response.status).toBe(401);
   });
 
-  it("returns 401 and sends a throttled ops alert for /api/admin/approvers", () => {
+  it("returns 401 and sends a throttled ops alert for /api/admin/approvers", async () => {
     const response = middleware(makeRequest("/api/admin/approvers"));
     expect(response.status).toBe(401);
+    await new Promise((resolve) => setImmediate(resolve));
     expect(mockSendOpsAlert).toHaveBeenCalledWith(
       "Admin approver list failure",
       expect.stringContaining("status 401"),
@@ -225,10 +226,11 @@ describe("middleware requireLogin static vs private paths", () => {
     );
   });
 
-  it("still returns 401 when the approvers ops alert rejects", () => {
+  it("still returns 401 when the approvers ops alert rejects", async () => {
     mockSendOpsAlert.mockRejectedValueOnce(new Error("SES down"));
     const response = middleware(makeRequest("/api/admin/approvers"));
     expect(response.status).toBe(401);
+    await new Promise((resolve) => setImmediate(resolve));
   });
 });
 
