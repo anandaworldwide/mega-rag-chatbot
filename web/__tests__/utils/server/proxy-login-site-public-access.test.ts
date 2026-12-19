@@ -128,6 +128,13 @@ describe("proxy login-site public access (real ananda/jairam config)", () => {
       }
     });
 
+    it("keeps GET /api/admin/approvers public for logged-out users", () => {
+      const response = proxy(makeRequest("/api/admin/approvers", { method: "GET" }));
+      expect(isDenied(response)).toBe(false);
+      expect(response.status).not.toBe(401);
+      expect(response.status).not.toBe(403);
+    });
+
     it("returns 401 for other logged-out /api/admin routes", () => {
       const protectedAdminApis: Array<{ path: string; method: string }> = [
         { path: "/api/admin/addUser", method: "POST" },

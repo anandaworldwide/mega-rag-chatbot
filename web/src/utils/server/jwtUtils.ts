@@ -17,6 +17,7 @@ import Cookies from "cookies";
 import { createErrorCorsHeaders } from "./corsMiddleware";
 import { writeAuditLog } from "./auditLog";
 import { isDevelopment } from "@/utils/env";
+import { notifyAdminApproversAuthRejection } from "./adminApproversOpsAlert";
 
 /**
  * JWT verification options for security
@@ -174,6 +175,11 @@ export function withJwtAuth(
         Object.entries(corsHeaders).forEach(([key, value]) => {
           res.setHeader(key, value);
         });
+        notifyAdminApproversAuthRejection({
+          pathname: req.url,
+          status: 401,
+          reason: "JWT auth rejected the request with status 401.",
+        });
         return res.status(401).json({ error: "Authentication required" });
       }
 
@@ -196,6 +202,11 @@ export function withJwtAuth(
             Object.entries(corsHeaders).forEach(([key, value]) => {
               res.setHeader(key, value);
             });
+            notifyAdminApproversAuthRejection({
+              pathname: req.url,
+              status: 401,
+              reason: "JWT auth rejected the request with status 401.",
+            });
             return res.status(401).json({ message: "session_revoked" });
           }
         }
@@ -204,6 +215,11 @@ export function withJwtAuth(
       return handler(req, res, ...args);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Authentication failed";
+      notifyAdminApproversAuthRejection({
+        pathname: req.url,
+        status: 401,
+        reason: "JWT auth rejected the request with status 401.",
+      });
       return res.status(401).json({ error: message });
     }
   };
