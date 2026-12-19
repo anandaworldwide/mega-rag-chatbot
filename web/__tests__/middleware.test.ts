@@ -15,9 +15,14 @@ import {
   createCspNonce,
   logSuspiciousActivity,
 } from "../src/proxy";
+import { sendOpsAlert } from "@/utils/server/emailOps";
 
 jest.mock("@/utils/server/loadSiteConfig", () => ({
   loadSiteConfigSync: jest.fn(),
+}));
+
+jest.mock("@/utils/server/emailOps", () => ({
+  sendOpsAlert: jest.fn().mockResolvedValue(true),
 }));
 
 jest.mock("@/utils/server/libraryAccessMiddlewareGate", () => ({
@@ -45,6 +50,7 @@ jest.mock("@/utils/server/ipUtils", () => ({
 const { loadSiteConfigSync } = jest.requireMock("@/utils/server/loadSiteConfig") as {
   loadSiteConfigSync: jest.Mock;
 };
+const mockSendOpsAlert = sendOpsAlert as jest.MockedFunction<typeof sendOpsAlert>;
 
 function makeRequest(path: string, init?: ConstructorParameters<typeof NextRequest>[1]): NextRequest {
   return new NextRequest(`http://localhost${path}`, init);
@@ -168,6 +174,8 @@ describe("middleware requireLogin static vs private paths", () => {
     loadSiteConfigSync.mockReset();
     loadSiteConfigSync.mockReturnValue(loginRequiredConfig());
     process.env.SITE_ID = "ananda";
+    mockSendOpsAlert.mockReset();
+    mockSendOpsAlert.mockResolvedValue(true);
   });
 
   it("lets static assets through without a cookie", () => {
@@ -197,6 +205,53 @@ describe("middleware requireLogin static vs private paths", () => {
   it("still requires login when /_next/ appears after /api/", () => {
     const response = middleware(makeRequest("/api/foo/_next/x"));
     expect(response.status).toBe(401);
+  });
+
+  it("returns 401 and sends a throttled ops alert for /api/admin/approvers", async () => {
+    const response = middleware(makeRequest("/api/admin/approvers"));
+    expect(response.status).toBe(401);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(mockSendOpsAlert).toHaveBeenCalledWith(
+      "Admin approver list failure",
+      expect.stringContaining("status 401"),
+      expect.objectContaining({
+        context: expect.objectContaining({
+          endpoint: "/api/admin/approvers",
+        }),
+      }),
+      expect.objectContaining({
+        throttleKey: expect.stringMatching(/^admin-approvers:.+:auth-401$/),
+        throttleMs: 15 * 60 * 1000,
+      })
+    );
+  });
+
+  it("still returns 401 when the approvers ops alert rejects", async () => {
+    mockSendOpsAlert.mockRejectedValueOnce(new Error("SES down"));
+    const response = middleware(makeRequest("/api/admin/approvers"));
+    expect(response.status).toBe(401);
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+});
+
+describe("middleware non-login site does not alert for /api/admin/approvers", () => {
+  beforeEach(() => {
+    loadSiteConfigSync.mockReset();
+    loadSiteConfigSync.mockReturnValue({
+      siteId: "crystal",
+      requireLogin: false,
+      allowedFrontEndDomains: ["localhost:3000"],
+    });
+    process.env.SITE_ID = "crystal";
+    mockSendOpsAlert.mockReset();
+    mockSendOpsAlert.mockResolvedValue(true);
+  });
+
+  it("does not return 401 or send an ops alert", () => {
+    const response = middleware(makeRequest("/api/admin/approvers"));
+    expect(response.status).not.toBe(401);
+    expect(response.status).not.toBe(403);
+    expect(mockSendOpsAlert).not.toHaveBeenCalled();
   });
 });
 

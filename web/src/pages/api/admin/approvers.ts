@@ -7,6 +7,7 @@ import { loadSiteConfig } from "@/utils/server/loadSiteConfig";
 import { db } from "@/services/firebase";
 import { getUsersCollectionName } from "@/utils/server/firestoreUtils";
 import { firestoreQueryGet } from "@/utils/server/firestoreRetryUtils";
+import { notifyAdminApproversOpsFailure } from "@/utils/server/adminApproversOpsAlert";
 
 interface AdminApprover {
   name: string;
@@ -37,17 +38,23 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   });
   if (!allowed) return;
 
+  let siteId = "unknown";
   try {
     // Load site configuration
     const siteConfig = await loadSiteConfig();
     if (!siteConfig?.siteId) {
+      await notifyAdminApproversOpsFailure({
+        siteId: "unknown",
+        reason: "Site configuration is missing.",
+        throttleSuffix: "missing-site-config",
+      });
       return res.status(500).json({ error: "Site configuration not available" });
     }
     if (!siteConfig.requireLogin) {
       return res.status(403).json({ error: "Admin approver list is not available for this site" });
     }
 
-    const siteId = siteConfig.siteId;
+    siteId = siteConfig.siteId;
     const cacheKey = `admin_approvers_${siteId}`;
 
     // Try to get from cache first (5-minute TTL)
@@ -57,6 +64,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
 
     if (!db) {
+      await notifyAdminApproversOpsFailure({
+        siteId,
+        reason: "Database is not available.",
+        throttleSuffix: "database-unavailable",
+      });
       return res.status(503).json({ error: "Database not available" });
     }
 
@@ -138,6 +150,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     // If no approvers found, use fallback
     if (regions.length === 0) {
       const contactEmail = process.env.CONTACT_EMAIL;
+      // Access requests are on when requireLogin is true. Zero Firestore
+      // approvers blocks new-user admin selection. Alert for fallback and 404.
+      await notifyAdminApproversOpsFailure({
+        siteId,
+        reason: contactEmail
+          ? "Firestore returned zero approvers. CONTACT_EMAIL fallback is in use."
+          : "Firestore returned zero approvers. CONTACT_EMAIL is not set.",
+        throttleSuffix: "zero-firestore-approvers",
+      });
       if (!contactEmail) {
         return res.status(404).json({
           error: "No approvers configured for this site and CONTACT_EMAIL not configured",
@@ -176,6 +197,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(200).json(approversData);
   } catch (error: any) {
     console.error("Error fetching admin approvers:", error);
+    await notifyAdminApproversOpsFailure({
+      siteId,
+      reason: "Handler or Firestore query failed.",
+      throttleSuffix: "handler-error",
+      error: error instanceof Error ? error : new Error(String(error)),
+    });
     return res.status(500).json({ error: "Internal server error" });
   }
 }

@@ -266,11 +266,15 @@ API endpoints are defined in `pages/api/` and `app/api/`. Most endpoints are pro
 **Admin Approver Selection System:**
 
 - **`GET /api/admin/approvers`** (`pages/api/admin/approvers.ts`)
-  - **Purpose:** Retrieves admin approver lists from S3 for self-provisioning flow.
+  - **Purpose:** Retrieves admin approver lists from Firestore for self-provisioning flow.
   - **Auth:** Public at the proxy (`alwaysPublicApis`). Handler uses skipAuth: true for self-provisioning
     on login-required sites. Rate-limited. Returns 403 when `siteConfig.requireLogin` is not true.
-  - **Logic:** Loads site configuration, fetches approver data from S3 using site-specific keys
-    (`{envPrefix}{siteId}-admin-approvers.json`), caches results for 5 minutes.
+    The Next.js 16 proxy runs on Node, not Edge. If the proxy or JWT layer returns 401 or 403
+    for this path on a login site, it sends a throttled ops alert. Alert failure does not change
+    the response.
+  - **Logic:** Loads site configuration, queries Firestore for `isApprover` admins, caches results
+    for 5 minutes. Sends a throttled ops alert when site config is missing, the database is down,
+    the query fails, or Firestore returns zero approvers on a login site (fallback and 404).
   - **Response:** JSON structure with lastUpdated timestamp and regional admin groupings.
 - **`POST /api/admin/requestApproval`** (`pages/api/admin/requestApproval.ts`)
   - **Purpose:** Processes self-provisioning approval requests and sends notification emails.
