@@ -61,6 +61,15 @@ describe("errorSanitization LLM provider auth errors", () => {
     expect(isLlmProviderAuthError(new Error("Anthropic authentication_error"))).toBe(true);
   });
 
+  test("provider-neutral auth text uses the model, else unknown", () => {
+    const error = new Error("401 Incorrect API key provided");
+    expect(inferLlmProviderFromError(error)).toBe("unknown");
+    expect(inferLlmProviderFromError(error, "grok-4")).toBe("xAI (Grok)");
+    expect(inferLlmProviderFromError(error, "claude-sonnet-4")).toBe("Anthropic");
+    expect(inferLlmProviderFromError(error, "gpt-4.1-mini")).toBe("OpenAI");
+    expect(inferLlmProviderFromError(error, "mystery-local-model")).toBe("unknown");
+  });
+
   test("getSafeErrorMessage never returns raw API key errors", () => {
     const error = new Error('400 "Incorrect API key provided. You can obtain an API key from https://console.x.ai."');
     expect(getSafeErrorMessage(error)).toBe(CHATBOT_UNAVAILABLE_USER_MESSAGE);
@@ -104,6 +113,13 @@ describe("errorSanitization LLM provider quota errors", () => {
   test("detects rate limit / 429 as rate-limit class", () => {
     expect(isLlmProviderRateLimitError(new Error("429 Too Many Requests"))).toBe(true);
     expect(isLlmProviderRateLimitError(new Error("OpenAI rate_limit exceeded"))).toBe(true);
+  });
+
+  test("provider-neutral quota text uses the model, else unknown", () => {
+    const error = new Error("429 You exceeded your current quota");
+    expect(inferLlmProviderFromError(error)).toBe("unknown");
+    expect(inferLlmProviderFromError(error, "grok-4")).toBe("xAI (Grok)");
+    expect(inferLlmProviderFromError(error, "mystery-local-model")).toBe("unknown");
   });
 });
 
@@ -258,6 +274,62 @@ describe("classifyLlmProviderChatFailure", () => {
       expect(plan?.opsBody).not.toContain("xai-auth-test-key-9876");
     } finally {
       restoreEnv("XAI_API_KEY", prev);
+    }
+  });
+
+  test("Grok model with provider-neutral 401 uses XAI_API_KEY, not OPENAI_API_KEY", () => {
+    const prevXai = process.env.XAI_API_KEY;
+    const prevOpenAi = process.env.OPENAI_API_KEY;
+    process.env.XAI_API_KEY = "xai-grok-neutral-key-2468";
+    process.env.OPENAI_API_KEY = "sk-should-not-be-used-9999";
+    try {
+      const plan = classifyLlmProviderChatFailure(new Error("401 Incorrect API key provided"), "grok-4");
+      expect(plan?.provider).toBe("xAI (Grok)");
+      expect(plan?.apiKeyEnv).toBe("XAI_API_KEY");
+      expect(plan?.apiKeySuffix).toBe("...2468");
+      expect(plan?.opsBody).toContain("API key env var: XAI_API_KEY (...2468)");
+      expect(plan?.opsBody).not.toMatch(/API key env var: OPENAI_API_KEY/);
+      expect(plan?.opsBody).not.toContain("sk-should-not-be-used-9999");
+      expect(plan?.opsBody).not.toContain("...9999");
+    } finally {
+      restoreEnv("XAI_API_KEY", prevXai);
+      restoreEnv("OPENAI_API_KEY", prevOpenAi);
+    }
+  });
+
+  test("unknown model with provider-neutral 401 uses unknown and does not read OPENAI_API_KEY", () => {
+    const prevOpenAi = process.env.OPENAI_API_KEY;
+    process.env.OPENAI_API_KEY = "sk-should-not-be-read-9999";
+    try {
+      const plan = classifyLlmProviderChatFailure(new Error("401 Incorrect API key provided"), "mystery-local-model");
+      expect(plan?.provider).toBe("unknown");
+      expect(plan?.apiKeyEnv).toBe("unknown");
+      expect(plan?.apiKeySuffix).toBe("unset");
+      expect(plan?.opsSubject).toContain("unknown");
+      expect(plan?.opsBody).toContain("API key env var: unknown (unset)");
+      expect(plan?.opsBody).not.toMatch(/API key env var: OPENAI_API_KEY/);
+      expect(plan?.opsBody).not.toContain("sk-should-not-be-read-9999");
+      expect(plan?.opsBody).not.toContain("...9999");
+    } finally {
+      restoreEnv("OPENAI_API_KEY", prevOpenAi);
+    }
+  });
+
+  test("Anthropic model with x-api-key auth error uses ANTHROPIC_API_KEY", () => {
+    const prev = process.env.ANTHROPIC_API_KEY;
+    process.env.ANTHROPIC_API_KEY = "sk-ant-test-key-value-7777";
+    try {
+      const plan = classifyLlmProviderChatFailure(
+        new Error("authentication_error: invalid x-api-key"),
+        "claude-sonnet-4"
+      );
+      expect(plan?.provider).toBe("Anthropic");
+      expect(plan?.apiKeyEnv).toBe("ANTHROPIC_API_KEY");
+      expect(plan?.apiKeySuffix).toBe("...7777");
+      expect(plan?.opsBody).toContain("API key env var: ANTHROPIC_API_KEY (...7777)");
+      expect(plan?.opsBody).not.toContain("sk-ant-test-key-value-7777");
+    } finally {
+      restoreEnv("ANTHROPIC_API_KEY", prev);
     }
   });
 
@@ -417,5 +489,15 @@ describe("sanitizeErrorMessage / containsSensitiveInfo", () => {
     const sanitized = sanitizeErrorMessage(`team id ${otherId} is a Pinecone key`);
     expect(sanitized).not.toContain(otherId);
     expect(sanitized).toContain("[redacted]");
+  });
+
+  test("redacts notYour team UUID and keeps a word-bounded Your team UUID", () => {
+    const teamId = "9bd216ec-d39a-4422-81a3-5a0f430a2d56";
+    const glued = sanitizeErrorMessage(`notYour team ${teamId} reached its spending limit`);
+    expect(glued).not.toContain(teamId);
+    expect(glued).toContain("[redacted]");
+
+    const bounded = sanitizeErrorMessage(`Your team ${teamId} reached its spending limit`);
+    expect(bounded).toContain(`Your team ${teamId}`);
   });
 });

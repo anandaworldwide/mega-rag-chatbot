@@ -59,4 +59,14 @@ describe("quotaOpsAlert", () => {
     expect(quotaOpsAlert("OpenAI").body).toContain("API key env var: OPENAI_API_KEY (short)");
     expect(quotaOpsAlert("OpenAI").body).not.toContain("shorty");
   });
+
+  test("formats unknown provider without reading OPENAI_API_KEY", () => {
+    process.env.OPENAI_API_KEY = "sk-should-not-be-read-9999";
+    const alert = quotaOpsAlert("unknown");
+    expect(alert.subject).toContain("unknown");
+    expect(alert.body).toContain("API key env var: unknown (unset)");
+    expect(alert.body).not.toContain("OPENAI_API_KEY");
+    expect(alert.body).not.toContain("sk-should-not-be-read-9999");
+    expect(alert.body).not.toContain("...9999");
+  });
 });
