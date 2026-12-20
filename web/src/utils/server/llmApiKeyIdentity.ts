@@ -1,9 +1,9 @@
 /**
  * Safe LLM API key identity for logs and ops alerts.
  * Never returns the full key, the prefix, or more than the last 4 characters.
+ * Do not import llmProvider here. That module loads LangChain and breaks node tests
+ * that import errorSanitization without a browser ReadableStream.
  */
-
-import { isAnthropicModel, isGrokModel } from "@/utils/server/llmProvider";
 
 export type LlmApiKeyIdentity = {
   envVar: string;
@@ -21,10 +21,11 @@ function envVarFromHint(hint: string): string | undefined {
     return undefined;
   }
   const lower = trimmed.toLowerCase();
-  if (isGrokModel(trimmed) || lower.includes("xai") || lower.includes("grok")) {
+  // Prefix checks match llmProvider isGrokModel / isAnthropicModel without importing it.
+  if (lower.startsWith("grok") || lower.includes("xai") || lower.includes("grok")) {
     return "XAI_API_KEY";
   }
-  if (isAnthropicModel(trimmed) || lower.includes("anthropic") || lower.includes("claude")) {
+  if (lower.startsWith("claude") || lower.includes("anthropic") || lower.includes("claude")) {
     return "ANTHROPIC_API_KEY";
   }
   if (lower.includes("openai") || lower.includes("gpt")) {
