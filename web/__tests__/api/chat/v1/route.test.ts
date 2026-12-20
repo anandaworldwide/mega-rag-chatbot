@@ -1578,70 +1578,173 @@ describe("Retry Mechanism", () => {
      */
     test("LLM auth failure streams generic error and sends ops alert", async () => {
       (sendOpsAlert as jest.Mock).mockClear();
+      const prevXai = process.env.XAI_API_KEY;
+      process.env.XAI_API_KEY = "xai-route-auth-key-1234";
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
       (makeChainModule.setupAndExecuteLanguageModelChain as jest.Mock).mockImplementationOnce(async () => {
         throw new Error('400 "Incorrect API key provided. You can obtain an API key from https://console.x.ai."');
       });
 
-      const response = await POST(buildStreamingRequest(STREAM_BODY));
-      expect(response.status).toBe(200);
+      try {
+        const response = await POST(buildStreamingRequest(STREAM_BODY));
+        expect(response.status).toBe(200);
 
-      const events = await collectSseObjects(response);
-      const errorEvent = events.find((e) => typeof e.error === "string");
+        const events = await collectSseObjects(response);
+        const errorEvent = events.find((e) => typeof e.error === "string");
 
-      expect(errorEvent?.error).toBe(CHATBOT_UNAVAILABLE_USER_MESSAGE);
+        expect(errorEvent?.error).toBe(CHATBOT_UNAVAILABLE_USER_MESSAGE);
 
-      expect(sendOpsAlert).toHaveBeenCalledWith(
-        expect.stringContaining("API Key / Auth Failure"),
-        expect.stringContaining("console.x.ai"),
-        expect.objectContaining({
-          context: expect.objectContaining({
-            errorType: "llm_provider_auth_failure",
-            provider: "xAI (Grok)",
-            kind: "auth",
+        expect(sendOpsAlert).toHaveBeenCalledWith(
+          expect.stringContaining("API Key / Auth Failure"),
+          expect.stringContaining("API key env var: XAI_API_KEY (...1234)"),
+          expect.objectContaining({
+            context: expect.objectContaining({
+              errorType: "llm_provider_auth_failure",
+              provider: "xAI (Grok)",
+              apiKeyEnv: "XAI_API_KEY",
+              apiKeySuffix: "...1234",
+              kind: "auth",
+            }),
           }),
-        }),
-        expect.objectContaining({
-          throttleKey: "llm_provider_auth_failure",
-          throttleMs: 15 * 60 * 1000,
-        })
-      );
+          expect.objectContaining({
+            throttleKey: "llm_provider_auth_failure",
+            throttleMs: 15 * 60 * 1000,
+          })
+        );
+        const [, authBody] = (sendOpsAlert as jest.Mock).mock.calls[0];
+        expect(authBody).toContain("console.x.ai");
+        expect(authBody).not.toContain("xai-route-auth-key-1234");
+
+        const llmLog = errorSpy.mock.calls.find(
+          (call) => call[0] === "LLM provider failure during chat request processing."
+        );
+        expect(llmLog?.[1]).toEqual(
+          expect.objectContaining({
+            provider: "xAI (Grok)",
+            apiKeyEnv: "XAI_API_KEY",
+            apiKeySuffix: "...1234",
+            errorType: "llm_provider_auth_failure",
+          })
+        );
+      } finally {
+        errorSpy.mockRestore();
+        if (prevXai === undefined) {
+          delete process.env.XAI_API_KEY;
+        } else {
+          process.env.XAI_API_KEY = prevXai;
+        }
+      }
     });
 
     test("LLM quota failure streams generic error and sends ops alert", async () => {
       (sendOpsAlert as jest.Mock).mockClear();
+      const prevXai = process.env.XAI_API_KEY;
+      process.env.XAI_API_KEY = "xai-route-quota-key-9876";
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+      const teamId = "9bd216ec-d39a-4422-81a3-5a0f430a2d56";
       (makeChainModule.setupAndExecuteLanguageModelChain as jest.Mock).mockImplementationOnce(async () => {
         throw new Error(
-          '403 "Your team 9bd216ec-d39a-4422-81a3-5a0f430a2d56 has either used all available credits or reached its monthly spending limit."'
+          `403 "Your team ${teamId} has either used all available credits or reached its monthly spending limit."`
         );
       });
 
-      const response = await POST(buildStreamingRequest(STREAM_BODY));
-      expect(response.status).toBe(200);
+      try {
+        const response = await POST(buildStreamingRequest(STREAM_BODY));
+        expect(response.status).toBe(200);
 
-      const events = await collectSseObjects(response);
-      const errorEvent = events.find((e) => typeof e.error === "string");
+        const events = await collectSseObjects(response);
+        const errorEvent = events.find((e) => typeof e.error === "string");
 
-      expect(errorEvent?.error).toBe(CHATBOT_UNAVAILABLE_USER_MESSAGE);
-      expect(errorEvent?.type).toBe("llm_quota");
+        expect(errorEvent?.error).toBe(CHATBOT_UNAVAILABLE_USER_MESSAGE);
+        expect(errorEvent?.type).toBe("llm_quota");
 
-      expect(sendOpsAlert).toHaveBeenCalledWith(
-        expect.stringContaining("provider credit or quota exhausted"),
-        expect.stringContaining("Add credits or raise the spending limit for xAI (Grok)."),
-        expect.objectContaining({
-          context: expect.objectContaining({
-            errorType: "llm_provider_quota_failure",
-            provider: "xAI (Grok)",
-            kind: "quota",
+        expect(sendOpsAlert).toHaveBeenCalledWith(
+          expect.stringContaining("provider credit or quota exhausted"),
+          expect.stringContaining("Add credits or raise the spending limit for xAI (Grok)."),
+          expect.objectContaining({
+            context: expect.objectContaining({
+              errorType: "llm_provider_quota_failure",
+              provider: "xAI (Grok)",
+              apiKeyEnv: "XAI_API_KEY",
+              apiKeySuffix: "...9876",
+              kind: "quota",
+            }),
           }),
-        }),
-        expect.objectContaining({
-          throttleKey: "llm_provider_quota_failure",
-          throttleMs: 15 * 60 * 1000,
-        })
-      );
-      const [, quotaBody, quotaDetails] = (sendOpsAlert as jest.Mock).mock.calls[0];
-      expect(quotaBody).not.toContain("9bd216ec");
-      expect(quotaDetails).not.toHaveProperty("error");
+          expect.objectContaining({
+            throttleKey: "llm_provider_quota_failure",
+            throttleMs: 15 * 60 * 1000,
+          })
+        );
+        const [, quotaBody, quotaDetails] = (sendOpsAlert as jest.Mock).mock.calls[0];
+        expect(quotaBody).toContain(`Your team ${teamId}`);
+        expect(quotaBody).toContain("API key env var: XAI_API_KEY (...9876)");
+        expect(quotaBody).not.toContain("xai-route-quota-key-9876");
+        expect(quotaDetails).not.toHaveProperty("error");
+
+        const llmLog = errorSpy.mock.calls.find(
+          (call) => call[0] === "LLM provider failure during chat request processing."
+        );
+        expect(llmLog?.[1]).toEqual(
+          expect.objectContaining({
+            apiKeyEnv: "XAI_API_KEY",
+            apiKeySuffix: "...9876",
+            errorType: "llm_provider_quota_failure",
+          })
+        );
+        expect((llmLog?.[1] as { error?: string })?.error).toContain(`Your team ${teamId}`);
+      } finally {
+        errorSpy.mockRestore();
+        if (prevXai === undefined) {
+          delete process.env.XAI_API_KEY;
+        } else {
+          process.env.XAI_API_KEY = prevXai;
+        }
+      }
+    });
+
+    test("LLM OpenAI auth failure logs and emails OPENAI_API_KEY suffix", async () => {
+      (sendOpsAlert as jest.Mock).mockClear();
+      const prevOpenAi = process.env.OPENAI_API_KEY;
+      process.env.OPENAI_API_KEY = "sk-openai-route-key-4321";
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+      (makeChainModule.setupAndExecuteLanguageModelChain as jest.Mock).mockImplementationOnce(async () => {
+        throw new Error("OpenAI 401 Incorrect API key provided: invalid_api_key");
+      });
+
+      try {
+        const response = await POST(buildStreamingRequest(STREAM_BODY));
+        expect(response.status).toBe(200);
+        await collectSseObjects(response);
+
+        const [, body, details] = (sendOpsAlert as jest.Mock).mock.calls[0];
+        expect(body).toContain("API key env var: OPENAI_API_KEY (...4321)");
+        expect(body).not.toContain("sk-openai-route-key-4321");
+        expect(details.context).toEqual(
+          expect.objectContaining({
+            provider: "OpenAI",
+            apiKeyEnv: "OPENAI_API_KEY",
+            apiKeySuffix: "...4321",
+          })
+        );
+
+        const llmLog = errorSpy.mock.calls.find(
+          (call) => call[0] === "LLM provider failure during chat request processing."
+        );
+        expect(llmLog?.[1]).toEqual(
+          expect.objectContaining({
+            provider: "OpenAI",
+            apiKeyEnv: "OPENAI_API_KEY",
+            apiKeySuffix: "...4321",
+          })
+        );
+      } finally {
+        errorSpy.mockRestore();
+        if (prevOpenAi === undefined) {
+          delete process.env.OPENAI_API_KEY;
+        } else {
+          process.env.OPENAI_API_KEY = prevOpenAi;
+        }
+      }
     });
 
     test("LLM capacity failure streams llm_capacity type and busy message", async () => {

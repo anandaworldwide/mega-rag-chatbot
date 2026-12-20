@@ -9,6 +9,7 @@
 
 import { isDevelopment } from "@/utils/env";
 import { quotaOpsAlert } from "@/utils/server/chatOpsAlertCopy";
+import { formatLlmApiKeyIdentityLine, getLlmApiKeyIdentity } from "@/utils/server/llmApiKeyIdentity";
 
 /** User-facing copy for LLM auth/quota and infra outages — do not claim Ops email was sent. */
 export const CHATBOT_UNAVAILABLE_USER_MESSAGE =
@@ -127,7 +128,7 @@ const SENSITIVE_PATTERNS = [
   /password["\s:=]+([^\s"']+)/gi,
   /bearer\s+([a-zA-Z0-9_-]{20,})/gi,
 
-  // Pinecone API keys (UUID format)
+  // Pinecone API keys (UUID format). "Your team <uuid>" is kept in sanitizeErrorMessage.
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
 
   // OpenAI API keys (sk- prefix)
@@ -251,11 +252,50 @@ export type LlmChatFailurePlan = {
   kind: LlmChatFailureKind;
   userMessage: string;
   provider: string;
+  apiKeyEnv: string;
+  apiKeySuffix: string;
   errorType: "llm_provider_auth_failure" | "llm_provider_quota_failure" | "llm_capacity";
   opsSubject: string;
   opsBody: string;
   throttleKey: string;
 };
+
+const XAI_TEAM_PHRASE_RE = /Your team [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const STANDALONE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SAFE_API_KEY_SUFFIX_RE = /^\.{3}[A-Za-z0-9]{4}$/;
+const XAI_TEAM_PREFIX = "Your team ";
+
+function extractXaiTeamPhrase(error: unknown): string | undefined {
+  const { message } = getLlmProviderErrorFields(error);
+  const match = message.match(XAI_TEAM_PHRASE_RE);
+  return match?.[0];
+}
+
+function llmFailureKeyFields(provider: string): {
+  identity: ReturnType<typeof getLlmApiKeyIdentity>;
+  apiKeyEnv: string;
+  apiKeySuffix: string;
+} {
+  const identity = getLlmApiKeyIdentity(provider);
+  return {
+    identity,
+    apiKeyEnv: identity.envVar,
+    apiKeySuffix: identity.suffix,
+  };
+}
+
+function shouldKeepSanitizerMatch(match: string, offset: number, input: string): boolean {
+  if (SAFE_API_KEY_SUFFIX_RE.test(match)) {
+    return true;
+  }
+  if (STANDALONE_UUID_RE.test(match)) {
+    const prefix = input.slice(Math.max(0, offset - XAI_TEAM_PREFIX.length), offset);
+    if (prefix.toLowerCase() === XAI_TEAM_PREFIX.toLowerCase()) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Classifies LLM provider auth / quota / rate-limit failures for chat SSE handling.
@@ -264,11 +304,15 @@ export type LlmChatFailurePlan = {
 export function classifyLlmProviderChatFailure(error: unknown): LlmChatFailurePlan | null {
   if (isLlmProviderAuthError(error)) {
     const provider = inferLlmProviderFromError(error);
-    const detail = error instanceof Error ? error.message : String(error);
+    const { identity, apiKeyEnv, apiKeySuffix } = llmFailureKeyFields(provider);
+    const detail = sanitizeErrorMessage(error instanceof Error ? error.message : String(error));
+    const teamPhrase = extractXaiTeamPhrase(error);
     return {
       kind: "auth",
       userMessage: CHATBOT_UNAVAILABLE_USER_MESSAGE,
       provider,
+      apiKeyEnv,
+      apiKeySuffix,
       errorType: "llm_provider_auth_failure",
       opsSubject: `CRITICAL: ${provider} API Key / Auth Failure`,
       opsBody: `${provider} rejected the API key or authentication during chat request processing.
@@ -280,6 +324,8 @@ IMMEDIATE ACTION REQUIRED:
 2. Confirm the key is active and has access to the configured model
 3. Rotate the key if it was revoked or leaked
 
+${formatLlmApiKeyIdentityLine(identity)}
+${teamPhrase ? `${teamPhrase}\n` : ""}
 Error details: ${detail}`,
       throttleKey: "llm_provider_auth_failure",
     };
@@ -287,16 +333,21 @@ Error details: ${detail}`,
 
   if (isLlmProviderCapacityError(error)) {
     const provider = inferLlmProviderFromError(error);
-    const detail = error instanceof Error ? error.message : String(error);
+    const { identity, apiKeyEnv, apiKeySuffix } = llmFailureKeyFields(provider);
+    const detail = sanitizeErrorMessage(error instanceof Error ? error.message : String(error));
     return {
       kind: "capacity",
       userMessage: LLM_CAPACITY_USER_MESSAGE,
       provider,
+      apiKeyEnv,
+      apiKeySuffix,
       errorType: "llm_capacity",
       opsSubject: `WARNING: ${provider} Capacity / High Demand`,
       opsBody: `${provider} reported capacity or high demand during chat request processing.
 
 The user can retry. No OpenAI fallback is configured.
+
+${formatLlmApiKeyIdentityLine(identity)}
 
 Error details: ${detail}`,
       throttleKey: "llm_capacity",
@@ -305,11 +356,17 @@ Error details: ${detail}`,
 
   if (isLlmProviderQuotaError(error) || isLlmProviderRateLimitError(error)) {
     const provider = inferLlmProviderFromError(error);
-    const ops = quotaOpsAlert(provider);
+    const { identity, apiKeyEnv, apiKeySuffix } = llmFailureKeyFields(provider);
+    const ops = quotaOpsAlert(provider, undefined, {
+      identity,
+      teamPhrase: extractXaiTeamPhrase(error),
+    });
     return {
       kind: "quota",
       userMessage: CHATBOT_UNAVAILABLE_USER_MESSAGE,
       provider,
+      apiKeyEnv,
+      apiKeySuffix,
       errorType: "llm_provider_quota_failure",
       opsSubject: ops.subject,
       opsBody: ops.body,
@@ -353,7 +410,12 @@ export function sanitizeErrorMessage(errorMessage: string): string {
 
   // Remove sensitive patterns
   for (const pattern of SENSITIVE_PATTERNS) {
-    sanitized = sanitized.replace(pattern, (match) => {
+    sanitized = sanitized.replace(pattern, (match: string, ...args: unknown[]) => {
+      const offset = args[args.length - 2];
+      const input = args[args.length - 1];
+      if (typeof offset === "number" && typeof input === "string" && shouldKeepSanitizerMatch(match, offset, input)) {
+        return match;
+      }
       // URIs often contain `@` credentials; check :// before email.
       if (match.includes("://")) {
         return "[connection-string-redacted]";

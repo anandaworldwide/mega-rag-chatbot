@@ -17,6 +17,14 @@ import {
 } from "@/utils/server/errorSanitization";
 import { isDevelopment } from "@/utils/env";
 
+function restoreEnv(name: string, value: string | undefined) {
+  if (value === undefined) {
+    delete process.env[name];
+  } else {
+    process.env[name] = value;
+  }
+}
+
 jest.mock("@/utils/env", () => ({
   isDevelopment: jest.fn(() => false),
 }));
@@ -194,38 +202,102 @@ describe("classifyLlmProviderChatFailure", () => {
     );
   });
 
-  test("quota ops email names failure type, site, UTC, next step, and omits secrets", () => {
+  test("quota ops email names failure type, site, UTC, next step, team id, and key suffix", () => {
     const prev = {
       SITE_ID: process.env.SITE_ID,
       VERCEL_URL: process.env.VERCEL_URL,
       VERCEL_PROJECT_PRODUCTION_URL: process.env.VERCEL_PROJECT_PRODUCTION_URL,
       NEXT_PUBLIC_BASE_URL: process.env.NEXT_PUBLIC_BASE_URL,
+      XAI_API_KEY: process.env.XAI_API_KEY,
     };
     process.env.SITE_ID = "test-public";
-    process.env.VERCEL_PROJECT_PRODUCTION_URL = "https://vivek.example.test";
+    process.env.VERCEL_PROJECT_PRODUCTION_URL = "https://chat.example.test";
     delete process.env.NEXT_PUBLIC_BASE_URL;
     delete process.env.VERCEL_URL;
+    process.env.XAI_API_KEY = "xai-quota-test-key-1234";
     try {
       const question = "How do I meditate?";
       const secret = "sk-live-super-secret-quota-key-1234567890";
+      const teamId = "9bd216ec-d39a-4422-81a3-5a0f430a2d56";
       const error = new Error(
-        `403 "Your team 9bd216ec-d39a-4422-81a3-5a0f430a2d56 has either used all available credits or reached its monthly spending limit." question=${question} ${secret}`
+        `403 "Your team ${teamId} has either used all available credits or reached its monthly spending limit." question=${question} ${secret}`
       );
       const plan = classifyLlmProviderChatFailure(error);
       expect(plan?.opsSubject).toBe("provider credit or quota exhausted (xAI (Grok))");
       expect(plan?.opsBody).toContain("Failure type: provider credit or quota exhausted (xAI (Grok))");
-      expect(plan?.opsBody).toContain("Site: test-public (vivek.example.test)");
+      expect(plan?.opsBody).toContain("Site: test-public (chat.example.test)");
       expect(plan?.opsBody).toMatch(/Time \(UTC\): \d{4}-\d{2}-\d{2}T/);
       expect(plan?.opsBody).toContain("Next step: Add credits or raise the spending limit for xAI (Grok).");
-      expect(plan?.opsBody).not.toContain("9bd216ec");
+      expect(plan?.opsBody).toContain(`Your team ${teamId}`);
+      expect(plan?.opsBody).toContain("API key env var: XAI_API_KEY (...1234)");
+      expect(plan?.apiKeyEnv).toBe("XAI_API_KEY");
+      expect(plan?.apiKeySuffix).toBe("...1234");
       expect(plan?.opsBody).not.toContain(question);
       expect(plan?.opsBody).not.toContain(secret);
+      expect(plan?.opsBody).not.toContain("xai-quota-test-key-1234");
       expect(plan?.opsSubject).not.toContain(question);
     } finally {
-      process.env.SITE_ID = prev.SITE_ID;
-      process.env.VERCEL_URL = prev.VERCEL_URL;
-      process.env.VERCEL_PROJECT_PRODUCTION_URL = prev.VERCEL_PROJECT_PRODUCTION_URL;
-      process.env.NEXT_PUBLIC_BASE_URL = prev.NEXT_PUBLIC_BASE_URL;
+      restoreEnv("SITE_ID", prev.SITE_ID);
+      restoreEnv("VERCEL_URL", prev.VERCEL_URL);
+      restoreEnv("VERCEL_PROJECT_PRODUCTION_URL", prev.VERCEL_PROJECT_PRODUCTION_URL);
+      restoreEnv("NEXT_PUBLIC_BASE_URL", prev.NEXT_PUBLIC_BASE_URL);
+      restoreEnv("XAI_API_KEY", prev.XAI_API_KEY);
+    }
+  });
+
+  test("auth ops email names xAI env var and last 4 characters", () => {
+    const prev = process.env.XAI_API_KEY;
+    process.env.XAI_API_KEY = "xai-auth-test-key-9876";
+    try {
+      const error = new Error('400 "Incorrect API key provided. You can obtain an API key from https://console.x.ai."');
+      const plan = classifyLlmProviderChatFailure(error);
+      expect(plan?.apiKeyEnv).toBe("XAI_API_KEY");
+      expect(plan?.apiKeySuffix).toBe("...9876");
+      expect(plan?.opsBody).toContain("API key env var: XAI_API_KEY (...9876)");
+      expect(plan?.opsBody).toContain("console.x.ai");
+      expect(plan?.opsBody).not.toContain("xai-auth-test-key-9876");
+    } finally {
+      restoreEnv("XAI_API_KEY", prev);
+    }
+  });
+
+  test("auth ops email names OpenAI env var and last 4 characters", () => {
+    const prev = process.env.OPENAI_API_KEY;
+    process.env.OPENAI_API_KEY = "sk-openai-auth-key-4321";
+    try {
+      const error = new Error("OpenAI 401 Incorrect API key provided: invalid_api_key");
+      const plan = classifyLlmProviderChatFailure(error);
+      expect(plan?.provider).toBe("OpenAI");
+      expect(plan?.apiKeyEnv).toBe("OPENAI_API_KEY");
+      expect(plan?.apiKeySuffix).toBe("...4321");
+      expect(plan?.opsBody).toContain("API key env var: OPENAI_API_KEY (...4321)");
+      expect(plan?.opsBody).not.toContain("sk-openai-auth-key-4321");
+    } finally {
+      restoreEnv("OPENAI_API_KEY", prev);
+    }
+  });
+
+  test("ops copy uses unset and short when the key is missing or too small", () => {
+    const prevXai = process.env.XAI_API_KEY;
+    const prevOpenAi = process.env.OPENAI_API_KEY;
+    try {
+      delete process.env.XAI_API_KEY;
+      const xaiPlan = classifyLlmProviderChatFailure(
+        new Error('400 "Incorrect API key provided. You can obtain an API key from https://console.x.ai."')
+      );
+      expect(xaiPlan?.apiKeySuffix).toBe("unset");
+      expect(xaiPlan?.opsBody).toContain("API key env var: XAI_API_KEY (unset)");
+
+      process.env.OPENAI_API_KEY = "tiny";
+      const openaiPlan = classifyLlmProviderChatFailure(
+        new Error("OpenAI 401 Incorrect API key provided: invalid_api_key")
+      );
+      expect(openaiPlan?.apiKeySuffix).toBe("short");
+      expect(openaiPlan?.opsBody).toContain("API key env var: OPENAI_API_KEY (short)");
+      expect(openaiPlan?.opsBody).not.toContain("tiny");
+    } finally {
+      restoreEnv("XAI_API_KEY", prevXai);
+      restoreEnv("OPENAI_API_KEY", prevOpenAi);
     }
   });
 
@@ -313,11 +385,37 @@ describe("sanitizeErrorMessage / containsSensitiveInfo", () => {
   });
 
   test("sanitizeErrorForLogging strips sensitive values from Error and non-Error throwables", () => {
-    const fromError = sanitizeErrorForLogging(
-      new Error("OpenAI key sk-abcdefghijklmnopqrstuvwxyz0123456789 failed")
-    );
+    const fromError = sanitizeErrorForLogging(new Error("OpenAI key sk-abcdefghijklmnopqrstuvwxyz0123456789 failed"));
     expect(fromError.message).not.toMatch(/sk-[a-zA-Z0-9]{32,}/);
     const fromString = sanitizeErrorForLogging("postgres://u:p@localhost/db boom");
     expect(fromString.message).toContain("[connection-string-redacted]");
+  });
+
+  test("keeps Your team UUID and safe key suffix while redacting other secrets", () => {
+    const teamId = "9bd216ec-d39a-4422-81a3-5a0f430a2d56";
+    const pineconeKey = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const openaiKey = "sk-abcdefghijklmnopqrstuvwxyz0123456789abcd";
+    const bearer = `Bearer ${"t".repeat(24)}`;
+    const message =
+      `Your team ${teamId} failed index=${pineconeKey} ${openaiKey} ${bearer} ` +
+      `API key env var: XAI_API_KEY (...1234)`;
+    const sanitized = sanitizeErrorMessage(message);
+    expect(sanitized).toContain(`Your team ${teamId}`);
+    expect(sanitized).toContain("API key env var: XAI_API_KEY (...1234)");
+    expect(sanitized).not.toContain(pineconeKey);
+    expect(sanitized).not.toContain(openaiKey);
+    expect(sanitized).not.toContain("t".repeat(24));
+  });
+
+  test("keeps Your team UUID with case-insensitive prefix matching", () => {
+    const teamId = "9bd216ec-d39a-4422-81a3-5a0f430a2d56";
+    expect(sanitizeErrorMessage(`YOUR TEAM ${teamId} reached its spending limit`)).toContain(`YOUR TEAM ${teamId}`);
+  });
+
+  test("still redacts a UUID that is not immediately after Your team", () => {
+    const otherId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const sanitized = sanitizeErrorMessage(`team id ${otherId} is a Pinecone key`);
+    expect(sanitized).not.toContain(otherId);
+    expect(sanitized).toContain("[redacted]");
   });
 });
