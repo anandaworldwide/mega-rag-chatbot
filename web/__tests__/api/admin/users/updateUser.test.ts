@@ -830,7 +830,14 @@ describe("/api/admin/users/[userId] update user", () => {
       "admin_update_email_preferences",
       "prefs@example.com",
       expect.objectContaining({
-        emailPreferences: { onboarding: false },
+        emailPreferences: {
+          newsletters: true,
+          onboarding: false,
+          reengagement: true,
+          specialDay: true,
+          nps: true,
+        },
+        newsletterSubscribed: true,
         outcome: "success",
       })
     );
@@ -856,5 +863,230 @@ describe("/api/admin/users/[userId] update user", () => {
     expect(res.statusCode).toBe(404);
     expect(res._getJSONData()).toEqual({ error: "User not found" });
     expect(writeAuditLogSpy).not.toHaveBeenCalled();
+  });
+
+  it("GET keeps newsletters false for partial emailPreferences plus legacy opt-out", async () => {
+    const jwtUtils = await import("@/utils/server/jwtUtils");
+    (jwtUtils.verifyToken as jest.Mock).mockReturnValue({ email: "admin@example.com", role: "admin" });
+
+    const mockDb = jest.requireMock("@/services/firebase").db;
+    mockDb.__docMap["partial@example.com"] = {
+      role: "user",
+      newsletterSubscribed: false,
+      emailPreferences: {
+        onboarding: false,
+      },
+    };
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "GET",
+      query: { userId: "partial@example.com" },
+      cookies: { authToken: "token" },
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res._getJSONData().user.emailPreferences).toEqual({
+      newsletters: false,
+      onboarding: false,
+      reengagement: true,
+      specialDay: true,
+      nps: true,
+    });
+    expect(res._getJSONData().user.newsletterSubscribed).toBe(false);
+  });
+
+  it("PATCH of unchanged resolved prefs keeps a legacy newsletter opt-out", async () => {
+    const jwtUtils = await import("@/utils/server/jwtUtils");
+    (jwtUtils.verifyToken as jest.Mock).mockReturnValue({ email: "admin@example.com", role: "admin" });
+
+    const mockDb = jest.requireMock("@/services/firebase").db;
+    mockDb.__docMap["partial@example.com"] = {
+      role: "user",
+      firstName: "Pat",
+      newsletterSubscribed: false,
+      emailPreferences: {
+        onboarding: false,
+      },
+    };
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "PATCH",
+      query: { userId: "partial@example.com" },
+      cookies: { authToken: "token" },
+      body: {
+        firstName: "Pat",
+        emailPreferences: {
+          newsletters: false,
+          onboarding: false,
+          reengagement: true,
+          specialDay: true,
+          nps: true,
+        },
+      },
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    const saved = mockDb.__docMap["partial@example.com"];
+    expect(saved.newsletterSubscribed).toBe(false);
+    expect(saved.emailPreferences).toEqual({
+      newsletters: false,
+      onboarding: false,
+      reengagement: true,
+      specialDay: true,
+      nps: true,
+    });
+  });
+
+  it("PATCH of a partial category keeps newsletters false for a legacy opt-out", async () => {
+    const jwtUtils = await import("@/utils/server/jwtUtils");
+    (jwtUtils.verifyToken as jest.Mock).mockReturnValue({ email: "admin@example.com", role: "admin" });
+
+    const mockDb = jest.requireMock("@/services/firebase").db;
+    mockDb.__docMap["partial@example.com"] = {
+      role: "user",
+      newsletterSubscribed: false,
+      emailPreferences: {
+        onboarding: false,
+      },
+    };
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "PATCH",
+      query: { userId: "partial@example.com" },
+      cookies: { authToken: "token" },
+      body: {
+        emailPreferences: {
+          nps: false,
+        },
+      },
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    const saved = mockDb.__docMap["partial@example.com"];
+    expect(saved.newsletterSubscribed).toBe(false);
+    expect(saved.emailPreferences).toEqual({
+      newsletters: false,
+      onboarding: false,
+      reengagement: true,
+      specialDay: true,
+      nps: false,
+    });
+  });
+
+  it("PATCH rejects an array emailPreferences payload", async () => {
+    const jwtUtils = await import("@/utils/server/jwtUtils");
+    (jwtUtils.verifyToken as jest.Mock).mockReturnValue({ email: "admin@example.com", role: "admin" });
+
+    const mockDb = jest.requireMock("@/services/firebase").db;
+    mockDb.__docMap["prefs@example.com"] = { role: "user" };
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "PATCH",
+      query: { userId: "prefs@example.com" },
+      cookies: { authToken: "token" },
+      body: {
+        emailPreferences: [true, false],
+      },
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(400);
+    expect(res._getJSONData()).toEqual({ error: "Invalid emailPreferences value" });
+    expect(mockDb.__docMap["prefs@example.com"].emailPreferences).toBeUndefined();
+  });
+
+  it("PATCH strips unknown emailPreferences keys and does not store them", async () => {
+    const jwtUtils = await import("@/utils/server/jwtUtils");
+    (jwtUtils.verifyToken as jest.Mock).mockReturnValue({ email: "admin@example.com", role: "admin" });
+
+    const mockDb = jest.requireMock("@/services/firebase").db;
+    mockDb.__docMap["prefs@example.com"] = {
+      role: "user",
+      newsletterSubscribed: true,
+      emailPreferences: {
+        newsletters: true,
+        onboarding: true,
+        reengagement: true,
+        specialDay: true,
+        nps: true,
+      },
+    };
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "PATCH",
+      query: { userId: "prefs@example.com" },
+      cookies: { authToken: "token" },
+      body: {
+        emailPreferences: {
+          onboarding: false,
+          extraChannel: true,
+        },
+      },
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    const saved = mockDb.__docMap["prefs@example.com"];
+    expect(saved.emailPreferences).toEqual({
+      newsletters: true,
+      onboarding: false,
+      reengagement: true,
+      specialDay: true,
+      nps: true,
+    });
+    expect(saved.emailPreferences).not.toHaveProperty("extraChannel");
+  });
+
+  it("PATCH with both emailPreferences and newsletterSubscribed does not clobber other categories", async () => {
+    const jwtUtils = await import("@/utils/server/jwtUtils");
+    (jwtUtils.verifyToken as jest.Mock).mockReturnValue({ email: "admin@example.com", role: "admin" });
+
+    const mockDb = jest.requireMock("@/services/firebase").db;
+    mockDb.__docMap["prefs@example.com"] = {
+      role: "user",
+      newsletterSubscribed: true,
+      emailPreferences: {
+        newsletters: true,
+        onboarding: true,
+        reengagement: true,
+        specialDay: true,
+        nps: true,
+      },
+    };
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "PATCH",
+      query: { userId: "prefs@example.com" },
+      cookies: { authToken: "token" },
+      body: {
+        emailPreferences: {
+          newsletters: true,
+          onboarding: false,
+          nps: false,
+        },
+        newsletterSubscribed: false,
+      },
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    const saved = mockDb.__docMap["prefs@example.com"];
+    expect(saved.newsletterSubscribed).toBe(false);
+    expect(saved.emailPreferences).toEqual({
+      newsletters: false,
+      onboarding: false,
+      reengagement: true,
+      specialDay: true,
+      nps: false,
+    });
   });
 });

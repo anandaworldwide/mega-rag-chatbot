@@ -18,8 +18,8 @@ import { getSafeErrorMessage } from "@/utils/server/errorSanitization";
 import { sanitizeName } from "@/utils/server/inputSanitization";
 import { isEmailBlacklisted } from "@/utils/server/blacklist";
 import { buildAccessLevelResponseFields, validateManualAccessLevel } from "@/utils/server/accessLevelUtils";
-import { getDefaultEmailPreferences, migrateEmailPreferences } from "@/utils/server/emailPreferenceUtils";
-import type { EmailCategory, EmailPreferences, User } from "@/types/user";
+import { resolveEmailPreferences } from "@/utils/server/emailPreferenceUtils";
+import type { EmailCategory, EmailPreferences } from "@/types/user";
 import type { SiteConfig } from "@/types/siteConfig";
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -220,35 +220,23 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         currentUserData = currentUserDoc.data() || {};
       }
 
+      let providedEmailPreferences: Partial<EmailPreferences> | undefined;
       if (body.emailPreferences !== undefined) {
-        if (typeof body.emailPreferences !== "object" || body.emailPreferences === null) {
+        if (
+          typeof body.emailPreferences !== "object" ||
+          body.emailPreferences === null ||
+          Array.isArray(body.emailPreferences)
+        ) {
           return res.status(400).json({ error: "Invalid emailPreferences value" });
         }
 
-        const validCategories: Array<keyof NonNullable<typeof body.emailPreferences>> = [
-          "newsletters",
-          "onboarding",
-          "reengagement",
-          "specialDay",
-          "nps",
-        ];
-        for (const category of validCategories) {
+        for (const category of EMAIL_PREFERENCE_CATEGORIES) {
           if (body.emailPreferences[category] !== undefined && typeof body.emailPreferences[category] !== "boolean") {
             return res.status(400).json({ error: `Invalid emailPreferences.${category} value` });
           }
         }
 
-        const currentPreferences = currentUserData?.emailPreferences || {};
-        const updatedPreferences = {
-          ...currentPreferences,
-          ...body.emailPreferences,
-        };
-
-        updates.emailPreferences = updatedPreferences;
-
-        if (body.emailPreferences.newsletters !== undefined) {
-          updates.newsletterSubscribed = body.emailPreferences.newsletters;
-        }
+        providedEmailPreferences = pickProvidedEmailPreferences(body.emailPreferences);
       }
 
       // Keep legacy newsletterSubscribed in sync when clients still send it.
@@ -256,13 +244,19 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         if (typeof body.newsletterSubscribed !== "boolean") {
           return res.status(400).json({ error: "Invalid newsletter subscription value" });
         }
-        updates.newsletterSubscribed = body.newsletterSubscribed;
+      }
 
-        const currentPreferences = currentUserData?.emailPreferences || getDefaultEmailPreferences();
-        updates.emailPreferences = {
-          ...currentPreferences,
-          newsletters: body.newsletterSubscribed,
+      if (providedEmailPreferences !== undefined || body.newsletterSubscribed !== undefined) {
+        // Merge from resolved prefs so a missing newsletters field keeps the legacy opt-out.
+        const nextPreferences: EmailPreferences = {
+          ...resolveEmailPreferences(currentUserData || {}),
+          ...providedEmailPreferences,
         };
+        if (body.newsletterSubscribed !== undefined) {
+          nextPreferences.newsletters = body.newsletterSubscribed;
+        }
+        updates.emailPreferences = nextPreferences;
+        updates.newsletterSubscribed = nextPreferences.newsletters;
       }
 
       if (body.manualAccessLevel !== undefined) {
@@ -717,16 +711,32 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   return res.status(405).json({ error: "Method not allowed" });
 }
 
-function resolveEmailPreferences(data: any): EmailPreferences {
-  const migratedUser = migrateEmailPreferences((data || {}) as User);
-  return {
-    ...getDefaultEmailPreferences(),
-    ...migratedUser.emailPreferences,
-  };
+const EMAIL_PREFERENCE_CATEGORIES: Array<keyof EmailPreferences> = [
+  "newsletters",
+  "onboarding",
+  "reengagement",
+  "specialDay",
+  "nps",
+];
+
+function pickProvidedEmailPreferences(input: {
+  newsletters?: boolean;
+  onboarding?: boolean;
+  reengagement?: boolean;
+  specialDay?: boolean;
+  nps?: boolean;
+}): Partial<EmailPreferences> {
+  const picked: Partial<EmailPreferences> = {};
+  for (const category of EMAIL_PREFERENCE_CATEGORIES) {
+    if (input[category] !== undefined) {
+      picked[category] = input[category];
+    }
+  }
+  return picked;
 }
 
 function getEmailPreferenceResponseFields(data: any) {
-  const emailPreferences = resolveEmailPreferences(data);
+  const emailPreferences = resolveEmailPreferences(data || {});
   return {
     newsletterSubscribed: emailPreferences.newsletters,
     emailPreferences,
