@@ -1,5 +1,6 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
 import Login, { getServerSideProps } from "@/pages/login";
 import { SiteConfig } from "@/types/siteConfig";
@@ -28,13 +29,27 @@ jest.mock("@/components/AuthLayout", () => ({
 }));
 
 jest.mock("@/components/AdminApproverSelector", () => {
-  function MockAdminApproverSelector({ onError }: { onError?: (error: string) => void }) {
+  function MockAdminApproverSelector({
+    onError,
+    siteConfig,
+  }: {
+    onError?: (error: string) => void;
+    siteConfig?: { siteId?: string; loginHelp?: { showContactUs?: boolean } } | null;
+  }) {
     React.useEffect(() => {
       onError?.("Failed to fetch admin approvers");
     }, [onError]);
     return (
       <div data-testid="admin-approver-selector">
-        <p>Failed to fetch admin approvers</p>
+        <p>
+          <span>Failed to fetch admin approvers</span>
+          {siteConfig?.loginHelp?.showContactUs && (
+            <>
+              {" "}
+              <a href="/contact">Contact us</a>
+            </>
+          )}
+        </p>
       </div>
     );
   }
@@ -96,6 +111,18 @@ const mockSiteConfig: SiteConfig = {
   queriesPerUserPerDay: 200,
   showSourceContent: true,
   showVoting: true,
+  loginHelp: {
+    accessInfo: {
+      prompt: "Any Ananda devotee can get access to Luca.", // pragma: allowlist secret
+      actionLabel: "Who can use Luca?",
+      title: "Who can use Luca?",
+      paragraphs: [
+        "Any Ananda devotee can use Luca if they are a regular participant. That means they've at least come to a Sunday service or a meditation group several times, or have had other recurring participation. Access is at the discretion of the center leaders. You are not required to have taken discipleship to use Luca.", // pragma: allowlist secret
+        "To request access, enter your email address on this page. If your email isn't recognized yet, you'll be asked for your full name and to choose an admin from your region to review your request.",
+      ],
+    },
+    showContactUs: true,
+  },
 };
 
 describe("Login page Voice Control accessibility", () => {
@@ -182,6 +209,14 @@ describe("Login page access-request form", () => {
 
     const messages = await waitFor(() => screen.getAllByText("Failed to fetch admin approvers"));
     expect(messages).toHaveLength(1);
+    const contactLinks = screen.getAllByRole("link", { name: "Contact us" });
+    expect(contactLinks.length).toBeGreaterThan(0);
+    contactLinks.forEach((link) => {
+      expect(link).toHaveAttribute("href", "/contact");
+    });
+    expect(screen.getByText(/Having trouble\?/)).toBeInTheDocument();
+    const errorBlock = screen.getByTestId("admin-approver-selector");
+    expect(within(errorBlock).getByRole("link", { name: "Contact us" })).toHaveAttribute("href", "/contact");
   });
 });
 
@@ -254,6 +289,167 @@ describe("/login - Server-Side Rendering", () => {
 
     expect(result).toEqual({
       notFound: true,
+    });
+  });
+});
+
+const jairamSiteConfig: SiteConfig = {
+  ...mockSiteConfig,
+  siteId: "jairam",
+  shortname: "Free Joe Hunt Chatbot",
+  name: "The Free Joe Hunt Chatbot",
+  tagline: "Uncover the Truth. Explore Joe Hunt's Fight for Justice.",
+  loginHelp: undefined,
+};
+
+const siteConfigWithoutLoginHelp: SiteConfig = {
+  ...mockSiteConfig,
+  loginHelp: undefined,
+};
+
+function getWhoCanUseLine(container: HTMLElement) {
+  return Array.from(container.querySelectorAll("p")).find(
+    (node) => node.textContent === "Any Ananda devotee can get access to Luca. Who can use Luca?"
+  );
+}
+
+describe("Login page sign-in access information", () => {
+  beforeEach(() => {
+    jest.mocked(fetchWithAuth).mockReset();
+  });
+
+  it("shows the access line under the tagline on the email step when loginHelp is set", () => {
+    const { container } = render(<Login siteConfig={mockSiteConfig} contactEmail="support@example.com" />);
+
+    expect(screen.getByText("Explore, Discover, Learn")).toBeInTheDocument();
+    expect(getWhoCanUseLine(container)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Who can use Luca?" })).toBeInTheDocument();
+  });
+
+  it("opens a pop-up with the approved access text", async () => {
+    const user = userEvent.setup();
+    render(<Login siteConfig={mockSiteConfig} contactEmail="support@example.com" />);
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Who can use Luca?" }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(dialog).toHaveAccessibleName("Who can use Luca?");
+    expect(screen.getByRole("heading", { name: "Who can use Luca?" })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Any Ananda devotee can use Luca if they are a regular participant. That means they've at least come to a Sunday service or a meditation group several times, or have had other recurring participation. Access is at the discretion of the center leaders. You are not required to have taken discipleship to use Luca." // pragma: allowlist secret
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "To request access, enter your email address on this page. If your email isn't recognized yet, you'll be asked for your full name and to choose an admin from your region to review your request."
+      )
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole("link", { name: "Contact us" })).toHaveAttribute("href", "/contact");
+  });
+
+  it("closes the pop-up with the Close button and returns focus to the trigger", async () => {
+    const user = userEvent.setup();
+    render(<Login siteConfig={mockSiteConfig} contactEmail="support@example.com" />);
+
+    const trigger = screen.getByRole("button", { name: "Who can use Luca?" });
+    await user.click(trigger);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    await user.click(screen.getByText("Close"));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it("closes the pop-up with the Escape key", async () => {
+    const user = userEvent.setup();
+    render(<Login siteConfig={mockSiteConfig} contactEmail="support@example.com" />);
+
+    await user.click(screen.getByRole("button", { name: "Who can use Luca?" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("closes the pop-up with a click outside the dialog", async () => {
+    const user = userEvent.setup();
+    render(<Login siteConfig={mockSiteConfig} contactEmail="support@example.com" />);
+
+    await user.click(screen.getByRole("button", { name: "Who can use Luca?" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("login-access-info-backdrop"));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("does not show the line, pop-up, or Contact us links for jairam", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<Login siteConfig={jairamSiteConfig} contactEmail="support@example.com" />);
+
+    expect(getWhoCanUseLine(container)).toBeUndefined();
+    expect(screen.queryByRole("button", { name: "Who can use Luca?" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Any Ananda devotee can get access to Luca.")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Having trouble\?/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Contact us" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("does not show the access line or Contact us links when loginHelp is absent", () => {
+    const { container } = render(<Login siteConfig={siteConfigWithoutLoginHelp} contactEmail="support@example.com" />);
+
+    expect(getWhoCanUseLine(container)).toBeUndefined();
+    expect(screen.queryByRole("button", { name: "Who can use Luca?" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Any Ananda devotee can get access to Luca.")).not.toBeInTheDocument(); // pragma: allowlist secret
+    expect(screen.queryByText(/Having trouble\?/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Contact us" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("shows Having trouble? Contact us next to Open Source Project on every sign-in step when loginHelp is set", async () => {
+    jest.mocked(fetchWithAuth).mockResolvedValue({
+      ok: true,
+      json: async () => ({ hasPassword: true }),
+    } as Response);
+
+    render(<Login siteConfig={mockSiteConfig} contactEmail="support@example.com" />);
+
+    expect(screen.getByText(/Having trouble\?/)).toBeInTheDocument();
+    const emailStepContact = screen.getByRole("link", { name: "Contact us" });
+    expect(emailStepContact).toHaveAttribute("href", "/contact");
+    expect(screen.getByRole("link", { name: "Open Source Project" })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Email Address" }), {
+      target: { value: "user@example.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => screen.getByLabelText("Password"));
+
+    expect(screen.getByText(/Having trouble\?/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Contact us" })).toHaveAttribute("href", "/contact");
+  });
+
+  it("adds a Contact us link to /contact next to a sign-in error", async () => {
+    const user = userEvent.setup();
+    render(<Login siteConfig={mockSiteConfig} contactEmail="support@example.com" />);
+
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+
+    expect(screen.getByText("Email cannot be empty")).toBeInTheDocument();
+    const contactLinks = screen.getAllByRole("link", { name: "Contact us" });
+    expect(contactLinks.length).toBeGreaterThan(1);
+    contactLinks.forEach((link) => {
+      expect(link).toHaveAttribute("href", "/contact");
     });
   });
 });
