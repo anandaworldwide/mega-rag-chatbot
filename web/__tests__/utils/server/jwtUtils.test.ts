@@ -12,6 +12,8 @@ import jwt from "jsonwebtoken";
 import { verifyToken, getTokenFromRequest, withJwtAuth, JwtPayload } from "@/utils/server/jwtUtils";
 import * as blacklistMod from "@/utils/server/blacklist";
 import * as auditLogMod from "@/utils/server/auditLog";
+import { sendOpsAlert } from "@/utils/server/emailOps";
+import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
 
 // Mock jsonwebtoken module
 jest.mock("jsonwebtoken", () => ({
@@ -33,6 +35,14 @@ jest.mock("@/utils/server/corsMiddleware", () => ({
   createErrorCorsHeaders: jest.fn().mockReturnValue({}),
 }));
 
+jest.mock("@/utils/server/emailOps", () => ({
+  sendOpsAlert: jest.fn().mockResolvedValue(true),
+}));
+
+jest.mock("@/utils/server/loadSiteConfig", () => ({
+  loadSiteConfigSync: jest.fn(),
+}));
+
 jest.mock("cookies", () => {
   return jest.fn().mockImplementation(() => ({
     set: jest.fn(),
@@ -43,6 +53,8 @@ const mockCheckEmailBlacklist = blacklistMod.checkEmailBlacklist as jest.MockedF
   typeof blacklistMod.checkEmailBlacklist
 >;
 const mockWriteAuditLog = auditLogMod.writeAuditLog as jest.MockedFunction<typeof auditLogMod.writeAuditLog>;
+const mockSendOpsAlert = sendOpsAlert as jest.MockedFunction<typeof sendOpsAlert>;
+const mockLoadSiteConfigSync = loadSiteConfigSync as jest.MockedFunction<typeof loadSiteConfigSync>;
 
 describe("JWT Utilities", () => {
   const originalEnv = process.env;
@@ -51,6 +63,11 @@ describe("JWT Utilities", () => {
     jest.clearAllMocks();
     process.env = { ...originalEnv };
     process.env.SECURE_TOKEN = "test-secure-token";
+    mockSendOpsAlert.mockResolvedValue(true);
+    mockLoadSiteConfigSync.mockReturnValue({
+      siteId: "login-site",
+      requireLogin: true,
+    } as ReturnType<typeof loadSiteConfigSync>);
   });
 
   afterEach(() => {
@@ -354,6 +371,82 @@ describe("JWT Utilities", () => {
 
       expect(mockRes.status).toHaveBeenCalledWith(401);
       expect(mockRes.json).toHaveBeenCalledWith({ error: "Invalid or expired token" });
+      expect(mockHandler).not.toHaveBeenCalled();
+    });
+
+    it("sends a throttled ops alert when /api/admin/approvers is rejected on a login site", async () => {
+      const mockHandler = jest.fn();
+      const mockReq = {
+        headers: {},
+        url: "/api/admin/approvers",
+      } as NextApiRequest;
+      const mockRes = {
+        setHeader: jest.fn(),
+        status: jest.fn().mockReturnThis(),
+        json: jest.fn(),
+      } as unknown as NextApiResponse;
+
+      const wrappedHandler = withJwtAuth(mockHandler);
+      await wrappedHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(401);
+      expect(mockHandler).not.toHaveBeenCalled();
+      expect(mockSendOpsAlert).toHaveBeenCalledWith(
+        "Admin approver list failure",
+        expect.stringContaining("status 401"),
+        expect.objectContaining({
+          context: expect.objectContaining({
+            siteId: "login-site",
+            endpoint: "/api/admin/approvers",
+          }),
+        }),
+        expect.objectContaining({
+          throttleKey: "admin-approvers:login-site:auth-401",
+          throttleMs: 15 * 60 * 1000,
+        })
+      );
+    });
+
+    it("does not send an ops alert when /api/admin/approvers is rejected on a non-login site", async () => {
+      mockLoadSiteConfigSync.mockReturnValue({
+        siteId: "public-site",
+        requireLogin: false,
+      } as ReturnType<typeof loadSiteConfigSync>);
+      const mockHandler = jest.fn();
+      const mockReq = {
+        headers: {},
+        url: "/api/admin/approvers",
+      } as NextApiRequest;
+      const mockRes = {
+        setHeader: jest.fn(),
+        status: jest.fn().mockReturnThis(),
+        json: jest.fn(),
+      } as unknown as NextApiResponse;
+
+      const wrappedHandler = withJwtAuth(mockHandler);
+      await wrappedHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(401);
+      expect(mockSendOpsAlert).not.toHaveBeenCalled();
+    });
+
+    it("still returns 401 when the approvers ops alert rejects", async () => {
+      mockSendOpsAlert.mockRejectedValueOnce(new Error("SES down"));
+      const mockHandler = jest.fn();
+      const mockReq = {
+        headers: {},
+        url: "/api/admin/approvers",
+      } as NextApiRequest;
+      const mockRes = {
+        setHeader: jest.fn(),
+        status: jest.fn().mockReturnThis(),
+        json: jest.fn(),
+      } as unknown as NextApiResponse;
+
+      const wrappedHandler = withJwtAuth(mockHandler);
+      await wrappedHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(401);
       expect(mockHandler).not.toHaveBeenCalled();
     });
   });
