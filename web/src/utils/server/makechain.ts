@@ -1862,6 +1862,15 @@ export function createStreamingDeadlineGuard(idleTimeoutMs: number) {
 }
 
 // Export the setupAndExecuteLanguageModelChain function
+export type LanguageModelChainOptions = {
+  /**
+   * Optional client request for a later streamed follow-up.
+   * This PR does not use the flag.
+   * The flag must not change events or text.
+   */
+  streamFollowUp?: boolean;
+};
+
 export async function setupAndExecuteLanguageModelChain(
   retriever: ReturnType<PineconeStore["asRetriever"]>,
   sanitizedQuestion: string,
@@ -1879,7 +1888,8 @@ export async function setupAndExecuteLanguageModelChain(
   selectedCollectionKey?: string,
   selectedTitleScopeLabel?: string,
   effectiveAccessLevel: number = 0,
-  promptCacheKey?: string
+  promptCacheKey?: string,
+  options?: LanguageModelChainOptions
 ): Promise<{
   fullResponse: string;
   finalDocs: Document[];
@@ -1889,6 +1899,8 @@ export async function setupAndExecuteLanguageModelChain(
   temperature: number;
   isLocationQuery: boolean;
 }> {
+  // streamFollowUp is unused in this PR. Do not change events or text.
+  void options?.streamFollowUp;
   const streamingDeadline = createStreamingDeadlineGuard(CHAIN_STREAMING_IDLE_TIMEOUT_MS);
   const isDraftingQuery = isDraftingOrTranslationQuery(sanitizedQuestion);
   let tokensStreamed = 0;
