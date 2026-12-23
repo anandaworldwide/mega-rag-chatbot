@@ -134,6 +134,13 @@ API endpoints are defined in `pages/api/` and `app/api/`. Most endpoints are pro
     uuid is the signed visitor cookie. A different body uuid is rejected.
   - **Response:** Streams `StreamingResponseData` containing text chunks, source documents, and related questions.
 
+- **`POST /api/router-measure`** (`app/api/router-measure/route.ts`)
+  - **Purpose:** Measure-only tool-decision router. This route does not change the chat answer path.
+  - **Auth:** Same JWT wrapper as chat (`withAppRouterJwtAuth`). Same CORS checks. Own rate limit bucket (`genericRateLimiter`, name `router-measure`, 1000 per day per IP). This bucket is not the chat `query` bucket.
+  - **Guard:** The route runs only when `VERCEL_ENV` is `preview` or `development`. Any other value, including unset or empty, returns 404 before auth, rate limit, or a model call.
+  - **Model:** Allowlist `gpt-4.1-mini` (default) and `gpt-6-luna` through `ChatOpenAI` and `OPENAI_API_KEY`. Temperature 0. JSON response format. `gpt-6-luna` also sets `reasoning_effort` to `none` so temperature is valid. Optional body fields: `promptVersion` (`v1` or `v2`, default `v1`) and `model`. Other values return 400. Response includes `promptVersion` and `model`.
+  - **Logic:** No retrieval, no Pinecone, no geocoding. The route does not write measure data to Firestore. Logs counts, latency, `parseOk`, and flag booleans only.
+
 **Authentication & Authorization:**
 
 - **`POST /api/login`** (`pages/api/login.ts`)
