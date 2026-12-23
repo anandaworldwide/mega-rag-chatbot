@@ -28,6 +28,7 @@
 
 import { ChatOpenAI } from "@langchain/openai";
 import { getChatModel, isAnthropicModel } from "@/utils/server/llmProvider";
+import { attachLlmCallModel } from "@/utils/server/llmApiKeyIdentity";
 import {
   inferProviderFromModel,
   runWithLlmCapacityRetry,
@@ -685,6 +686,7 @@ export const makeChain = async (
   const { model, temperature, label, serviceTier } = modelConfig;
   let answerModel: BaseLanguageModel; // Renamed for clarity
   let rephraseModel: BaseLanguageModel; // New model for rephrasing
+  let activeInitModel = rephraseModelConfig.model;
   let isLocationQuery = false; // Flag to track if this is a location query
   const isDraftingQuery = isDraftingOrTranslationQuery(originalQuestion);
   let capturedAuthorScopeHint: AuthorScopeHint = "default";
@@ -805,6 +807,7 @@ export const makeChain = async (
     const useGeoFastModel = shouldUseGeoTools && isAnthropicModel(model);
     const answerModelName = useGeoFastModel ? GEO_FAST_MODEL : model;
     const answerTemperature = useGeoFastModel ? 0.3 : temperature;
+    activeInitModel = answerModelName;
     const baseAnswerModel = getChatModel({
       temperature: answerTemperature,
       model: answerModelName,
@@ -948,7 +951,7 @@ Error details: ${errorString}`,
       console.error("Failed to send OpenAI model initialization ops alert:", emailError);
     }
 
-    throw new Error(`Model initialization failed for ${label || model}`);
+    throw attachLlmCallModel(new Error(`Model initialization failed for ${label || model}`), activeInitModel);
   }
 
   const condenseQuestionPrompt = ChatPromptTemplate.fromTemplate(CONDENSE_TEMPLATE);
@@ -2807,6 +2810,6 @@ export async function setupAndExecuteLanguageModelChain(
       console.error("Operation failed after streaming began. Cannot retry without corrupting response.");
       sendData({ error: "The response stalled before finishing. Please try again." });
     }
-    throw error;
+    throw attachLlmCallModel(error, answerModelUsed);
   }
 }

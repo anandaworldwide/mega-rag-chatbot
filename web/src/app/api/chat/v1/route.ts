@@ -69,6 +69,7 @@ import {
   getSafeErrorMessage,
   sanitizeErrorForLogging,
 } from "@/utils/server/errorSanitization";
+import { readLlmCallModel } from "@/utils/server/llmApiKeyIdentity";
 import { SiteConfig } from "@/types/siteConfig";
 import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { getClientIp } from "@/utils/server/ipUtils";
@@ -660,7 +661,7 @@ async function patchDocumentSuggestions(docId: string, suggestions: TypedSuggest
 }
 
 // Function for handling errors and sending appropriate error messages
-function handleError(error: unknown, sendData: (data: StreamingResponseData) => void) {
+function handleError(error: unknown, sendData: (data: StreamingResponseData) => void, modelName?: string) {
   if (!(error instanceof Error)) {
     sendData({ error: "An unknown error occurred" });
     return;
@@ -720,7 +721,7 @@ Error details: ${error.message}`,
     return;
   }
 
-  const llmFailure = classifyLlmProviderChatFailure(error);
+  const llmFailure = classifyLlmProviderChatFailure(error, readLlmCallModel(error) ?? modelName);
   if (llmFailure) {
     sendData({
       error: llmFailure.userMessage,
@@ -735,6 +736,8 @@ Error details: ${error.message}`,
       code: sanitizedError.code,
       type: sanitizedError.type,
       provider: llmFailure.provider,
+      apiKeyEnv: llmFailure.apiKeyEnv,
+      apiKeySuffix: llmFailure.apiKeySuffix,
       errorType: llmFailure.errorType,
       apiEndpoint: "/api/chat/v1",
       timestamp: new Date().toISOString(),
@@ -748,6 +751,8 @@ Error details: ${error.message}`,
           context: {
             errorType: llmFailure.errorType,
             provider: llmFailure.provider,
+            apiKeyEnv: llmFailure.apiKeyEnv,
+            apiKeySuffix: llmFailure.apiKeySuffix,
             kind: llmFailure.kind,
             timestamp: new Date().toISOString(),
             apiEndpoint: "/api/chat/v1",
@@ -1327,7 +1332,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
           sendData({ error: error.message });
           return;
         }
-        handleError(error, sendData);
+        handleError(error, sendData, effectiveModelName);
       } finally {
         timingMetrics.totalTime = Date.now() - timingMetrics.startTime;
         if (timingMetrics.totalCharacters === undefined) {

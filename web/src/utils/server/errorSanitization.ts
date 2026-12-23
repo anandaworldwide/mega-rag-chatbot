@@ -9,14 +9,17 @@
 
 import { isDevelopment } from "@/utils/env";
 import { quotaOpsAlert } from "@/utils/server/chatOpsAlertCopy";
+import {
+  formatLlmApiKeyIdentityLine,
+  getLlmApiKeyIdentity,
+  inferLlmProviderFromModelName,
+} from "@/utils/server/llmApiKeyIdentity";
 
 /** User-facing copy for LLM auth/quota and infra outages — do not claim Ops email was sent. */
-export const CHATBOT_UNAVAILABLE_USER_MESSAGE =
-  "The chatbot is temporarily unavailable. Please try again later.";
+export const CHATBOT_UNAVAILABLE_USER_MESSAGE = "The chatbot is temporarily unavailable. Please try again later.";
 
 /** User-facing copy when the LLM provider is at capacity. */
-export const LLM_CAPACITY_USER_MESSAGE =
-  "The AI service is busy right now. Please try again in a minute.";
+export const LLM_CAPACITY_USER_MESSAGE = "The AI service is busy right now. Please try again in a minute.";
 
 type ProviderErrorFields = {
   message: string;
@@ -127,7 +130,7 @@ const SENSITIVE_PATTERNS = [
   /password["\s:=]+([^\s"']+)/gi,
   /bearer\s+([a-zA-Z0-9_-]{20,})/gi,
 
-  // Pinecone API keys (UUID format)
+  // Pinecone API keys (UUID format). "Your team <uuid>" is kept in sanitizeErrorMessage.
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
 
   // OpenAI API keys (sk- prefix)
@@ -251,24 +254,82 @@ export type LlmChatFailurePlan = {
   kind: LlmChatFailureKind;
   userMessage: string;
   provider: string;
+  apiKeyEnv: string;
+  apiKeySuffix: string;
   errorType: "llm_provider_auth_failure" | "llm_provider_quota_failure" | "llm_capacity";
   opsSubject: string;
   opsBody: string;
   throttleKey: string;
 };
 
+const XAI_TEAM_UUID_RE = /Your team [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const STANDALONE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_PATTERN_SOURCE = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const XAI_TEAM_PREFIX = "Your team ";
+
+function extractXaiTeamPhrase(error: unknown): string | undefined {
+  const { message } = getLlmProviderErrorFields(error);
+  const match = message.match(XAI_TEAM_UUID_RE);
+  if (!match || match.index === undefined) {
+    return undefined;
+  }
+  if (match.index > 0 && /[A-Za-z0-9_]/.test(message[match.index - 1])) {
+    return undefined;
+  }
+  return match[0];
+}
+
+function llmFailureKeyFields(provider: string): {
+  identity: ReturnType<typeof getLlmApiKeyIdentity>;
+  apiKeyEnv: string;
+  apiKeySuffix: string;
+} {
+  const identity = getLlmApiKeyIdentity(provider);
+  return {
+    identity,
+    apiKeyEnv: identity.envVar,
+    apiKeySuffix: identity.suffix,
+  };
+}
+
+function isUuidSensitivePattern(pattern: RegExp): boolean {
+  return pattern.source === UUID_PATTERN_SOURCE;
+}
+
+function isPreservedXaiTeamUuid(match: string, offset: number, input: string): boolean {
+  if (!STANDALONE_UUID_RE.test(match)) {
+    return false;
+  }
+  const prefixStart = offset - XAI_TEAM_PREFIX.length;
+  if (prefixStart < 0) {
+    return false;
+  }
+  const prefix = input.slice(prefixStart, offset);
+  if (prefix.toLowerCase() !== XAI_TEAM_PREFIX.toLowerCase()) {
+    return false;
+  }
+  if (prefixStart === 0) {
+    return true;
+  }
+  return !/[A-Za-z0-9_]/.test(input[prefixStart - 1]);
+}
+
 /**
  * Classifies LLM provider auth / quota / rate-limit failures for chat SSE handling.
  * Auth is checked before quota so credential errors are not mislabeled as billing.
  */
-export function classifyLlmProviderChatFailure(error: unknown): LlmChatFailurePlan | null {
+export function classifyLlmProviderChatFailure(error: unknown, modelName?: string): LlmChatFailurePlan | null {
   if (isLlmProviderAuthError(error)) {
-    const provider = inferLlmProviderFromError(error);
-    const detail = error instanceof Error ? error.message : String(error);
+    const provider = inferLlmProviderFromError(error, modelName);
+    const { identity, apiKeyEnv, apiKeySuffix } = llmFailureKeyFields(provider);
+    const detail = sanitizeErrorMessage(error instanceof Error ? error.message : String(error));
+    const teamPhrase = extractXaiTeamPhrase(error);
     return {
       kind: "auth",
       userMessage: CHATBOT_UNAVAILABLE_USER_MESSAGE,
       provider,
+      apiKeyEnv,
+      apiKeySuffix,
       errorType: "llm_provider_auth_failure",
       opsSubject: `CRITICAL: ${provider} API Key / Auth Failure`,
       opsBody: `${provider} rejected the API key or authentication during chat request processing.
@@ -280,23 +341,30 @@ IMMEDIATE ACTION REQUIRED:
 2. Confirm the key is active and has access to the configured model
 3. Rotate the key if it was revoked or leaked
 
+${formatLlmApiKeyIdentityLine(identity)}
+${teamPhrase ? `${teamPhrase}\n` : ""}
 Error details: ${detail}`,
       throttleKey: "llm_provider_auth_failure",
     };
   }
 
   if (isLlmProviderCapacityError(error)) {
-    const provider = inferLlmProviderFromError(error);
-    const detail = error instanceof Error ? error.message : String(error);
+    const provider = inferLlmProviderFromError(error, modelName);
+    const { identity, apiKeyEnv, apiKeySuffix } = llmFailureKeyFields(provider);
+    const detail = sanitizeErrorMessage(error instanceof Error ? error.message : String(error));
     return {
       kind: "capacity",
       userMessage: LLM_CAPACITY_USER_MESSAGE,
       provider,
+      apiKeyEnv,
+      apiKeySuffix,
       errorType: "llm_capacity",
       opsSubject: `WARNING: ${provider} Capacity / High Demand`,
       opsBody: `${provider} reported capacity or high demand during chat request processing.
 
 The user can retry. No OpenAI fallback is configured.
+
+${formatLlmApiKeyIdentityLine(identity)}
 
 Error details: ${detail}`,
       throttleKey: "llm_capacity",
@@ -304,12 +372,18 @@ Error details: ${detail}`,
   }
 
   if (isLlmProviderQuotaError(error) || isLlmProviderRateLimitError(error)) {
-    const provider = inferLlmProviderFromError(error);
-    const ops = quotaOpsAlert(provider);
+    const provider = inferLlmProviderFromError(error, modelName);
+    const { identity, apiKeyEnv, apiKeySuffix } = llmFailureKeyFields(provider);
+    const ops = quotaOpsAlert(provider, undefined, {
+      identity,
+      teamPhrase: extractXaiTeamPhrase(error),
+    });
     return {
       kind: "quota",
       userMessage: CHATBOT_UNAVAILABLE_USER_MESSAGE,
       provider,
+      apiKeyEnv,
+      apiKeySuffix,
       errorType: "llm_provider_quota_failure",
       opsSubject: ops.subject,
       opsBody: ops.body,
@@ -321,7 +395,7 @@ Error details: ${detail}`,
 }
 
 /** Best-effort provider label for ops alerts (not shown to users). */
-export function inferLlmProviderFromError(error: unknown): string {
+export function inferLlmProviderFromError(error: unknown, modelName?: string): string {
   const message = (error instanceof Error ? error.message : String(error ?? "")).toLowerCase();
   if (message.includes("x.ai") || message.includes("xai") || message.includes("grok")) {
     return "xAI (Grok)";
@@ -333,10 +407,10 @@ export function inferLlmProviderFromError(error: unknown): string {
     return "OpenAI";
   }
   // xAI credit errors often say "Your team <uuid>" with no provider name; Grok is the usual source.
-  if (isLlmProviderQuotaError(error) && /your team [0-9a-f-]{36}/i.test(message)) {
+  if (isLlmProviderQuotaError(error) && /(?:^|[^a-z0-9_])your team [0-9a-f-]{36}/i.test(message)) {
     return "xAI (Grok)";
   }
-  return "LLM provider";
+  return inferLlmProviderFromModelName(modelName) ?? "unknown";
 }
 
 /**
@@ -353,7 +427,17 @@ export function sanitizeErrorMessage(errorMessage: string): string {
 
   // Remove sensitive patterns
   for (const pattern of SENSITIVE_PATTERNS) {
-    sanitized = sanitized.replace(pattern, (match) => {
+    sanitized = sanitized.replace(pattern, (match: string, ...args: unknown[]) => {
+      const offset = args[args.length - 2];
+      const input = args[args.length - 1];
+      if (
+        isUuidSensitivePattern(pattern) &&
+        typeof offset === "number" &&
+        typeof input === "string" &&
+        isPreservedXaiTeamUuid(match, offset, input)
+      ) {
+        return match;
+      }
       // URIs often contain `@` credentials; check :// before email.
       if (match.includes("://")) {
         return "[connection-string-redacted]";

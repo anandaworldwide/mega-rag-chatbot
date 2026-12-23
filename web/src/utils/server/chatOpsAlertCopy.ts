@@ -1,5 +1,11 @@
 /** Ops-alert copy for chat quota, token, and backend 5xx failures. */
 
+import {
+  formatLlmApiKeyIdentityLine,
+  getLlmApiKeyIdentity,
+  type LlmApiKeyIdentity,
+} from "@/utils/server/llmApiKeyIdentity";
+
 export type ChatOpsAlertCopy = {
   subject: string;
   body: string;
@@ -51,12 +57,28 @@ export function buildChatOpsAlert(args: {
   };
 }
 
-export function quotaOpsAlert(provider: string, site = getOpsAlertSiteContext()): ChatOpsAlertCopy {
-  return buildChatOpsAlert({
+export function quotaOpsAlert(
+  provider: string,
+  site = getOpsAlertSiteContext(),
+  extras?: {
+    identity?: LlmApiKeyIdentity;
+    teamPhrase?: string;
+  }
+): ChatOpsAlertCopy {
+  const alert = buildChatOpsAlert({
     failureType: `provider credit or quota exhausted (${provider})`,
     nextStep: `Add credits or raise the spending limit for ${provider}.`,
     ...site,
   });
+  const identity = extras?.identity ?? getLlmApiKeyIdentity(provider);
+  const extraLines = [formatLlmApiKeyIdentityLine(identity)];
+  if (extras?.teamPhrase) {
+    extraLines.push(extras.teamPhrase);
+  }
+  return {
+    subject: alert.subject,
+    body: `${alert.body}\n${extraLines.join("\n")}`,
+  };
 }
 
 export function backend5xxOpsAlert(
