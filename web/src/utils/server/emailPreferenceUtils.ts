@@ -69,3 +69,19 @@ export function migrateEmailPreferences(user: User): User {
     emailPreferences: migratedPreferences,
   };
 }
+
+/**
+ * Build a full EmailPreferences object from stored user data.
+ * If newsletters is absent, use newsletterSubscribed !== false.
+ */
+export function resolveEmailPreferences(user: User): EmailPreferences {
+  const migratedUser = migrateEmailPreferences(user || {});
+  const prefs = migratedUser.emailPreferences || getDefaultEmailPreferences();
+  const newsletters = prefs.newsletters !== undefined ? prefs.newsletters : user?.newsletterSubscribed !== false;
+
+  return {
+    ...getDefaultEmailPreferences(),
+    ...prefs,
+    newsletters,
+  };
+}
