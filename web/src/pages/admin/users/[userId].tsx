@@ -9,6 +9,7 @@ import { AdminLayout } from "@/components/AdminLayout";
 import { maskUserPII, isDemoModeEnabled } from "@/utils/client/demoMode";
 import { formatFullName } from "@/utils/shared/nameUtils";
 import { getToken, fetchWithAuth } from "@/utils/client/tokenManager";
+import type { EmailCategory, EmailPreferences } from "@/types/user";
 
 interface UserDetail {
   id: string;
@@ -22,6 +23,7 @@ interface UserDetail {
   lastName?: string | null;
   conversationCount?: number;
   newsletterSubscribed?: boolean;
+  emailPreferences?: EmailPreferences;
   addedBy?: string | null;
   addedAt?: string | null;
   passwordSet?: boolean;
@@ -45,6 +47,70 @@ interface UserDetail {
 
 interface PageProps {
   siteConfig: SiteConfig | null;
+}
+
+const DEFAULT_EMAIL_PREFERENCES: EmailPreferences = {
+  newsletters: true,
+  onboarding: true,
+  reengagement: true,
+  specialDay: true,
+  nps: true,
+};
+
+const EMAIL_CATEGORY_CONFIG: Record<EmailCategory, { label: string; description: string }> = {
+  newsletters: {
+    label: "Newsletter updates",
+    description: "Periodic newsletters with new content and updates",
+  },
+  onboarding: {
+    label: "Getting started tips",
+    description: "Helpful guidance emails in the first two weeks after you join",
+  },
+  reengagement: {
+    label: "Return reminders",
+    description: "Friendly reminder if you haven't visited in a while",
+  },
+  specialDay: {
+    label: "Special occasions",
+    description: "Emails for holidays and special events",
+  },
+  nps: {
+    label: "Feedback surveys",
+    description: "Occasional surveys to help us improve (once every six months)",
+  },
+};
+
+function getEnabledEmailTypes(siteConfig: SiteConfig | null): EmailCategory[] {
+  if (!siteConfig?.requireLogin) {
+    return [];
+  }
+  const types: EmailCategory[] = ["newsletters"];
+  if (siteConfig.enableOnboardingEmails) {
+    types.push("onboarding");
+  }
+  if (siteConfig.enableReengagementEmails) {
+    types.push("reengagement");
+  }
+  if (siteConfig.enableSpecialDayEmails) {
+    types.push("specialDay");
+  }
+  if (siteConfig.enableNpsSurveyEmail) {
+    types.push("nps");
+  }
+  return types;
+}
+
+function normalizeEmailPreferences(
+  prefs: EmailPreferences | undefined,
+  newsletterSubscribed?: boolean
+): EmailPreferences {
+  return {
+    newsletters: prefs?.newsletters !== undefined ? prefs.newsletters !== false : newsletterSubscribed !== false,
+    onboarding: prefs?.onboarding !== false,
+    reengagement: prefs?.reengagement !== false,
+    specialDay: prefs?.specialDay !== false,
+    nps: prefs?.nps !== false,
+  };
 }
 
 // Helper function to get display name
@@ -74,7 +140,8 @@ export default function EditUserPage({ siteConfig }: PageProps) {
   const [role, setRole] = useState<string>("user");
   const [firstName, setFirstName] = useState<string>("");
   const [lastName, setLastName] = useState<string>("");
-  const [newsletterSubscribed, setNewsletterSubscribed] = useState<boolean>(true);
+  const [emailPreferences, setEmailPreferences] = useState<EmailPreferences>(DEFAULT_EMAIL_PREFERENCES);
+  const [enabledEmailTypes, setEnabledEmailTypes] = useState<EmailCategory[]>([]);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [currentUserRole, setCurrentUserRole] = useState<string>("user");
@@ -133,7 +200,12 @@ export default function EditUserPage({ siteConfig }: PageProps) {
         setRole(u.role || "user");
         setFirstName(typeof u.firstName === "string" ? u.firstName : "");
         setLastName(typeof u.lastName === "string" ? u.lastName : "");
-        setNewsletterSubscribed(typeof u.newsletterSubscribed === "boolean" ? u.newsletterSubscribed : true);
+        setEmailPreferences(normalizeEmailPreferences(u.emailPreferences, u.newsletterSubscribed));
+        if (Array.isArray((data as { enabledEmailTypes?: EmailCategory[] }).enabledEmailTypes)) {
+          setEnabledEmailTypes((data as { enabledEmailTypes: EmailCategory[] }).enabledEmailTypes);
+        } else {
+          setEnabledEmailTypes(getEnabledEmailTypes(siteConfig));
+        }
         setIsApprover(typeof u.isApprover === "boolean" ? u.isApprover : false);
         setApproverLocation(typeof u.approverLocation === "string" && u.approverLocation ? u.approverLocation : "");
         setApproverRegion(typeof u.approverRegion === "string" && u.approverRegion ? u.approverRegion : "");
@@ -145,7 +217,7 @@ export default function EditUserPage({ siteConfig }: PageProps) {
       }
     }
     load();
-  }, [userId]);
+  }, [userId, siteConfig]);
 
   // Fetch approver list preview when approver is enabled
   useEffect(() => {
@@ -247,8 +319,11 @@ export default function EditUserPage({ siteConfig }: PageProps) {
         email,
         firstName: firstName.trim(),
         lastName: lastName.trim(),
-        newsletterSubscribed,
       };
+
+      if (enabledEmailTypes.length > 0) {
+        updates.emailPreferences = emailPreferences;
+      }
 
       // Only include role if it has changed from the original
       if (role !== user.role) {
@@ -296,9 +371,7 @@ export default function EditUserPage({ siteConfig }: PageProps) {
       setRole(updatedUser.role || "user");
       setFirstName(typeof updatedUser.firstName === "string" ? updatedUser.firstName : "");
       setLastName(typeof updatedUser.lastName === "string" ? updatedUser.lastName : "");
-      setNewsletterSubscribed(
-        typeof updatedUser.newsletterSubscribed === "boolean" ? updatedUser.newsletterSubscribed : true
-      );
+      setEmailPreferences(normalizeEmailPreferences(updatedUser.emailPreferences, updatedUser.newsletterSubscribed));
       setIsApprover(typeof updatedUser.isApprover === "boolean" ? updatedUser.isApprover : false);
       setApproverLocation(
         typeof updatedUser.approverLocation === "string" && updatedUser.approverLocation
@@ -471,10 +544,7 @@ export default function EditUserPage({ siteConfig }: PageProps) {
       ) : (
         <>
           {user.isBlacklisted && (
-            <div
-              role="alert"
-              className="mb-6 rounded-lg border-2 border-black bg-black p-5 text-white shadow-lg"
-            >
+            <div role="alert" className="mb-6 rounded-lg border-2 border-black bg-black p-5 text-white shadow-lg">
               <div className="text-xl font-bold uppercase tracking-wide">Blacklisted User</div>
               <p className="mt-2 text-sm">
                 This email address is on the site blacklist. The user is blocked from logging in or receiving access
@@ -770,17 +840,41 @@ export default function EditUserPage({ siteConfig }: PageProps) {
               </div>
             )}
 
-            <div>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={newsletterSubscribed}
-                  onChange={(e) => setNewsletterSubscribed(e.target.checked)}
-                  className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                />
-                <span className="text-sm font-medium">Newsletter subscription</span>
-              </label>
-            </div>
+            {enabledEmailTypes.length > 0 && (
+              <div className="rounded border bg-gray-50 p-4">
+                <h3 className="text-base font-semibold mb-3">Email Preferences</h3>
+                <div className="space-y-3">
+                  {enabledEmailTypes.map((category) => {
+                    const config = EMAIL_CATEGORY_CONFIG[category];
+                    return (
+                      <div key={category} className="flex items-start gap-2">
+                        <input
+                          id={`admin-emailPreference-${category}`}
+                          type="checkbox"
+                          checked={emailPreferences[category] !== false}
+                          onChange={(e) =>
+                            setEmailPreferences((prev) => ({
+                              ...prev,
+                              [category]: e.target.checked,
+                            }))
+                          }
+                          className="mt-1 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                        />
+                        <div className="flex-1">
+                          <label
+                            htmlFor={`admin-emailPreference-${category}`}
+                            className="text-sm font-medium cursor-pointer"
+                          >
+                            {config.label}
+                          </label>
+                          <p className="text-xs text-gray-600 mt-0.5">{config.description}</p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div className="flex justify-between">
               <div className="flex gap-3">
                 <button
