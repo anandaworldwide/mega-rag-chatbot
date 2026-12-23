@@ -7,7 +7,7 @@ dependencies = [
     "boto3>=1.38.44",
     "langchain-core>=1.3.3",
     "langchain-openai>=1.1.14",
-    "orjson>=3.11.6",
+    "orjson>=3.13.0",
     "pinecone>=8.0.0",
     "playwright>=1.55.1",
     "psutil",
