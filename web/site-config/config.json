@@ -170,6 +170,7 @@
     "temperature": 0.4,
     "modelName": "grok-4.5",
     "enableGeoAwareness": true,
+    "enableGeographicLocationCheck": true,
     "enableRetrievalTools": true,
     "feedbackIcon": "michael.jpeg",
     "redirectMappings": {
@@ -279,6 +280,7 @@
     "modelName": "gpt-4.1-mini",
     "showRelatedQuestions": false,
     "enableGeoAwareness": true,
+    "enableGeographicLocationCheck": true,
     "feedbackIcon": "michael.jpeg"
   },
   "jairam": {

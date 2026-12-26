@@ -96,6 +96,7 @@ function fingerprint(config: SiteConfig) {
     enableAuthorSelection: config.enableAuthorSelection === true,
     enableMediaTypeSelection: config.enableMediaTypeSelection === true,
     enableGeoAwareness: config.enableGeoAwareness === true,
+    enableGeographicLocationCheck: config.enableGeographicLocationCheck === true,
     enableRetrievalTools: config.enableRetrievalTools === true,
     enableAnswerFeedbackPrompt: config.enableAnswerFeedbackPrompt === true,
     hideSources: config.hideSources === true,
@@ -267,10 +268,19 @@ describe("site isolation adversarial sweep", () => {
       ["ananda", "enableGeoAwareness", true],
       ["crystal", "enableGeoAwareness", false],
       ["jairam", "enableGeoAwareness", false],
+      ["crystal", "enableGeographicLocationCheck", false],
+      ["jairam", "enableGeographicLocationCheck", false],
     ] as const)("%s has %s=%s", (site, flag, expected) => {
       const config = loadSiteConfigSync(site) as SiteConfig;
       const value = (config as unknown as Record<string, unknown>)[flag] === true;
       expect(value).toBe(expected);
+    });
+
+    it("turns the geographic location check on only for geo-aware sites", () => {
+      for (const site of SITES) {
+        const config = loadSiteConfigSync(site) as SiteConfig;
+        expect(config.enableGeographicLocationCheck === true).toBe(config.enableGeoAwareness === true);
+      }
     });
 
     it.each(SITES)("allows the %s production host on that site only", (site) => {
