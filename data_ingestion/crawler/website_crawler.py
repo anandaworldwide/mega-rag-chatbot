@@ -1353,8 +1353,11 @@ class WebsiteCrawler:
         elements_to_remove = soup.select(
             "header, footer, nav, script, style, iframe, .sidebar"
         )
+        tag_names = [
+            elem.name for elem in elements_to_remove[:10] if self._is_usable_tag(elem)
+        ]
         logging.debug(
-            f"Found {len(elements_to_remove)} elements to remove: {[elem.name for elem in elements_to_remove[:10]]}"
+            f"Found {len(elements_to_remove)} elements to remove: {tag_names}"
         )
 
     def _log_content_selectors_debug(self, soup: BeautifulSoup) -> None:
@@ -1379,6 +1382,8 @@ class WebsiteCrawler:
                     f"Found {len(found_elements)} elements with selector '{selector}'"
                 )
                 for i, elem in enumerate(found_elements[:3]):  # Show first 3
+                    if not self._is_usable_tag(elem):
+                        continue
                     preview_text = elem.get_text(separator=" ", strip=True)[:100]
                     logging.debug(f"  Element {i + 1} preview: {preview_text}")
 
@@ -1388,7 +1393,7 @@ class WebsiteCrawler:
             "main, article, .content, #content, .entry-content, .main-content, .post-content"
         )
 
-        if main_content:
+        if main_content and self._is_usable_tag(main_content):
             text = main_content.get_text(separator=" ", strip=True)
             logging.debug(
                 f"Extracted text from main content area (length: {len(text)})"
@@ -1400,7 +1405,7 @@ class WebsiteCrawler:
     def _log_page_structure_debug(self, soup: BeautifulSoup) -> None:
         """Log debug information about page structure."""
         body = soup.body
-        if body:
+        if body and self._is_usable_tag(body):
             all_text = body.get_text(separator=" ", strip=True)
             logging.debug(f"Raw body text length: {len(all_text)}")
             logging.debug(f"Raw body text preview: {all_text[:200]}")
@@ -1441,7 +1446,7 @@ class WebsiteCrawler:
     def _extract_body_fallback(self, soup: BeautifulSoup) -> str:
         """Extract text from body as final fallback."""
         body_content = soup.body
-        if body_content:
+        if body_content and self._is_usable_tag(body_content):
             text = body_content.get_text(separator=" ", strip=True)
             logging.debug(f"Body fallback text length: {len(text)}")
             return text
@@ -1452,14 +1457,86 @@ class WebsiteCrawler:
         if not text:
             logging.warning("No content extracted after fallback attempts")
             # Final debug: show the raw HTML structure - only in debug mode since this is expensive
-            if self.debug and soup.body:
+            if self.debug and soup.body and self._is_usable_tag(soup.body):
                 logging.debug("HTML body structure (tags only):")
                 for elem in soup.body.find_all(True)[:20]:  # First 20 elements
-                    attrs = dict(elem.attrs) if elem.attrs else {}
+                    if not self._is_usable_tag(elem):
+                        continue
+                    raw_attrs = elem.__dict__.get("attrs") or {}
+                    attrs = dict(raw_attrs)
                     logging.debug(f"  <{elem.name} {attrs}>")
         else:
             logging.debug(f"Extracted text length: {len(text)}")
             logging.debug(f"Final text preview: {text[:200]}")
+
+    @staticmethod
+    def _is_usable_tag(element) -> bool:
+        """Return True when the tag is still in the tree."""
+        if element is None:
+            return False
+        if getattr(element, "decomposed", False):
+            return False
+        return isinstance(element.__dict__.get("attrs"), dict)
+
+    @staticmethod
+    def _tag_attr(element, key: str, default=""):
+        """Read one tag attribute. Return default when the tag is gone."""
+        if not WebsiteCrawler._is_usable_tag(element):
+            return default
+        attrs = element.__dict__.get("attrs")
+        if not isinstance(attrs, dict):
+            return default
+        value = attrs.get(key, default)
+        return default if value is None else value
+
+    @staticmethod
+    def _tag_attr_text(element, key: str) -> str:
+        """Return a lowercase text attribute. Use empty string if absent."""
+        value = WebsiteCrawler._tag_attr(element, key, "")
+        if isinstance(value, list):
+            return " ".join(str(part) for part in value if part).lower()
+        return str(value).lower() if value else ""
+
+    @staticmethod
+    def _tag_class_text(element) -> str:
+        """Return class names as one lowercase string."""
+        class_attr = WebsiteCrawler._tag_attr(element, "class", [])
+        if isinstance(class_attr, list):
+            return " ".join(str(part) for part in class_attr if part).lower()
+        if not class_attr:
+            return ""
+        return str(class_attr).lower()
+
+    @staticmethod
+    def _safe_decompose(element) -> None:
+        """Remove a tag from the tree. Ignore tags that are already gone."""
+        if not WebsiteCrawler._is_usable_tag(element):
+            return
+        element.decompose()
+
+    def _remove_hidden_chat_elements(self, soup: BeautifulSoup) -> None:
+        """Remove hidden chatbot nodes. Skip child tags after a parent is gone."""
+        keywords = ("chat", "vivek", "bot", "widget")
+        hidden_markers = (
+            "display:none",
+            "display: none",
+            "visibility:hidden",
+            "visibility: hidden",
+        )
+        for element in soup.find_all(True):
+            if not self._is_usable_tag(element):
+                continue
+            style = str(self._tag_attr(element, "style", "")).lower()
+            if not style or not any(marker in style for marker in hidden_markers):
+                continue
+            class_str = self._tag_class_text(element)
+            id_attr = self._tag_attr_text(element, "id")
+            aria_label = self._tag_attr_text(element, "aria-label")
+            if any(
+                keyword in class_str or keyword in id_attr or keyword in aria_label
+                for keyword in keywords
+            ):
+                self._safe_decompose(element)
 
     def clean_content(self, html_content: str) -> str:
         """Clean HTML content and extract main text."""
@@ -1482,40 +1559,9 @@ class WebsiteCrawler:
             "[role='dialog'][aria-label*='chat'], [role='dialog'][aria-label*='Chat']"
         )
         for element in elements_to_remove:
-            element.decompose()
+            self._safe_decompose(element)
 
-        # Also remove elements with hidden inline styles (display:none, visibility:hidden)
-        # This catches chatbot content that's in the DOM but hidden
-        all_elements = soup.find_all(True)
-        chatbot_keywords = ["chat", "vivek", "bot", "widget"]
-        for element in all_elements:
-            style = element.get("style", "")
-            if style:
-                style_lower = style.lower()
-                is_hidden = (
-                    "display:none" in style_lower
-                    or "display: none" in style_lower
-                    or "visibility:hidden" in style_lower
-                    or "visibility: hidden" in style_lower
-                )
-                if is_hidden:
-                    # Check if it's chatbot-related by checking class, id, and aria-label attributes
-                    class_attr = element.get("class", [])
-                    class_str = (
-                        " ".join(class_attr).lower()
-                        if isinstance(class_attr, list)
-                        else str(class_attr).lower()
-                    )
-                    id_attr = element.get("id", "").lower()
-                    aria_label = element.get("aria-label", "").lower()
-
-                    if any(
-                        keyword in class_str
-                        or keyword in id_attr
-                        or keyword in aria_label
-                        for keyword in chatbot_keywords
-                    ):
-                        element.decompose()
+        self._remove_hidden_chat_elements(soup)
 
         # Debug content selectors
         self._log_content_selectors_debug(soup)
