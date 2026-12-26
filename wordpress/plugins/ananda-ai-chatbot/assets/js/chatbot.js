@@ -24,23 +24,46 @@
  * Build the admin-ajax payload for an error-report email.
  * Returns null when the WordPress nonce is missing so the request is not sent.
  */
+function resolveOpsErrorEmailFields(error, errorType) {
+  const code = error && error.code;
+  let type = errorType || "Unknown Error";
+  let httpStatus = error && error.httpStatus;
+  let contentType = (error && error.contentType) || "";
+  let route = (error && error.route) || "";
+
+  if (code === "token_endpoint_blocked") {
+    type = "WordPress token endpoint blocked";
+  } else if (code === "llm_quota") {
+    type = "provider credit or quota exhausted";
+  } else if (typeof httpStatus === "number" && httpStatus >= 500 && httpStatus <= 599) {
+    type = "backend 5xx";
+    route = route || "/api/chat/v1";
+  }
+
+  return { errorType: type, httpStatus: httpStatus, contentType: contentType, route: route };
+}
+
 function buildErrorEmailPayload(aichatbotData, error, errorType, userMessage, extras) {
   if (!aichatbotData || !aichatbotData.ajaxUrl || !aichatbotData.nonce) {
     return null;
   }
 
   extras = extras || {};
+  const ops = resolveOpsErrorEmailFields(error, errorType);
   return {
     action: "aichatbot_send_error_email",
     nonce: aichatbotData.nonce,
-    error_type: errorType || "Unknown Error",
-    error_message: (error && (error.opsMessage || error.message)) || "",
-    error_stack: (error && error.stack) || "",
-    user_message: userMessage || "",
+    error_type: ops.errorType,
+    error_message: "",
+    error_stack: "",
+    user_message: "",
     user_agent: extras.userAgent || "",
     current_url: extras.currentUrl || "",
     timestamp: extras.timestamp || new Date().toISOString(),
     chat_history_count: String(extras.chatHistoryCount || 0),
+    http_status: ops.httpStatus == null ? "" : String(ops.httpStatus),
+    content_type: ops.contentType || "",
+    route: ops.route || "",
   };
 }
 
@@ -1204,6 +1227,37 @@ function initChatbot() {
   }
 
   /**
+   * Luca and the chat API use this sentence for LLM auth/quota outages.
+   * Do not treat the WordPress plugin's "alert email has been sent" copy as the same case.
+   */
+  const LUCA_UNAVAILABLE_MESSAGE =
+    "The chatbot is temporarily unavailable. Please try again later.";
+
+  function isProviderQuotaOrUnavailableError(error) {
+    if (!error) {
+      return false;
+    }
+    if (error.code === "llm_quota") {
+      return true;
+    }
+    const message = typeof error.message === "string" ? error.message : "";
+    if (message.includes(LUCA_UNAVAILABLE_MESSAGE)) {
+      return true;
+    }
+    const lower = message.toLowerCase();
+    return (
+      lower.includes("used all available credits") ||
+      lower.includes("purchase more credits") ||
+      lower.includes("spending limit") ||
+      lower.includes("monthly spending") ||
+      lower.includes("insufficient_quota") ||
+      lower.includes("insufficient credits") ||
+      lower.includes("credit balance") ||
+      lower.includes("exceeded your current quota")
+    );
+  }
+
+  /**
    * Handle error display in the chat interface
    * @param {Error} error - The error object
    * @param {HTMLElement} messagesContainer - The messages container element
@@ -1232,6 +1286,10 @@ function initChatbot() {
         <strong>Configuration Error:</strong> ${error.message}<br>
         <small>Please contact the site administrator to update the chatbot settings.</small>
       `);
+    } else if (isProviderQuotaOrUnavailableError(error)) {
+      errorMessage.innerHTML = formatErrorWithIntercomSupport(
+        `<strong>An error occurred:</strong> ${LUCA_UNAVAILABLE_MESSAGE}`
+      );
     } else if (
       error.message.includes("temporarily unavailable") ||
       error.code === "backend_unavailable"
@@ -1436,8 +1494,10 @@ function initChatbot() {
           console.error("API Error:", errorData);
           const errorMessage = errorData.error || JSON.stringify(errorData);
 
-          // Send error email to administrators
-          await sendErrorEmail(new Error(errorMessage), "API Error", message);
+          const apiError = new Error(errorMessage);
+          apiError.httpStatus = response.status;
+          apiError.route = API_PATHS.CHAT;
+          await sendErrorEmail(apiError, "API Error", "");
 
           throw new Error(`${errorMessage}`); // This will show the actual API error
         } catch (e) {
@@ -1604,6 +1664,9 @@ function initChatbot() {
                   isStreaming = false;
 
                   const streamError = new Error(jsonData.error);
+                  if (typeof jsonData.type === "string") {
+                    streamError.code = jsonData.type;
+                  }
                   handleChatError(streamError, messages, typingIndicator);
 
                   try {

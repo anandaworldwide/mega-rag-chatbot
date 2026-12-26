@@ -125,7 +125,7 @@ function buildChatNonceUrl(ajaxUrl) {
 const INVALID_NONCE_USER_MESSAGE =
   'Invalid security token. Please reload the page to continue.';
 const TOKEN_ENDPOINT_BLOCKED_MESSAGE =
-  'The chatbot could not reach WordPress. Please try again later.';
+  'The chatbot is temporarily unavailable. Please try again later.';
 
 function getResponseContentType(response) {
   if (!response || !response.headers || typeof response.headers.get !== 'function') {
@@ -177,10 +177,15 @@ function createInvalidNonceError() {
   return error;
 }
 
-function createBlockedTokenEndpointError() {
+function createBlockedTokenEndpointError(response) {
   const error = new Error(TOKEN_ENDPOINT_BLOCKED_MESSAGE);
   error.name = 'ChatbotTokenEndpointBlockedError';
   error.code = 'token_endpoint_blocked';
+  error.errorType = 'WordPress token endpoint blocked';
+  if (response && typeof response.status === 'number') {
+    error.httpStatus = response.status;
+  }
+  error.contentType = getResponseContentType(response);
   return error;
 }
 
@@ -349,7 +354,7 @@ async function fetchChatToken(nonce, allowNonceRefresh) {
       if (isWordPressInvalidNonce(errorPayload)) {
         return retryTokenFetchWithFreshNonce(allowNonceRefresh);
       }
-      throw createBlockedTokenEndpointError();
+      throw createBlockedTokenEndpointError(response);
     }
 
     // Get the raw text first to check for issues

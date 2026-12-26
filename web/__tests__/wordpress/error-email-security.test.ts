@@ -86,6 +86,68 @@ describe("WordPress error-email flood controls", () => {
     expect(js).toContain('credentials: "same-origin"');
   });
 
+  it("builds a quota ops payload without question text", () => {
+    const build = loadBuildErrorEmailPayload();
+    const question = "How do I meditate?";
+    const payload = build(
+      { ajaxUrl: "https://example.com/wp-admin/admin-ajax.php", nonce: "wp-nonce-1" },
+      { message: "The chatbot is temporarily unavailable. Please try again later.", code: "llm_quota" },
+      "Chatbot Stream Error",
+      question
+    );
+
+    expect(payload?.error_type).toBe("provider credit or quota exhausted");
+    expect(payload?.user_message).toBe("");
+    expect(JSON.stringify(payload)).not.toContain(question);
+  });
+
+  it("builds a backend 5xx ops payload without question text", () => {
+    const build = loadBuildErrorEmailPayload();
+    const question = "How do I meditate?";
+    const payload = build(
+      { ajaxUrl: "https://example.com/wp-admin/admin-ajax.php", nonce: "wp-nonce-1" },
+      { message: "upstream failed", httpStatus: 502, route: "/api/chat/v1" },
+      "API Error",
+      question,
+      { timestamp: "2026-12-14T17:32:00.000Z" }
+    );
+
+    expect(payload?.error_type).toBe("backend 5xx");
+    expect(payload?.http_status).toBe("502");
+    expect(payload?.route).toBe("/api/chat/v1");
+    expect(payload?.user_message).toBe("");
+    expect(JSON.stringify(payload)).not.toContain(question);
+  });
+
+  it("builds a token-blocked ops payload without question text or secrets", () => {
+    const build = loadBuildErrorEmailPayload();
+    const question = "How do I meditate?";
+    const secret = "sk-live-super-secret-quota-key-1234567890";
+    const error = {
+      message: secret,
+      code: "token_endpoint_blocked",
+      httpStatus: 403,
+      contentType: "text/html; charset=UTF-8",
+      stack: "nonce=wp-nonce-1",
+    };
+    const payload = build(
+      { ajaxUrl: "https://example.com/wp-admin/admin-ajax.php", nonce: "wp-nonce-1" },
+      error,
+      "Chatbot Error",
+      question,
+      { timestamp: "2026-12-14T17:32:00.000Z", currentUrl: "https://www.example.test/chat" }
+    );
+
+    expect(payload?.error_type).toBe("WordPress token endpoint blocked");
+    expect(payload?.http_status).toBe("403");
+    expect(payload?.content_type).toBe("text/html; charset=UTF-8");
+    expect(payload?.user_message).toBe("");
+    expect(payload?.error_message).toBe("");
+    expect(payload?.error_stack).toBe("");
+    expect(JSON.stringify(payload)).not.toContain(question);
+    expect(JSON.stringify(payload)).not.toContain(secret);
+  });
+
   it("does not send an error email when the nonce is missing", () => {
     const build = loadBuildErrorEmailPayload();
     expect(build({ ajaxUrl: "https://example.com/wp-admin/admin-ajax.php" }, { message: "x" }, "x", "y")).toBeNull();

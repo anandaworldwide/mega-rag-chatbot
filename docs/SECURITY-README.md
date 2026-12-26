@@ -805,6 +805,9 @@ and manual admin access (with JWT tokens). This provides flexibility while maint
 The Next.js interceptor (`web/src/proxy.ts`) is a separate gate. On login-required sites it allows a
 `vercel.json` cron path only when `Authorization: Bearer` matches `CRON_SECRET` (constant-time compare). It does
 not treat a Bearer header as authentication on any other route. Cron paths are not listed in `publicPaths.ts`.
+Logged-out access requests use `/api/admin/approvers` and `/api/admin/requestApproval`. Those two paths are in
+`alwaysPublicApis`. Other `/api/admin/*` routes stay cookie-gated. The handlers still rate-limit, refuse
+blacklisted emails, and return 403 when `requireLogin` is not true.
 
 The interceptor also logs suspicious Cookie and Referer values. Cookie counts use `name=value` pairs and ignore
 attribute tokens such as `Path` or `HttpOnly`. The log threshold is 100 cookies so parent-domain cookies from

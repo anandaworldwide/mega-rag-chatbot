@@ -12,6 +12,7 @@ import {
   isSubscribedToCategory,
   getDefaultEmailPreferences,
   migrateEmailPreferences,
+  resolveEmailPreferences,
 } from "@/utils/server/emailPreferenceUtils";
 import { User } from "@/types/user";
 
@@ -227,6 +228,28 @@ describe("emailPreferenceUtils", () => {
       expect(migrated.lastName).toBe("Doe");
       expect(migrated.role).toBe("user");
       expect(migrated.emailPreferences).toBeDefined();
+    });
+  });
+
+  describe("resolveEmailPreferences", () => {
+    it("uses newsletterSubscribed when emailPreferences.newsletters is absent", () => {
+      const user: User = {
+        id: "test@example.com",
+        newsletterSubscribed: false,
+        emailPreferences: {
+          onboarding: false,
+          reengagement: true,
+          specialDay: true,
+        } as User["emailPreferences"],
+      };
+
+      expect(resolveEmailPreferences(user)).toEqual({
+        newsletters: false,
+        onboarding: false,
+        reengagement: true,
+        specialDay: true,
+        nps: true,
+      });
     });
   });
 });

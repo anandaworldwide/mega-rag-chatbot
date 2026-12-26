@@ -8,13 +8,12 @@ import { planLibraryRetrieval } from "@/utils/server/ragDocumentUtils";
 import { buildLibraryFilter } from "@/utils/server/authorScopeRetrieval";
 import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
 import { applyLibraryAccessGate } from "@/utils/server/libraryAccess";
+import { installTestAccessEmailEnv } from "./testAccessEmailEnv";
 import { setupAndExecuteLanguageModelChain } from "@/utils/server/makechain";
 import type { LibraryConfigEntry } from "@/types/siteConfig";
 
 const LUCA_LIBRARIES = bundledSiteConfigs.ananda.includedLibraries as LibraryConfigEntry[];
-const PUBLIC_LIBRARY_NAMES = LUCA_LIBRARIES.map(libraryEntryName).filter(
-  (name) => name !== "Ananda Family Wiki"
-);
+const PUBLIC_LIBRARY_NAMES = LUCA_LIBRARIES.map(libraryEntryName).filter((name) => name !== "Ananda Family Wiki");
 
 const lucaSiteConfig = {
   siteId: "ananda",
@@ -233,20 +232,21 @@ function pineconeLibraryFilterFromRoute() {
 }
 
 describe("chat route library access gate", () => {
-  const originalWikiEmails = process.env.WIKI_LIBRARY_EMAILS;
+  installTestAccessEmailEnv();
+  const originalTestEmails = process.env.TEST_LIBRARY_EMAILS;
 
   beforeEach(() => {
     jest.clearAllMocks();
     process.env.SECURE_TOKEN = "library-access-chat-route-secret";
-    process.env.WIKI_LIBRARY_EMAILS = "allowed@ananda.org";
+    process.env.TEST_LIBRARY_EMAILS = "allowed@ananda.org";
     (loadSiteConfigSync as jest.Mock).mockReturnValue(lucaSiteConfig);
   });
 
   afterEach(() => {
-    if (originalWikiEmails === undefined) {
-      delete process.env.WIKI_LIBRARY_EMAILS;
+    if (originalTestEmails === undefined) {
+      delete process.env.TEST_LIBRARY_EMAILS;
     } else {
-      process.env.WIKI_LIBRARY_EMAILS = originalWikiEmails;
+      process.env.TEST_LIBRARY_EMAILS = originalTestEmails;
     }
   });
 
@@ -270,7 +270,7 @@ describe("chat route library access gate", () => {
     expect(filter).toEqual({ $and: [{ library: { $in: [...PUBLIC_LIBRARY_NAMES, "Ananda Family Wiki"] } }] });
   });
 
-  test("a non-allowed user's Pinecone filter excludes the wiki", async () => {
+  test("a signed-in user who is not on any email list still sends the wiki to Pinecone", async () => {
     const { POST } = await import("@/app/api/chat/v1/route");
     const token = signUserToken("visitor@ananda.org");
     const response = await POST(chatRequest(token, [...PUBLIC_LIBRARY_NAMES, "Ananda Family Wiki"]));
@@ -284,9 +284,29 @@ describe("chat route library access gate", () => {
     );
 
     const { plan, filter, selectedLibraries } = pineconeLibraryFilterFromRoute();
-    expect(selectedLibraries).toEqual(PUBLIC_LIBRARY_NAMES);
-    expect(plan.libraryNames).toEqual(PUBLIC_LIBRARY_NAMES);
-    expect(plan.libraryNames).not.toContain("Ananda Family Wiki");
-    expect(filter).toEqual({ $and: [{ library: { $in: PUBLIC_LIBRARY_NAMES } }] });
+    expect(selectedLibraries).toEqual([...PUBLIC_LIBRARY_NAMES, "Ananda Family Wiki"]);
+    expect(plan.libraryNames).toEqual([...PUBLIC_LIBRARY_NAMES, "Ananda Family Wiki"]);
+    expect(filter).toEqual({ $and: [{ library: { $in: [...PUBLIC_LIBRARY_NAMES, "Ananda Family Wiki"] } }] });
+  });
+
+  test("a library that uses accessEmailsEnv stays limited to its listed emails on the chat route", async () => {
+    const restricted = { name: "Private Notes", accessEmailsEnv: "TEST_LIBRARY_EMAILS" };
+    const restrictedConfig = {
+      ...lucaSiteConfig,
+      includedLibraries: [...LUCA_LIBRARIES, restricted],
+    };
+    (loadSiteConfigSync as jest.Mock).mockReturnValue(restrictedConfig);
+
+    const { POST } = await import("@/app/api/chat/v1/route");
+    const token = signUserToken("visitor@ananda.org");
+    const response = await POST(chatRequest(token, [...PUBLIC_LIBRARY_NAMES, "Ananda Family Wiki", "Private Notes"]));
+    expect(response.status).toBe(200);
+    await consumeSse(response);
+
+    const { plan, filter, selectedLibraries } = pineconeLibraryFilterFromRoute();
+    expect(selectedLibraries).toEqual([...PUBLIC_LIBRARY_NAMES, "Ananda Family Wiki"]);
+    expect(plan.libraryNames).toEqual([...PUBLIC_LIBRARY_NAMES, "Ananda Family Wiki"]);
+    expect(plan.libraryNames).not.toContain("Private Notes");
+    expect(filter).toEqual({ $and: [{ library: { $in: [...PUBLIC_LIBRARY_NAMES, "Ananda Family Wiki"] } }] });
   });
 });

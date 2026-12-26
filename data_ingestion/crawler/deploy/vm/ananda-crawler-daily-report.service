@@ -2,6 +2,9 @@
 #          sudo systemctl daemon-reload
 #
 # Email report replaces CloudWatch-centric monitoring for queue stats (see daily_report.py).
+# Wiki sync status: host /srv/ananda-crawler/wiki-sync-status.json.  # pragma: allowlist secret
+# The existing -v /srv/ananda-crawler:/app/data mount exposes it at  # pragma: allowlist secret
+# /app/data/wiki-sync-status.json because DATA_DIR=/app/data.
 
 [Unit]
 Description=Ananda crawler daily email report (Docker)

@@ -137,4 +137,14 @@ export interface SiteConfig {
   enableApplySuggestions?: boolean; // Whether post-answer follow-ups include the Apply lane
   enableSalesforceAccessNotice?: boolean; // Development-only notice for Salesforce access rollout status
   accessControl?: AccessControlConfig;
+  /** Optional login happy-path check. Enabled sites run on the GitHub Actions schedule. */
+  happyPathCheck?: {
+    enabled?: boolean;
+    productionBaseUrl?: string;
+    productionHosts?: string[];
+    requesterName?: string;
+    testEmail?: string;
+    /** Full name of the expected approver. Required when enabled is true. */
+    expectedApproverName?: string;
+  };
 }

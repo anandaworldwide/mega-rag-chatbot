@@ -27,10 +27,22 @@ jest.mock("@/components/AuthLayout", () => ({
   ),
 }));
 
-jest.mock("@/components/AdminApproverSelector", () => ({
-  __esModule: true,
-  default: () => <div data-testid="admin-approver-selector" />,
-}));
+jest.mock("@/components/AdminApproverSelector", () => {
+  function MockAdminApproverSelector({ onError }: { onError?: (error: string) => void }) {
+    React.useEffect(() => {
+      onError?.("Failed to fetch admin approvers");
+    }, [onError]);
+    return (
+      <div data-testid="admin-approver-selector">
+        <p>Failed to fetch admin approvers</p>
+      </div>
+    );
+  }
+  return {
+    __esModule: true,
+    default: MockAdminApproverSelector,
+  };
+});
 
 jest.mock("@/components/FeedbackModal", () => ({
   __esModule: true,
@@ -141,6 +153,35 @@ describe("Login page iOS/password-manager autofill", () => {
     expect(usernameInput).toBeInTheDocument();
     expect(usernameInput).toHaveAttribute("type", "email");
     expect(usernameInput).toHaveValue("user@example.com");
+  });
+});
+
+describe("Login page access-request form", () => {
+  beforeEach(() => {
+    jest.mocked(fetchWithAuth).mockReset();
+  });
+
+  it("shows Failed to fetch admin approvers only once", async () => {
+    jest
+      .mocked(fetchWithAuth)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ hasPassword: false }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ next: "request-approval" }),
+      } as Response);
+
+    render(<Login siteConfig={mockSiteConfig} contactEmail="support@example.com" />);
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Email Address" }), {
+      target: { value: "new.person@example.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    const messages = await waitFor(() => screen.getAllByText("Failed to fetch admin approvers"));
+    expect(messages).toHaveLength(1);
   });
 });
 

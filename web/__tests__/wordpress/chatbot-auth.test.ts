@@ -358,7 +358,10 @@ describe("chatbot-auth.js", () => {
       htmlError = error as Error;
     }
     expect(htmlError).toBeDefined();
-    expect(htmlError?.message).toMatch(/could not reach WordPress/i);
+    expect(htmlError?.name).toBe("ChatbotTokenEndpointBlockedError");
+    expect((htmlError as Error & { code?: string }).code).toBe("token_endpoint_blocked");
+    expect(htmlError?.message).toBe("The chatbot is temporarily unavailable. Please try again later.");
+    expect(htmlError?.message).not.toMatch(/could not reach WordPress/i);
     expect(htmlError?.message).not.toMatch(/security token/i);
 
     const log = tokenFailureLog(context.console.error);

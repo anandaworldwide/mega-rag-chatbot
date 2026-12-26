@@ -164,3 +164,48 @@ python:
       are loaded.
     review_by: "2027-01-05"
     mitigation: "Dormant reranking subgraph; not reachable in production."
+
+node:
+  # npm advisory ids from `npm audit` `via[].source`. Nightly fail-level is high.
+  # 1254456 and 1254538 are high. The four moderate ids share the same constraint.
+  - id: "1254456"
+    package: domutils
+    reason: &domutils_cheerio_reason >-
+      The only patched release is domutils 4.1.2. High: GHSA-42h4-gpjh-8xhf /
+      CVE-2026-145165 and GHSA-67qx-9g9r-35qr / CVE-2026-145164. juice 11.1.1
+      pins cheerio 1.0.0. Cheerio 1.2.0 still depends on domutils ^3.2.2. A
+      root override to 4.1.2 breaks juice (`adapter.isTag is not a function`
+      in css-select 5). An extra override to css-select 7.0.0 also breaks juice
+      (`_compileToken is not a function` in cheerio-select 2.1.0). npm suggests
+      juice 8.1.0, which is a forbidden major downgrade. juice 12 still uses
+      cheerio 1.2.0. Cheerio GitHub main uses the 4.x stack, but npm has no new
+      cheerio or cheerio-select release.
+    review_by: "2027-01-22"
+    mitigation: &domutils_cheerio_mitigation >-
+      juice runs on admin newsletter HTML in processNewsletterBatch only.
+      End users do not supply this HTML.
+  - id: "1254538"
+    package: domutils
+    reason: *domutils_cheerio_reason
+    review_by: "2027-01-22"
+    mitigation: *domutils_cheerio_mitigation
+  - id: "1254457"
+    package: domutils
+    reason: *domutils_cheerio_reason
+    review_by: "2027-01-22"
+    mitigation: *domutils_cheerio_mitigation
+  - id: "1254458"
+    package: domutils
+    reason: *domutils_cheerio_reason
+    review_by: "2027-01-22"
+    mitigation: *domutils_cheerio_mitigation
+  - id: "1254459"
+    package: domutils
+    reason: *domutils_cheerio_reason
+    review_by: "2027-01-22"
+    mitigation: *domutils_cheerio_mitigation
+  - id: "1254460"
+    package: domutils
+    reason: *domutils_cheerio_reason
+    review_by: "2027-01-22"
+    mitigation: *domutils_cheerio_mitigation

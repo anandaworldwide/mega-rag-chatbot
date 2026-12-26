@@ -2,12 +2,26 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import time
 from collections.abc import Callable
 from typing import Any
 
 import requests
+
+WIKI_API_KEY_ENV = "NOTION_WIKI_API_KEY"
+MISSING_WIKI_API_KEY_MESSAGE = "NOTION_WIKI_API_KEY is not set. Sync did not start."
+
+
+def require_wiki_api_key(raw: str | None = None) -> str:
+    """Return the Notion wiki token. Exit if it is missing or blank."""
+    token = (raw if raw is not None else os.environ.get(WIKI_API_KEY_ENV, "")).strip()
+    if not token:
+        raise SystemExit(MISSING_WIKI_API_KEY_MESSAGE)
+    return token
+
 
 NOTION_VERSION = "2022-06-28"
 NOTION_API_BASE = "https://api.notion.com/v1"
@@ -28,10 +42,12 @@ class NotionWikiError(RuntimeError):
         *,
         status_code: int | None = None,
         transient: bool = False,
+        api_message: str = "",
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.transient = transient
+        self.api_message = api_message
 
 
 # Timeouts and dropped connections. Retry these. Do not retry a bad token.
@@ -148,6 +164,7 @@ class NotionWikiClient:
                 raise NotionWikiError(
                     f"Notion API {last_status} for {path}: {detail}",
                     status_code=last_status,
+                    api_message=_notion_error_body(response),
                 )
             try:
                 payload = response.json()
@@ -194,3 +211,17 @@ class NotionWikiClient:
 def _response_text(response: Any) -> str:
     text = getattr(response, "text", "")
     return text if isinstance(text, str) else ""
+
+
+def _notion_error_body(response: Any) -> str:
+    """Return the Notion error message. Do not include the request path."""
+    text = _response_text(response)
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return text.strip()
+    if isinstance(payload, dict):
+        message = payload.get("message")
+        if isinstance(message, str) and message.strip():
+            return message.strip()
+    return text.strip()

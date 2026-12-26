@@ -23,6 +23,7 @@ import { withApiMiddleware } from "@/utils/server/apiMiddleware";
 import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
 import { JWT_SIGN_OPTIONS } from "@/utils/server/jwtUtils";
 import { sendOpsAlert } from "@/utils/server/emailOps";
+import { backend5xxOpsAlert } from "@/utils/server/chatOpsAlertCopy";
 import { buildTokenServiceFailureResponse } from "@/utils/server/tokenServiceErrors";
 
 /**
@@ -148,13 +149,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     // Log errors for server-side debugging but avoid exposing details to clients
     console.error("Error generating token:", error);
     const err = error instanceof Error ? error : new Error(String(error));
+    const failure = buildTokenServiceFailureResponse(error);
+    const ops = backend5xxOpsAlert(failure.status, "/api/get-token");
     sendOpsAlert(
-      "/api/get-token failure",
-      `External token issuance failed: ${err.message}`,
+      ops.subject,
+      ops.body,
       {
-        error: err,
-        stack: err.stack,
-        context: { endpoint: "/api/get-token" },
+        context: { endpoint: "/api/get-token", httpStatus: failure.status },
       },
       {
         throttleKey: `get-token:${(err as NodeJS.ErrnoException).code || err.name}`,
@@ -163,7 +164,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     ).catch((alertError) => {
       console.error("Failed to send get-token ops alert:", alertError);
     });
-    const failure = buildTokenServiceFailureResponse(error);
     res.status(failure.status).json(failure.body);
   }
 }

@@ -45,4 +45,13 @@ describe("authConfig answers list access", () => {
     expect(isPublicEndpoint("/api/clone-conversation", "POST", noLoginConfig)).toBe(true);
     expect(isPublicEndpoint("/api/clone-conversation", "POST", loginConfig)).toBe(true);
   });
+
+  it("treats logged-out access-request admin APIs as public", () => {
+    expect(PUBLIC_PATHS.alwaysPublicApis).toContain("/api/admin/approvers");
+    expect(PUBLIC_PATHS.alwaysPublicApis).toContain("/api/admin/requestApproval");
+    expect(isPublicEndpoint("/api/admin/approvers", "GET", loginConfig)).toBe(true);
+    expect(isPublicEndpoint("/api/admin/requestApproval", "POST", loginConfig)).toBe(true);
+    expect(isPublicEndpoint("/api/admin/pendingRequests", "GET", loginConfig)).toBe(false);
+    expect(isPublicEndpoint("/api/admin/addUser", "POST", loginConfig)).toBe(false);
+  });
 });

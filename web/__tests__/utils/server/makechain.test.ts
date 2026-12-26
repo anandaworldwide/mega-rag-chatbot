@@ -5004,7 +5004,7 @@ describe("runStandardRetrieval library allocation", () => {
     "The Bhaktan Files",
     "ananda.org",
     "Crystal Clarity",
-    { name: "Ananda Family Wiki", accessEmailsEnv: "WIKI_LIBRARY_EMAILS" },
+    { name: "Ananda Family Wiki" },
   ];
 
   function mockRetriever() {

@@ -167,6 +167,55 @@ describe("/api/web-token", () => {
     expect(sendOpsAlert).toHaveBeenCalled();
   });
 
+  it("sends a backend 5xx ops email without poisoned secrets or question text", async () => {
+    process.env.SITE_ID = "test-public";
+    process.env.VERCEL_PROJECT_PRODUCTION_URL = "https://vivek.example.test";
+    delete process.env.NEXT_PUBLIC_BASE_URL;
+    delete process.env.VERCEL_URL;
+
+    const teamUuid = "9bd216ec-d39a-4422-81a3-5a0f430a2d56";
+    const fakeKey = "sk-live-AAAABBBBCCCCDDDD1111222233334444";
+    const question = "How do I meditate?";
+    const bcc = "Bcc: evil@example.com";
+    const stack = "Error: token sign\n    at jwt.sign (web-token.ts:157:19)";
+    const poisoned = new Error(`JWT failed ${teamUuid} ${fakeKey} ${question}\r\n${bcc}`);
+    poisoned.stack = stack;
+
+    (jwt.sign as jest.Mock).mockImplementationOnce(() => {
+      throw poisoned;
+    });
+
+    await handler(req as NextApiRequest, res as NextApiResponse);
+
+    expect(sendOpsAlert).toHaveBeenCalled();
+    const [subject, body, details] = (sendOpsAlert as jest.Mock).mock.calls[0];
+    const contextBlock = JSON.stringify(details?.context ?? {});
+    const mail = `${subject}\n${body}\n${contextBlock}`;
+
+    expect(subject).toBe("backend 5xx (HTTP 500, /api/web-token)");
+    expect(body).toContain("Failure type: backend 5xx (HTTP 500, /api/web-token)");
+    expect(body).toContain("Site: test-public (vivek.example.test)");
+    expect(body).toMatch(/Time \(UTC\): \d{4}-\d{2}-\d{2}T/);
+    expect(body).toContain("Next step: Check the Vercel logs for /api/web-token at this time.");
+    expect(details).toEqual(
+      expect.objectContaining({
+        context: {
+          endpoint: "/api/web-token",
+          stage: "sign",
+          httpStatus: 500,
+        },
+      })
+    );
+    expect(details).not.toHaveProperty("error");
+    expect(details).not.toHaveProperty("stack");
+    expect(mail).not.toContain(teamUuid);
+    expect(mail).not.toContain(fakeKey);
+    expect(mail).not.toContain(question);
+    expect(mail).not.toContain(bcc);
+    expect(mail).not.toContain("evil@example.com");
+    expect(mail).not.toContain(stack);
+  });
+
   // New tests for authentication validation
 
   it("should not validate authentication when login is not required", async () => {

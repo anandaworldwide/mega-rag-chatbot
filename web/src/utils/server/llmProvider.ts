@@ -1,6 +1,9 @@
 import { ChatOpenAI } from "@langchain/openai";
 import { ChatAnthropic } from "@langchain/anthropic";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { isAnthropicModel, isGrokModel } from "@/utils/server/llmModelIds";
+
+export { isAnthropicModel, isGrokModel };
 
 export type ChatModelOptions = {
   model: string;
@@ -34,14 +37,6 @@ const ANTHROPIC_NO_SAMPLING_PREFIXES = [
   "claude-opus-4-7",
   "claude-opus-4-8",
 ] as const;
-
-export function isAnthropicModel(model: string): boolean {
-  return model.toLowerCase().startsWith("claude");
-}
-
-export function isGrokModel(model: string): boolean {
-  return model.toLowerCase().startsWith("grok");
-}
 
 export function anthropicSupportsSamplingTemperature(model: string): boolean {
   const normalized = model.toLowerCase();

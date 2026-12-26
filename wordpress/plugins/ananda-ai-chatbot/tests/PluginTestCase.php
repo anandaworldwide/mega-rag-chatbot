@@ -20,6 +20,13 @@ abstract class PluginTestCase extends TestCase {
     /** @var int */
     protected $wpMailCalls = 0;
 
+    /** @var array{to:mixed,subject:string,body:string} */
+    protected $wpMailLast = array(
+        'to' => null,
+        'subject' => '',
+        'body' => '',
+    );
+
     /** @var int */
     protected $nocacheHeadersCalls = 0;
 
@@ -30,6 +37,11 @@ abstract class PluginTestCase extends TestCase {
         $this->localizedScripts = array();
         $this->transients = array();
         $this->wpMailCalls = 0;
+        $this->wpMailLast = array(
+            'to' => null,
+            'subject' => '',
+            'body' => '',
+        );
         $this->nocacheHeadersCalls = 0;
         $GLOBALS['ananda_get_api_token_calls'] = 0;
         $GLOBALS['ananda_get_api_token_result'] = 'header.payload.signature';
@@ -143,8 +155,19 @@ abstract class PluginTestCase extends TestCase {
             return true;
         });
 
-        Functions\when('wp_mail')->alias(static function () use ($case) {
+        Functions\when('is_email')->alias(static function ($email) {
+            return is_string($email) && filter_var($email, FILTER_VALIDATE_EMAIL) !== false;
+        });
+        Functions\when('sanitize_email')->alias(static function ($email) {
+            return is_string($email) ? $email : '';
+        });
+        Functions\when('wp_mail')->alias(static function ($to, $subject, $body, $headers = array()) use ($case) {
             $case->wpMailCalls++;
+            $case->wpMailLast = array(
+                'to' => $to,
+                'subject' => (string) $subject,
+                'body' => (string) $body,
+            );
             return true;
         });
         Functions\when('nocache_headers')->alias(static function () use ($case) {

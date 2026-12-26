@@ -83,6 +83,15 @@ describe("Admin UI · Edit User page", () => {
 
   const mockProfileResponse = () => createJsonResponse({ role: "superuser" });
 
+  const emailSiteConfig = {
+    siteId: "test",
+    requireLogin: true,
+    enableOnboardingEmails: true,
+    enableReengagementEmails: true,
+    enableSpecialDayEmails: true,
+    enableNpsSurveyEmail: true,
+  } as any;
+
   const buildUserResponse = (overrides: Partial<typeof defaultUser> = {}, init?: ResponseInit) =>
     createJsonResponse(
       {
@@ -206,5 +215,145 @@ describe("Admin UI · Edit User page", () => {
     expect(await screen.findByDisplayValue("user@example.com")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(mockRouter.push).toHaveBeenCalledWith("/admin");
+  });
+
+  it("renders site-config email preference checkboxes instead of the legacy newsletter checkbox", async () => {
+    mockFetchWithAuth.mockResolvedValueOnce(mockProfileResponse()).mockResolvedValueOnce(
+      buildUserResponse({
+        emailPreferences: {
+          newsletters: true,
+          onboarding: false,
+          reengagement: true,
+          specialDay: true,
+          nps: true,
+        },
+      } as any)
+    );
+
+    render(<EditUserPage siteConfig={emailSiteConfig} />);
+
+    expect(await screen.findByLabelText("Newsletter updates")).toBeInTheDocument();
+    expect(screen.getByLabelText("Getting started tips")).toBeInTheDocument();
+    expect(screen.getByLabelText("Return reminders")).toBeInTheDocument();
+    expect(screen.getByLabelText("Special occasions")).toBeInTheDocument();
+    expect(screen.getByLabelText("Feedback surveys")).toBeInTheDocument();
+    expect(screen.queryByText("Newsletter subscription")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Getting started tips")).not.toBeChecked();
+  });
+
+  it("hides email types that site config disables", async () => {
+    mockFetchWithAuth.mockResolvedValueOnce(mockProfileResponse()).mockResolvedValueOnce(buildUserResponse());
+
+    render(
+      <EditUserPage
+        siteConfig={
+          {
+            siteId: "test",
+            requireLogin: true,
+            enableOnboardingEmails: false,
+            enableReengagementEmails: true,
+            enableSpecialDayEmails: false,
+            enableNpsSurveyEmail: false,
+          } as any
+        }
+      />
+    );
+
+    expect(await screen.findByLabelText("Newsletter updates")).toBeInTheDocument();
+    expect(screen.getByLabelText("Return reminders")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Getting started tips")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Special occasions")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Feedback surveys")).not.toBeInTheDocument();
+  });
+
+  it("saves emailPreferences from the site-config checkboxes", async () => {
+    mockFetchWithAuth
+      .mockResolvedValueOnce(mockProfileResponse())
+      .mockResolvedValueOnce(
+        buildUserResponse({
+          emailPreferences: {
+            newsletters: true,
+            onboarding: true,
+            reengagement: true,
+            specialDay: true,
+            nps: true,
+          },
+        } as any)
+      )
+      .mockResolvedValueOnce(
+        buildUserResponse({
+          emailPreferences: {
+            newsletters: true,
+            onboarding: false,
+            reengagement: true,
+            specialDay: true,
+            nps: true,
+          },
+        } as any)
+      );
+
+    render(<EditUserPage siteConfig={emailSiteConfig} />);
+    expect(await screen.findByLabelText("Getting started tips")).toBeChecked();
+
+    fireEvent.click(screen.getByLabelText("Getting started tips"));
+    fireEvent.click(screen.getByRole("button", { name: /Save Changes/ }));
+
+    await waitFor(() => {
+      expect(mockFetchWithAuth).toHaveBeenCalledWith(
+        "/api/admin/users/user%40example.com",
+        expect.objectContaining({ method: "PATCH" })
+      );
+    });
+
+    const patchCall = mockFetchWithAuth.mock.calls.find((call) => call[1]?.method === "PATCH");
+    expect(patchCall).toBeDefined();
+    const body = JSON.parse((patchCall?.[1] as RequestInit).body as string);
+    expect(body.emailPreferences).toEqual({
+      newsletters: true,
+      onboarding: false,
+      reengagement: true,
+      specialDay: true,
+      nps: true,
+    });
+    expect(body.newsletterSubscribed).toBeUndefined();
+  });
+
+  it("uses enabledEmailTypes from the admin user API when present", async () => {
+    mockFetchWithAuth.mockResolvedValueOnce(mockProfileResponse()).mockResolvedValueOnce(
+      createJsonResponse({
+        user: {
+          ...defaultUser,
+          emailPreferences: {
+            newsletters: false,
+            onboarding: true,
+            reengagement: true,
+            specialDay: true,
+            nps: true,
+          },
+        },
+        enabledEmailTypes: ["newsletters", "nps"],
+      })
+    );
+
+    render(<EditUserPage siteConfig={emailSiteConfig} />);
+
+    expect(await screen.findByLabelText("Newsletter updates")).not.toBeChecked();
+    expect(screen.getByLabelText("Feedback surveys")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Getting started tips")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Return reminders")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Special occasions")).not.toBeInTheDocument();
+  });
+
+  it("loads the newsletters checkbox from legacy newsletterSubscribed", async () => {
+    mockFetchWithAuth.mockResolvedValueOnce(mockProfileResponse()).mockResolvedValueOnce(
+      buildUserResponse({
+        newsletterSubscribed: false,
+      } as any)
+    );
+
+    render(<EditUserPage siteConfig={emailSiteConfig} />);
+
+    expect(await screen.findByLabelText("Newsletter updates")).not.toBeChecked();
+    expect(screen.getByLabelText("Getting started tips")).toBeChecked();
   });
 });

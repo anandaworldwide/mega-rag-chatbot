@@ -37,6 +37,9 @@ jest.mock("@/services/firebase", () => ({
   db: {
     collection: jest.fn(() => ({
       doc: jest.fn(() => ({})),
+      where: jest.fn(() => ({
+        where: jest.fn(() => ({})),
+      })),
     })),
   },
 }));
@@ -57,6 +60,7 @@ jest.mock("@/utils/server/apiMiddleware", () => ({
 jest.mock("@/utils/server/firestoreRetryUtils", () => ({
   firestoreSet: jest.fn(),
   firestoreGet: jest.fn(),
+  firestoreQueryGet: jest.fn(),
 }));
 
 jest.mock("@/utils/server/auditLog", () => ({
@@ -106,6 +110,12 @@ jest.mock("@aws-sdk/client-ses", () => {
   };
 });
 
+const APPROVER_DOCS = [
+  { id: "admin@example.com", data: () => ({ isApprover: true, role: "admin" }) },
+  { id: "admin1@example.com", data: () => ({ isApprover: true, role: "admin" }) },
+  { id: "admin2@example.com", data: () => ({ isApprover: true, role: "superuser" }) },
+];
+
 describe("/api/admin/requestApproval", () => {
   const firestoreRetryUtils = jest.requireMock("@/utils/server/firestoreRetryUtils");
   const { genericRateLimiter } = jest.requireMock("@/utils/server/genericRateLimiter");
@@ -124,6 +134,7 @@ describe("/api/admin/requestApproval", () => {
     // Reset mock implementations to defaults (clearAllMocks only clears call history)
     isEmailDomainWhitelisted.mockResolvedValue(false);
     blacklistMod.isEmailBlacklisted.mockResolvedValue(false);
+    firestoreRetryUtils.firestoreQueryGet.mockResolvedValue({ docs: APPROVER_DOCS });
     loadSiteConfig.loadSiteConfig.mockResolvedValue({ siteId: "ananda", requireLogin: true, shortname: "Luca" });
 
     // Set required environment variables
@@ -167,7 +178,11 @@ describe("/api/admin/requestApproval", () => {
 
   it("returns 403 when requireLogin is false", async () => {
     genericRateLimiter.mockResolvedValue(true);
-    loadSiteConfig.loadSiteConfig.mockResolvedValue({ siteId: "crystal", requireLogin: false, shortname: "Library Magic" });
+    loadSiteConfig.loadSiteConfig.mockResolvedValue({
+      siteId: "crystal",
+      requireLogin: false,
+      shortname: "Library Magic",
+    });
 
     const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
       method: "POST",
@@ -224,6 +239,105 @@ describe("/api/admin/requestApproval", () => {
 
     expect(res.statusCode).toBe(200);
     expect(res._getJSONData().message).toBe("Approval request submitted successfully");
+  });
+
+  it("returns 400 and sends no email when adminEmail is not an approver", async () => {
+    const mockSend = jest.requireMock("@aws-sdk/client-ses").mockSend;
+    const { createEmailParams } = jest.requireMock("@/utils/server/emailTemplates");
+    const mockGet = jest.fn().mockResolvedValue({ empty: true, docs: [] });
+    const mockWhere: any = jest.fn(() => ({
+      where: mockWhere,
+      limit: jest.fn(() => ({
+        get: mockGet,
+      })),
+    }));
+    const mockDoc = jest.fn(() => ({}));
+    const mockCollection = jest.fn(() => ({
+      doc: mockDoc,
+      where: mockWhere,
+    }));
+
+    genericRateLimiter.mockResolvedValue(true);
+    firestoreRetryUtils.firestoreQueryGet.mockResolvedValue({ docs: APPROVER_DOCS });
+
+    const { db } = jest.requireMock("@/services/firebase");
+    db.collection = mockCollection;
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "POST",
+      body: {
+        requesterEmail: "requester@example.com",
+        requesterName: "Test Requester",
+        adminEmail: "not-an-approver@example.com",
+        adminName: "Fake Admin",
+        adminLocation: "Test City, CA",
+      },
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(400);
+    expect(res._getJSONData()).toEqual({ error: "Selected admin is not an approver for this site" });
+    expect(firestoreRetryUtils.firestoreSet).not.toHaveBeenCalled();
+    expect(createEmailParams).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(sendActivationEmail).not.toHaveBeenCalled();
+  });
+
+  it("sends the New Access Request email to the stored approver address", async () => {
+    const { createEmailParams } = jest.requireMock("@/utils/server/emailTemplates");
+    const mockGet = jest.fn().mockResolvedValue({ empty: true, docs: [] });
+    const mockWhere: any = jest.fn(() => ({
+      where: mockWhere,
+      limit: jest.fn(() => ({
+        get: mockGet,
+      })),
+    }));
+    const mockDoc = jest.fn(() => ({}));
+    const mockCollection = jest.fn(() => ({
+      doc: mockDoc,
+      where: mockWhere,
+    }));
+
+    genericRateLimiter.mockResolvedValue(true);
+    firestoreRetryUtils.firestoreSet.mockResolvedValue(undefined);
+    writeAuditLog.mockResolvedValue(undefined);
+    firestoreRetryUtils.firestoreQueryGet.mockResolvedValue({
+      docs: [{ id: "admin@example.com", data: () => ({ isApprover: true, role: "admin" }) }],
+    });
+
+    const { db } = jest.requireMock("@/services/firebase");
+    db.collection = mockCollection;
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "POST",
+      body: {
+        requesterEmail: "requester@example.com",
+        requesterName: "Test Requester",
+        adminEmail: "Admin@Example.com",
+        adminName: "Test Admin",
+        adminLocation: "Test City, CA",
+      },
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    const toAddresses = createEmailParams.mock.calls.map((call: unknown[]) => call[1]);
+    expect(toAddresses).toContain("admin@example.com");
+    expect(toAddresses).not.toContain("Admin@Example.com");
+    expect(createEmailParams).toHaveBeenCalledWith(
+      expect.anything(),
+      "admin@example.com",
+      expect.stringContaining("Access Request"),
+      expect.anything()
+    );
+    expect(firestoreRetryUtils.firestoreSet).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ adminEmail: "admin@example.com" }),
+      undefined,
+      "create admin approval request"
+    );
   });
 
   it("should return 400 for missing requester email", async () => {
@@ -546,10 +660,16 @@ describe("/api/admin/requestApproval", () => {
 
     expect(createEmailParams).toHaveBeenCalled();
     const htmlBodies = createEmailParams.mock.results
-      .map((result: { value?: { Message?: { Body?: { Html?: { Data?: string } } } } }) => result.value?.Message?.Body?.Html?.Data)
+      .map(
+        (result: { value?: { Message?: { Body?: { Html?: { Data?: string } } } } }) =>
+          result.value?.Message?.Body?.Html?.Data
+      )
       .filter(Boolean) as string[];
     const textBodies = createEmailParams.mock.results
-      .map((result: { value?: { Message?: { Body?: { Text?: { Data?: string } } } } }) => result.value?.Message?.Body?.Text?.Data)
+      .map(
+        (result: { value?: { Message?: { Body?: { Text?: { Data?: string } } } } }) =>
+          result.value?.Message?.Body?.Text?.Data
+      )
       .filter(Boolean) as string[];
 
     const combinedHtml = htmlBodies.join("\n");
@@ -760,9 +880,16 @@ describe("/api/admin/requestApproval", () => {
         get: mockGet,
       })),
     }));
-    const mockCollection = jest.fn(() => ({
-      where: mockWhere,
-    }));
+    const mockCollection = jest.fn((collectionName: string) => {
+      if (collectionName === "users") {
+        return {
+          where: jest.fn(() => ({
+            where: jest.fn(() => ({})),
+          })),
+        };
+      }
+      return { where: mockWhere };
+    });
 
     genericRateLimiter.mockResolvedValue(true);
     loadSiteConfig.loadSiteConfig.mockResolvedValue({ siteId: "ananda", requireLogin: true });
@@ -924,9 +1051,16 @@ describe("/api/admin/requestApproval", () => {
       };
     });
 
-    const mockCollection = jest.fn(() => ({
-      where: mockWhere,
-    }));
+    const mockCollection = jest.fn((collectionName: string) => {
+      if (collectionName === "users") {
+        return {
+          where: jest.fn(() => ({
+            where: jest.fn(() => ({})),
+          })),
+        };
+      }
+      return { where: mockWhere };
+    });
 
     genericRateLimiter.mockResolvedValue(true);
     loadSiteConfig.loadSiteConfig.mockResolvedValue({ siteId: "ananda", requireLogin: true });
@@ -1083,9 +1217,16 @@ describe("/api/admin/requestApproval", () => {
       };
     });
 
-    const mockCollection = jest.fn(() => ({
-      where: mockWhere,
-    }));
+    const mockCollection = jest.fn((collectionName: string) => {
+      if (collectionName === "users") {
+        return {
+          where: jest.fn(() => ({
+            where: jest.fn(() => ({})),
+          })),
+        };
+      }
+      return { where: mockWhere };
+    });
 
     genericRateLimiter.mockResolvedValue(true);
     loadSiteConfig.loadSiteConfig.mockResolvedValue({ siteId: "ananda", requireLogin: true });
@@ -1148,10 +1289,16 @@ describe("/api/admin/requestApproval", () => {
         if (collectionName === "users") {
           return {
             doc: mockDoc,
+            where: jest.fn(() => ({
+              where: jest.fn(() => ({})),
+            })),
           };
         }
         return {
           doc: jest.fn(() => ({})),
+          where: jest.fn(() => ({
+            where: jest.fn(() => ({})),
+          })),
         };
       });
       db.collection = mockCollection;
@@ -1214,6 +1361,9 @@ describe("/api/admin/requestApproval", () => {
       const mockDoc = jest.fn(() => mockDocRef);
       const mockCollection = jest.fn(() => ({
         doc: mockDoc,
+        where: jest.fn(() => ({
+          where: jest.fn(() => ({})),
+        })),
       }));
       db.collection = mockCollection;
 
@@ -1262,6 +1412,9 @@ describe("/api/admin/requestApproval", () => {
       const mockDoc = jest.fn(() => mockDocRef);
       const mockCollection = jest.fn(() => ({
         doc: mockDoc,
+        where: jest.fn(() => ({
+          where: jest.fn(() => ({})),
+        })),
       }));
       db.collection = mockCollection;
 

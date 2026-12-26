@@ -372,11 +372,55 @@ State is `ingestion/state/notion-wiki/ananda.json`. The next run updates a page 
 
 The command also saves local progress after each page. Resume a stopped run with `--continue`. The command prints that command when it stops on an unexpected error.
 
+A 404 on any configured wiki root keeps Pinecone deletes off for the run. Notion returns 404 for a deleted page and for a page the integration can no longer share. A run also keeps deletes off when planned deletes exceed `max(25, int(stored_pages * 0.05))`. Upserts still run. Pass `--allow-large-delete` to apply a large delete on purpose. When deletes stay off, S3 state keeps the previous timestamps for those pages. The next run can still delete them, and a restored root does not re-embed an unchanged subtree.
+
 `--rechunk` reads page ids from the S3 state file. It reads each of those pages from Notion. The command uses only those page ids. It upserts every page. The command upserts a page when `last_edited_time` is the same. A stopped `--rechunk` command starts again with `--continue`.
 
 This command does not publish the title catalog. Images, files, and embeds are skipped. A page with no body text is skipped. A title, a status, or an assignee is not body text. Text in the page body, or in a text property, is ingested. Child pages of an empty page are still read.
 
-Chat shows this library only to emails in the env var named by `accessEmailsEnv` on that library in `config.json`. The wiki library uses `WIKI_LIBRARY_EMAILS`. Set that variable in `.env.ananda` and on the Luca web deployment. An empty value hides the library from every user. A library without `accessEmailsEnv` stays open. Add an email, then reload the chat page.
+The Ananda Family Wiki is open to every signed-in Luca user.
+
+### VM sync every 3 hours
+
+The crawler VM runs this sync every 3 hours at minute 30. The unit files live in
+[`data_ingestion/crawler/deploy/vm/`](../data_ingestion/crawler/deploy/vm/). A human copies them onto the VM. See
+[`data_ingestion/crawler/deploy/vm/README.md`](../data_ingestion/crawler/deploy/vm/README.md).
+
+The timer fires every 3 hours at minute 30 in America/Los_Angeles (Pacific Time): 00:30, 03:30, 06:30, 09:30, 12:30, 15:30, 18:30, and 21:30 PT. `TimeoutStartSec=5400` (90 minutes) stops a long run. `ExecStopPost` then runs `docker rm -f` on the `wiki-sync-run` container only when `SERVICE_RESULT=timeout`. A busy-lock exit does not remove a live manual run. The wrapper trap also removes only the container that process started. Backup is 03:15 PT. The crawler window starts at 07:00 PT.
+The daily report is 08:00 PT.
+`Persistent=true` runs a missed fire after boot.
+
+The wrapper reads `/srv/ananda-crawler/env/.env.ananda`. Set `NOTION_WIKI_API_KEY` in that file. A missing or empty key  <!-- pragma: allowlist secret -->
+prints `NOTION_WIKI_API_KEY is not set. Sync did not start.` and exits before Docker starts.
+
+The wrapper takes `/srv/ananda-crawler/wiki-sync.lock` with flock. A timer run and a manual run cannot overlap.  <!-- pragma: allowlist secret -->
+The lock makes a late run skip. It does not stack.
+
+Pinecone deletes stay off when any configured wiki root returns 404. Notion uses 404 for a deleted page and for a page the integration can no longer share. A root 404 must not wipe that subtree.
+
+A run also keeps deletes off when the planned delete count exceeds `max(25, int(stored_pages * 0.05))`. Upserts still run. Pass `--allow-large-delete` on `ingest_cli.py notion` or `sync_notion_wiki.py` to apply a large delete on purpose. When deletes stay off, S3 state keeps the previous timestamps for those pages.
+
+After each completed run the wrapper writes `/srv/ananda-crawler/wiki-sync-status.json`.  <!-- pragma: allowlist secret -->
+The file stores last success time, recent failure times, last run status, and a `key_missing` flag. It does not store secrets. The daily report reads this file through the existing `/srv/ananda-crawler:/app/data` mount.  <!-- pragma: allowlist secret -->
+A missing file prints `Wiki sync: not installed` and does not mark the report unhealthy. No success in the last 8 hours, or a missing key on the last run, marks the report UNHEALTHY. The email subject and a top alert block then state the wiki sync reason. Unhealthy reports send on any day.
+
+```bash
+sudo -u ubuntu /usr/local/bin/ananda-wiki-sync.sh  # pragma: allowlist secret
+sudo systemctl start ananda-wiki-sync.service  # pragma: allowlist secret
+```
+
+The Docker image is `ananda-crawler:latest`. Rebuild it after this commit. The image then holds `data_ingestion/notion/`  <!-- pragma: allowlist secret -->
+(including `wiki_roots.json`) and `crawler/bin/sync_notion_wiki.py`. The image does not hold `ingest_cli.py`. That CLI
+imports audio, YouTube, library, and Crystal at import time.
+
+Check install:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now ananda-wiki-sync.timer  # pragma: allowlist secret
+systemctl list-timers 'ananda-wiki-sync*'  # pragma: allowlist secret
+journalctl -u ananda-wiki-sync.service -n 50 --no-pager  # pragma: allowlist secret
+```
 
 ## Disk backup of S3
 

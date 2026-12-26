@@ -12,6 +12,9 @@ function aichatbot_error_email_field_max_lengths() {
         'user_agent' => 300,
         'current_url' => 500,
         'timestamp' => 80,
+        'http_status' => 10,
+        'content_type' => 100,
+        'route' => 120,
     );
 }
 
@@ -171,4 +174,152 @@ function aichatbot_error_email_client_ip($server = null, $trusted_proxies = null
 
 function aichatbot_error_email_rate_limit_key($ip) {
     return 'aichatbot_err_email_' . md5((string) $ip);
+}
+
+function aichatbot_ops_error_generic_type() {
+    return 'Unknown Error';
+}
+
+function aichatbot_ops_error_unknown_route() {
+    return 'unknown';
+}
+
+/**
+ * Failure types the widget can post. Any other value maps to the generic type.
+ *
+ * @return string[]
+ */
+function aichatbot_ops_error_types() {
+    return array(
+        'provider credit or quota exhausted',
+        'WordPress token endpoint blocked',
+        'backend 5xx',
+    );
+}
+
+/**
+ * Backend routes the widget can post. Any other value maps to "unknown".
+ *
+ * @return string[]
+ */
+function aichatbot_ops_error_routes() {
+    return array(
+        '/api/chat/v1',
+        '/api/get-token',
+        '/api/web-token',
+        '/api/vote',
+        '/api/submitNpsSurvey',
+    );
+}
+
+function aichatbot_ops_error_content_types() {
+    return array(
+        'text/html',
+        'text/plain',
+        'application/json',
+    );
+}
+
+function aichatbot_ops_error_next_step($type, $route) {
+    if ($type === 'provider credit or quota exhausted') {
+        return 'Add credits or raise the spending limit for the LLM provider.';
+    }
+    if ($type === 'WordPress token endpoint blocked') {
+        return 'Check Cloudflare WAF and security events for admin-ajax.php at this time.';
+    }
+    if ($type === 'backend 5xx') {
+        return 'Check the Vercel logs for ' . $route . ' at this time.';
+    }
+    return 'Investigate the error type and recent logs at this time.';
+}
+
+function aichatbot_ops_error_http_status($value) {
+    if (is_int($value) || is_float($value)) {
+        $status = (int) $value;
+    } elseif (is_string($value) && preg_match('/^[0-9]{3}$/', trim($value))) {
+        $status = (int) trim($value);
+    } else {
+        return '';
+    }
+    if ($status < 100 || $status > 599) {
+        return '';
+    }
+    return (string) $status;
+}
+
+/**
+ * Keep only allow-listed type, status, route, and content type.
+ * Time is always the server clock in UTC.
+ *
+ * @param array $fields Sanitized POST fields.
+ * @return array
+ */
+function aichatbot_normalize_ops_error_email_fields($fields) {
+    if (!is_array($fields)) {
+        $fields = array();
+    }
+    $type = isset($fields['error_type']) ? (string) $fields['error_type'] : '';
+    if (!in_array($type, aichatbot_ops_error_types(), true)) {
+        $fields['error_type'] = aichatbot_ops_error_generic_type();
+    }
+
+    $fields['http_status'] = aichatbot_ops_error_http_status($fields['http_status'] ?? '');
+
+    $route = isset($fields['route']) ? trim((string) $fields['route']) : '';
+    if (!in_array($route, aichatbot_ops_error_routes(), true)) {
+        $fields['route'] = aichatbot_ops_error_unknown_route();
+    }
+
+    $content = isset($fields['content_type']) ? strtolower(trim((string) $fields['content_type'])) : '';
+    $content = trim(explode(';', $content)[0]);
+    $fields['content_type'] = in_array($content, aichatbot_ops_error_content_types(), true) ? $content : '';
+
+    $fields['timestamp'] = gmdate('Y-m-d\TH:i:s') . '.000Z';
+
+    return $fields;
+}
+
+/**
+ * Ops-email subject and body for chatbot failures.
+ * Do not include question text, tokens, nonces, or cookies.
+ *
+ * @param array  $fields Sanitized POST fields.
+ * @param string $site_id Site id (WordPress uses "wordpress").
+ * @param string $host Site host.
+ * @return array{subject:string,body:string}
+ */
+function aichatbot_build_ops_error_email($fields, $site_id, $host) {
+    $fields = aichatbot_normalize_ops_error_email_fields($fields);
+    $type = $fields['error_type'];
+    $status = $fields['http_status'];
+    $content_type = $fields['content_type'];
+    $route = $fields['route'];
+    $time = $fields['timestamp'];
+
+    $failure = $type;
+    $details = array();
+    if ($status !== '') {
+        $details[] = 'HTTP ' . $status;
+    }
+    if ($content_type !== '') {
+        $details[] = $content_type;
+    }
+    if ($type === 'backend 5xx') {
+        $details[] = $route;
+    }
+    if ($details) {
+        $failure .= ' (' . implode(', ', $details) . ')';
+    }
+
+    $next = aichatbot_ops_error_next_step($type, $route);
+
+    $body = "Failure type: {$failure}\n";
+    $body .= 'Site: ' . $site_id . ' (' . $host . ")\n";
+    $body .= 'Time (UTC): ' . $time . "\n";
+    $body .= 'Next step: ' . $next . "\n";
+
+    return array(
+        'subject' => $failure,
+        'body' => $body,
+    );
 }

@@ -73,6 +73,25 @@ This directory contains automated CI/CD workflows for the Ananda Library Chatbot
 
 **Status:** This workflow reports hygiene failures. It does not replace Monorepo CI.
 
+### `login-happy-path-check.yml` - Login happy-path checks
+
+**Triggers:**
+
+- Daily at 16:00 UTC (08:00 PT in winter, 09:00 PT in summer)
+- Tuesday and Friday at 16:30 UTC (08:30 PT in winter, 09:30 PT in summer)
+- Manual trigger. The operator must choose a target. The default target is `preview`.
+
+**What it does:**
+
+- Daily job: logged-out GET `/api/admin/approvers`. The list must include the configured approver. The job sends no POST.
+- Full job: Playwright sign-in page check, unused test email, admin list, one access request, confirm `status: pending`, then Deny cleanup.
+- Scheduled runs execute for each site with `happyPathCheck.enabled` in `web/site-config/config.json`.
+- An enabled site needs `happyPathCheck.expectedApproverName` set to the full name of the expected approver.
+- A full check against a host that is not loopback is blocked unless GitHub Actions runs the job on a schedule (`GITHUB_ACTIONS=true` and `GITHUB_EVENT_NAME=schedule`). `LOGIN_CHECK_EVENT` has no effect.
+- A failure opens or updates a GitHub issue assigned to `mowliv`. A pass sends no notice.
+
+**Status:** The schedule is on after merge for sites whose configuration enables the check.
+
 ## Required Status Checks
 
 To configure required status checks in GitHub:
