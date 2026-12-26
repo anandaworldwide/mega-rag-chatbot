@@ -7,6 +7,15 @@ export interface StreamingResponseData {
   token?: string;
   /** Non-answer UI status; must not count toward TTFB / tokensStreamed */
   status?: "searching_locations" | "retrieving_more_sources";
+  /**
+   * A frame `{ replace: true, token }` sets the answer text to `token`.
+   * This field carries no `status`.
+   * Zero-leak rule: use `replace` only in the held case.
+   * The client must have no visible answer prose yet.
+   * Do not use `replace` to remove or change prose that the user already saw.
+   * This PR does not send `replace` from the server.
+   */
+  replace?: boolean;
   sourceDocs?: Document[];
   done?: boolean;
   error?: string;
