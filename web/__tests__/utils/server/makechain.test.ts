@@ -2274,6 +2274,12 @@ describe("makeChain", () => {
       mockClassify.mockImplementation((...args: unknown[]) =>
         jest.requireActual("@/utils/server/geographicLocationCheck").classifyGeographicLocation(...args)
       );
+      (getChatModel as unknown as jest.Mock).mockImplementation(() => ({
+        invoke: jest.fn().mockResolvedValue({ content: "Mock response" }),
+        stream: jest.fn().mockImplementation(() => mockChatOpenAIStream()),
+        bindTools: jest.fn().mockReturnThis(),
+        bind: jest.fn().mockReturnThis(),
+      }));
     });
 
     const geoCheckSiteConfig = {
@@ -2392,6 +2398,174 @@ describe("makeChain", () => {
 
       expect(mockRetriever.vectorStore.similaritySearchWithScore).toHaveBeenCalled();
       expect(sendData).not.toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
+    });
+
+    test("applies a true location check on a cached RAG retry", async () => {
+      mockClassify.mockResolvedValue({ isGeographicLocation: true, status: "ok" });
+      const sendData = jest.fn();
+      const bindTools = jest.fn().mockReturnThis();
+      (getChatModel as unknown as jest.Mock).mockImplementation(() => ({
+        invoke: jest.fn().mockResolvedValue({ content: "Mock response" }),
+        stream: jest.fn().mockImplementation(() => mockChatOpenAIStream()),
+        bindTools,
+        bind: jest.fn().mockReturnThis(),
+      }));
+      const cachedDocs = [
+        new Document({ pageContent: "cached library hit", metadata: { library: "library1" } }),
+      ];
+
+      await makeChain(
+        mockRetriever,
+        { model: "gpt-4o-mini", temperature: 0.7 },
+        2,
+        undefined,
+        sendData,
+        jest.fn(),
+        undefined,
+        false,
+        mockGeoTools,
+        mockRequest,
+        geoCheckSiteConfig,
+        "Where is the nearest center?",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { restatedQuestion: "Where is the nearest center?", documents: cachedDocs }
+      );
+
+      const retrievalSequence = getRetrievalSequenceFromMakeChain();
+      const result = await retrievalSequence.invoke({
+        question: "Where is the nearest center?",
+        chat_history: "",
+      });
+
+      expect(result.documents).toEqual([]);
+      expect(sendData).toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
+      expect(bindTools).toHaveBeenCalledWith(
+        expect.arrayContaining([expect.objectContaining({ name: "get_user_location" })])
+      );
+      expect(mockRetriever.vectorStore.similaritySearchWithScore).not.toHaveBeenCalled();
+    });
+
+    test("keeps cached documents when the location check is false", async () => {
+      mockClassify.mockResolvedValue({ isGeographicLocation: false, status: "ok" });
+      const sendData = jest.fn();
+      const bindTools = jest.fn().mockReturnThis();
+      (getChatModel as unknown as jest.Mock).mockImplementation(() => ({
+        invoke: jest.fn().mockResolvedValue({ content: "Mock response" }),
+        stream: jest.fn().mockImplementation(() => mockChatOpenAIStream()),
+        bindTools,
+        bind: jest.fn().mockReturnThis(),
+      }));
+      const cachedDocs = [
+        new Document({ pageContent: "cached library hit", metadata: { library: "library1" } }),
+      ];
+
+      await makeChain(
+        mockRetriever,
+        { model: "gpt-4o-mini", temperature: 0.7 },
+        2,
+        undefined,
+        sendData,
+        jest.fn(),
+        undefined,
+        false,
+        mockGeoTools,
+        mockRequest,
+        geoCheckSiteConfig,
+        "Where is the center within?",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { restatedQuestion: "Where is the center within?", documents: cachedDocs }
+      );
+
+      const retrievalSequence = getRetrievalSequenceFromMakeChain();
+      const result = await retrievalSequence.invoke({
+        question: "Where is the center within?",
+        chat_history: "",
+      });
+
+      expect(result.documents).toEqual(cachedDocs);
+      expect(sendData).not.toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
+      expect(bindTools).not.toHaveBeenCalledWith(
+        expect.arrayContaining([expect.objectContaining({ name: "get_user_location" })])
+      );
+      expect(mockRetriever.vectorStore.similaritySearchWithScore).not.toHaveBeenCalled();
+    });
+
+    test("keeps the geo path when retrieval throws and the check is true", async () => {
+      mockClassify.mockResolvedValue({ isGeographicLocation: true, status: "ok" });
+      const sendData = jest.fn();
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+      const error = jest.spyOn(console, "error").mockImplementation(() => undefined);
+      mockRetriever.vectorStore.similaritySearchWithScore = jest
+        .fn()
+        .mockRejectedValue(new Error("Pinecone down"));
+
+      await makeChain(
+        mockRetriever,
+        { model: "gpt-4o-mini", temperature: 0.7 },
+        2,
+        undefined,
+        sendData,
+        jest.fn(),
+        undefined,
+        false,
+        mockGeoTools,
+        mockRequest,
+        geoCheckSiteConfig,
+        "Where is the nearest center?"
+      );
+
+      const retrievalSequence = getRetrievalSequenceFromMakeChain();
+      const result = await retrievalSequence.invoke({
+        question: "Where is the nearest center?",
+        chat_history: "",
+      });
+
+      expect(result.documents).toEqual([]);
+      expect(sendData).toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
+      warn.mockRestore();
+      error.mockRestore();
+    });
+
+    test("rethrows a retrieval error when the location check is false", async () => {
+      mockClassify.mockResolvedValue({ isGeographicLocation: false, status: "ok" });
+      const error = jest.spyOn(console, "error").mockImplementation(() => undefined);
+      mockRetriever.vectorStore.similaritySearchWithScore = jest
+        .fn()
+        .mockRejectedValue(new Error("Pinecone down"));
+
+      await makeChain(
+        mockRetriever,
+        { model: "gpt-4o-mini", temperature: 0.7 },
+        2,
+        undefined,
+        jest.fn(),
+        jest.fn(),
+        undefined,
+        false,
+        mockGeoTools,
+        mockRequest,
+        geoCheckSiteConfig,
+        "Where is the nearest center?"
+      );
+
+      const retrievalSequence = getRetrievalSequenceFromMakeChain();
+      await expect(
+        retrievalSequence.invoke({
+          question: "Where is the nearest center?",
+          chat_history: "",
+        })
+      ).rejects.toThrow("Pinecone down");
+      error.mockRestore();
     });
 
     test("starts the location check before retrieval finishes", async () => {

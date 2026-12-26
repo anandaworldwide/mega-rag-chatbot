@@ -1088,11 +1088,39 @@ Error details: ${errorString}`,
       markSpanStart(timingMetrics, "retrieval");
       retrievalReturnedNoDocuments = false;
       try {
+      const applyConfirmedGeoPath = (): Document[] => {
+        confirmDeferredGeoPath?.();
+        retrievalReturnedNoDocuments = false;
+        if (sendData) {
+          sendData({ sourceDocs: [], isLocationQuery: true });
+        }
+        if (resolveDocs) {
+          resolveDocs([]);
+        }
+        if (timingMetrics) {
+          timingMetrics.retrievalMs = Date.now() - retrievalStart;
+        }
+        return [];
+      };
+
       if (cachedRag?.documents) {
+        const cachedDocuments = cachedRag.documents;
         if (timingMetrics) {
           timingMetrics.retrievalMs = 0;
         }
-        return cachedRag.documents;
+        const cachedLocationCheck = pendingLocationCheck;
+        pendingLocationCheck = null;
+        if (cachedLocationCheck) {
+          const { location, retrieved } = await runLocationCheckWithRetrieval(
+            cachedLocationCheck,
+            async () => cachedDocuments
+          );
+          if (location.isGeographicLocation) {
+            return applyConfirmedGeoPath();
+          }
+          return retrieved;
+        }
+        return cachedDocuments;
       }
 
       const locationCheckPromise = pendingLocationCheck;
@@ -1370,18 +1398,7 @@ Error details: ${errorString}`,
           () => retrieveLibraryDocuments(false)
         );
         if (location.isGeographicLocation) {
-          confirmDeferredGeoPath?.();
-          retrievalReturnedNoDocuments = false;
-          if (sendData) {
-            sendData({ sourceDocs: [], isLocationQuery: true });
-          }
-          if (resolveDocs) {
-            resolveDocs([]);
-          }
-          if (timingMetrics) {
-            timingMetrics.retrievalMs = Date.now() - retrievalStart;
-          }
-          return [];
+          return applyConfirmedGeoPath();
         }
         if (retrieved.length === 0) {
           if (sendData) {

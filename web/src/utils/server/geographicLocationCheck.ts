@@ -69,14 +69,39 @@ export function parseGeographicLocationCheckOutput(raw: string): boolean | null 
 /**
  * Start retrieval at once and wait for the location check with it.
  * Callers must start `locationCheckPromise` before this function.
+ * A retrieval error is ignored when the check confirms a location query.
+ * A retrieval error is rethrown when the check is not a location query.
  */
 export async function runLocationCheckWithRetrieval<T>(
   locationCheckPromise: Promise<GeographicLocationCheckResult>,
   retrieve: () => Promise<T>
 ): Promise<{ location: GeographicLocationCheckResult; retrieved: T }> {
   const retrievedPromise = retrieve();
-  const [location, retrieved] = await Promise.all([locationCheckPromise, retrievedPromise]);
-  return { location, retrieved };
+  const [locationOutcome, retrievedOutcome] = await Promise.allSettled([
+    locationCheckPromise,
+    retrievedPromise,
+  ]);
+
+  const location: GeographicLocationCheckResult =
+    locationOutcome.status === "fulfilled"
+      ? locationOutcome.value
+      : { isGeographicLocation: false, status: "error" };
+
+  if (location.isGeographicLocation) {
+    if (retrievedOutcome.status === "rejected") {
+      console.warn(
+        "Library retrieval failed for a confirmed location query. Geo path continues:",
+        retrievedOutcome.reason
+      );
+      return { location, retrieved: [] as T };
+    }
+    return { location, retrieved: retrievedOutcome.value };
+  }
+
+  if (retrievedOutcome.status === "rejected") {
+    throw retrievedOutcome.reason;
+  }
+  return { location, retrieved: retrievedOutcome.value };
 }
 
 /**

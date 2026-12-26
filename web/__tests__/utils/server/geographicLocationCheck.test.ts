@@ -250,5 +250,35 @@ describe("geographicLocationCheck", () => {
 
       expect(events).toEqual(["check-start", "retrieve-start", "check-end"]);
     });
+
+    it("keeps the geo path when retrieval throws while the check is in flight", async () => {
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+      const locationCheckPromise = (async () => {
+        await delay(40);
+        return { isGeographicLocation: true, status: "ok" as const };
+      })();
+
+      const result = await runLocationCheckWithRetrieval(locationCheckPromise, async () => {
+        throw new Error("Pinecone down");
+      });
+
+      expect(result.location).toEqual({ isGeographicLocation: true, status: "ok" });
+      expect(result.retrieved).toEqual([]);
+      expect(warn).toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it("rethrows a retrieval error when the in-flight check is false", async () => {
+      const locationCheckPromise = (async () => {
+        await delay(40);
+        return { isGeographicLocation: false, status: "ok" as const };
+      })();
+
+      await expect(
+        runLocationCheckWithRetrieval(locationCheckPromise, async () => {
+          throw new Error("Pinecone down");
+        })
+      ).rejects.toThrow("Pinecone down");
+    });
   });
 });
