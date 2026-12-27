@@ -132,6 +132,25 @@ describe("sendOutboundEmail", () => {
     expect(mockSend).toHaveBeenCalledTimes(1);
     expect(SendEmailCommand).toHaveBeenCalledWith(sampleInput);
   });
+
+  it("formats a recipient unverified SES error instead of Code UNKNOWN", async () => {
+    process.env.VERCEL_ENV = "production";
+    process.env.CONTACT_EMAIL = "noreply@example.com";
+    mockSend.mockRejectedValueOnce({
+      name: "MessageRejected",
+      message:
+        "Email address is not verified. The following identities failed the check in region US-WEST-1: user@example.com",
+      $metadata: { httpStatusCode: 400 },
+    });
+
+    await expect(sendOutboundEmail(sampleInput)).rejects.toMatchObject({
+      name: "SesSendError",
+      code: "MessageRejected",
+      message: expect.stringMatching(
+        /AWS SES in US-WEST-1 appears to be in Sandbox mode[\s\S]*Failed identity: user@example.com; Code: MessageRejected, Status: 400/
+      ),
+    });
+  });
 });
 
 describe("magic link preview guard", () => {
