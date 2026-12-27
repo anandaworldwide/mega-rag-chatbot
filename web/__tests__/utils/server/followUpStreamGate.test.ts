@@ -3,14 +3,18 @@
 import {
   FOLLOW_UP_STREAM_HOLD_SCAN_LIMIT,
   FOLLOW_UP_STREAM_PREFIX_WORD_COUNT,
+  FirstPassCleanupHold,
   FollowUpStreamGate,
   containsConfirmedToolShapedText,
   countFollowUpWords,
   namesFromToolDefinitions,
+  setFirstPassLineStripForTest,
+  shouldHoldFirstPassOpenLine,
   trimmedStartsWithFullHoldShape,
 } from "@/utils/server/followUpStreamGate";
+import { stripQuotedTitlesFromAttributionLines } from "@/utils/server/quoteAttribution";
 import { TOOL_DEFINITIONS } from "@/utils/server/tools";
-import { RETRIEVAL_TOOL_DEFINITIONS } from "@/utils/server/tools/retrievalTools";
+import { RETRIEVAL_TOOL_DEFINITIONS, stripLeadingRetrievalNarration } from "@/utils/server/tools/retrievalTools";
 
 function teachingWords(count: number): string {
   const unit = [
@@ -608,5 +612,258 @@ describe("FollowUpStreamGate buffer edges", () => {
     expect(emitted).toContain(prefix);
     expect(emitted.endsWith("y".repeat(20))).toBe(true);
     expect(emitted.length).toBe(prefix.length + extra.length);
+  });
+});
+
+function splitBySize(text: string, size: number): string[] {
+  const parts: string[] = [];
+  for (let i = 0; i < text.length; i += size) {
+    parts.push(text.slice(i, i + size));
+  }
+  return parts;
+}
+
+function emitFirstPass(chunks: string[]): string {
+  const hold = new FirstPassCleanupHold();
+  let emitted = "";
+  for (const chunk of chunks) {
+    emitted += hold.push(chunk);
+  }
+  emitted += hold.finish();
+  return emitted;
+}
+
+describe("FirstPassCleanupHold", () => {
+  test("item a: 2,000 dots in 1-character pushes finish under 100 ms", () => {
+    const dots = ".".repeat(2000);
+    const hold = new FirstPassCleanupHold();
+    const started = process.hrtime.bigint();
+    let emitted = "";
+    for (const ch of dots) {
+      emitted += hold.push(ch);
+    }
+    emitted += hold.finish();
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    expect(ms).toBeLessThan(100);
+    expect(emitted).toBe(dots);
+  });
+
+  test("item a: 20,000 characters of prose in 1-character pushes finish under 100 ms", () => {
+    const prose = teachingWords(4000);
+    expect(prose.length).toBeGreaterThan(20000);
+    const hold = new FirstPassCleanupHold();
+    const started = process.hrtime.bigint();
+    let emitted = "";
+    for (let i = 0; i < prose.length; i += 1) {
+      emitted += hold.push(prose[i]);
+    }
+    emitted += hold.finish();
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    expect(ms).toBeLessThan(100);
+    expect(emitted).toBe(prose);
+  });
+
+  test.each([1, 3])("item c: attribution line hold at chunk size %s", (size) => {
+    const text = `${headedAnswer(40)}\n— "The Quiet Path" with a guest host, 1/12/2011\nMore teaching follows.\n`;
+    const emitted = emitFirstPass(splitBySize(text, size));
+    expect(emitted).toContain("— The Quiet Path with a guest host, 1/12/2011");
+    expect(emitted).not.toContain('— "The Quiet Path"');
+    expect(emitted).toContain("More teaching follows.");
+  });
+
+  test("item c: open quoted work name stays in the line hold", () => {
+    expect(shouldHoldFirstPassOpenLine('— "The Quiet Path', false)).toBe(true);
+    expect(shouldHoldFirstPassOpenLine('— "The Quiet Path" with a guest host, 1/12/2011', false)).toBe(false);
+  });
+
+  const PREFIXED_DASH_FORMS = ["> ", "- ", "* ", "1. ", "\t", "  "] as const;
+
+  test.each(PREFIXED_DASH_FORMS.flatMap((prefix) => [1, 3].map((size) => [prefix, size] as const)))(
+    "item a: prefixed dash line %j at chunk size %s keeps later text and strips quotes",
+    (prefix, size) => {
+      const text = `${headedAnswer(40)}\n${prefix}— "The Quiet Path", A. Teacher\nNext paragraph here.`;
+      const emitted = emitFirstPass(splitBySize(text, size));
+      const expected = stripQuotedTitlesFromAttributionLines(stripLeadingRetrievalNarration(text));
+      expect(emitted).toBe(expected);
+      expect(emitted).toContain(`${prefix}— The Quiet Path, A. Teacher`);
+      expect(emitted).not.toContain(`${prefix}— "The Quiet Path"`);
+      expect(emitted).toContain("Next paragraph here.");
+    }
+  );
+
+  const TWO_NARRATION = `I'll pull stronger teaching passages. Let me fetch more sources about this. ${headedAnswer(40)}`;
+
+  test.each([1, 3, TWO_NARRATION.length])("item b: two narration sentences at chunk size %s", (size) => {
+    const emitted = emitFirstPass(splitBySize(TWO_NARRATION, size));
+    const expected = stripQuotedTitlesFromAttributionLines(stripLeadingRetrievalNarration(TWO_NARRATION));
+    expect(emitted).toBe(expected);
+    expect(emitted).not.toMatch(/^I'll pull/i);
+    expect(emitted).not.toMatch(/^Let me fetch/i);
+    expect(emitted).toContain("# Practice");
+  });
+
+  const DOUBLE_MARKER_FORMS = ["- - ", "1. - ", "+ - ", "* * ", "- 1. "] as const;
+
+  test.each(DOUBLE_MARKER_FORMS.flatMap((prefix) => [1, 3, 0].map((size) => [prefix, size] as const)))(
+    "item e: double marker %j at chunk size %s strips quotes",
+    (prefix, size) => {
+      const text = `${headedAnswer(40)}\n${prefix}— "The Quiet Path", A. Teacher\nNext paragraph here.`;
+      const chunks = size === 0 ? [text] : splitBySize(text, size);
+      const emitted = emitFirstPass(chunks);
+      const expected = stripQuotedTitlesFromAttributionLines(stripLeadingRetrievalNarration(text));
+      expect(emitted).toBe(expected);
+      expect(emitted).toContain(`${prefix}— The Quiet Path, A. Teacher`);
+      expect(emitted).not.toContain(`${prefix}— "The Quiet Path"`);
+      expect(emitted).toContain("Next paragraph here.");
+    }
+  );
+
+  const FIVE_NARRATION = [
+    "I'll pull stronger teaching passages.",
+    "Let me fetch more sources about this.",
+    "I'll search for more sources.",
+    "I'll gather richer sources for this question.",
+    "Let me retrieve more passages now.",
+    headedAnswer(40),
+  ].join(" ");
+
+  test.each([1, 3, FIVE_NARRATION.length])("item e: five narration sentences at chunk size %s", (size) => {
+    const emitted = emitFirstPass(splitBySize(FIVE_NARRATION, size));
+    const expected = stripQuotedTitlesFromAttributionLines(stripLeadingRetrievalNarration(FIVE_NARRATION));
+    expect(emitted).toBe(expected);
+    expect(emitted).not.toMatch(/^I'll pull/i);
+    expect(emitted).toMatch(/^Let me retrieve more passages now\./i);
+    expect(emitted).toContain("# Practice");
+  });
+
+  test("item c: prefix check failure sends the rest of the text as is", () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const first = headedAnswer(40);
+    const rest = "\nNext paragraph here.";
+    const hold = new FirstPassCleanupHold();
+    let emitted = "";
+    try {
+      for (const ch of first) {
+        emitted += hold.push(ch);
+      }
+      setFirstPassLineStripForTest(() => "\n");
+      emitted += hold.push(rest);
+      emitted += hold.finish();
+    } finally {
+      setFirstPassLineStripForTest(null);
+    }
+    expect(emitted).toBe(`${first}${rest}`);
+    expect(emitted).toContain("Next paragraph here.");
+    expect(warn).toHaveBeenCalledWith("⚠️ First-pass cleanup hold prefix check failed. Keep the sent text.");
+    for (const [, arg] of warn.mock.calls) {
+      expect(String(arg ?? "")).not.toContain("Practice");
+    }
+    warn.mockRestore();
+  });
+
+  test("item g: 20,000-space line releases quickly and shown equals saved", () => {
+    const text = `${headedAnswer(40)}\n${" ".repeat(20000)}\nMore teaching follows.`;
+    const hold = new FirstPassCleanupHold();
+    const started = process.hrtime.bigint();
+    let emitted = "";
+    for (let i = 0; i < text.length; i += 1) {
+      emitted += hold.push(text[i]);
+    }
+    emitted += hold.finish();
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    expect(ms).toBeLessThan(100);
+    expect(emitted).toBe(text);
+    expect(emitted).toBe(hold.rawText());
+  });
+
+  test("item g: 20,000-digit line releases quickly and shown equals saved", () => {
+    const text = `${headedAnswer(40)}\n${"1".repeat(20000)}\nMore teaching follows.`;
+    const hold = new FirstPassCleanupHold();
+    const started = process.hrtime.bigint();
+    let emitted = "";
+    for (let i = 0; i < text.length; i += 1) {
+      emitted += hold.push(text[i]);
+    }
+    emitted += hold.finish();
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    expect(ms).toBeLessThan(100);
+    expect(emitted).toBe(text);
+    expect(emitted).toBe(hold.rawText());
+  });
+
+  test("item e: fuzz hold vs flag-off cleanup, 2,000 cases, under 10 s", () => {
+    const prefixes = [
+      "> ",
+      "- ",
+      "* ",
+      "1. ",
+      "\t",
+      "  ",
+      "",
+      "+ ",
+      "10. ",
+      "1) ",
+      "> > ",
+      "- - ",
+      "1. - ",
+      "+ - ",
+      "* * ",
+      "- 1. ",
+    ];
+    const narrations = [
+      "I'll pull stronger teaching passages.",
+      "Let me fetch more sources about this.",
+      "I'll search for more sources.",
+      "I'll gather richer sources for this question.",
+      "Let me retrieve more passages now.",
+      "I'll look for more articles on this.",
+    ];
+    const quoteOpeners = ['"', "\u201c", "\u201e", "\u00ab", "'"];
+    const quoteClosers: Record<string, string> = {
+      '"': '"',
+      "\u201c": "\u201d",
+      "\u201e": "\u201d",
+      "\u00ab": "\u00bb",
+      "'": "'",
+    };
+    const tails = ["\nNext paragraph here.", "\nMore teaching follows.", "\nSee also the notes.", ""];
+    const chunkSizes = [1, 3, 7, 0];
+    let seed = 9790259;
+    const rand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+      return (seed >>> 0) / 4294967296;
+    };
+    const started = process.hrtime.bigint();
+    let diffs = 0;
+    let cases = 0;
+    for (let i = 0; i < 500; i += 1) {
+      const prefix = prefixes[i % prefixes.length];
+      const narrCount = i % 7;
+      const body = headedAnswer(30 + (i % 20));
+      const narr = narrations.slice(0, narrCount).join(" ");
+      const open = quoteOpeners[i % quoteOpeners.length];
+      const close = quoteClosers[open];
+      const nl = i % 5 === 0 ? "\r\n" : "\n";
+      const dashCount = rand() > 0.4 ? 1 + Math.floor(rand() * 2) : 0;
+      let dash = "";
+      for (let d = 0; d < dashCount; d += 1) {
+        dash += `${nl}${prefix}— ${open}The Quiet Path${close}, A. Teacher`;
+      }
+      const tail = tails[Math.floor(rand() * tails.length)].replace(/\n/g, nl);
+      const raw = `${narr ? `${narr} ` : ""}${body}${dash}${tail}`;
+      const expected = stripQuotedTitlesFromAttributionLines(stripLeadingRetrievalNarration(raw));
+      for (const size of chunkSizes) {
+        const got = emitFirstPass(size === 0 ? [raw] : splitBySize(raw, size));
+        cases += 1;
+        if (got !== expected) {
+          diffs += 1;
+        }
+      }
+    }
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    console.log(`fuzz diffs=${diffs} cases=${cases} ms=${ms.toFixed(1)}`);
+    expect(cases).toBeGreaterThanOrEqual(2000);
+    expect(ms).toBeLessThan(10000);
+    expect(diffs).toBe(0);
   });
 });
