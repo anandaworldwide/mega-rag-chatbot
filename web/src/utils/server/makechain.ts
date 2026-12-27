@@ -244,6 +244,47 @@ function hasExplicitPlaceCue(question: string): boolean {
   return EXPLICIT_PLACE_CUE.test(question) || IN_PLACE_CUE.test(question);
 }
 
+type BindableChatModel = {
+  bindTools: (tools: unknown[], kwargs?: Record<string, unknown>) => unknown;
+};
+
+/** Native Chat Completions named-function tool_choice. @langchain/openai 1.4.7 sends this object unchanged. */
+const GET_USER_LOCATION_TOOL_CHOICE = {
+  type: "function" as const,
+  function: { name: "get_user_location" },
+};
+
+function includesGetUserLocationTool(tools: unknown[]): boolean {
+  return tools.some((tool) => {
+    if (!tool || typeof tool !== "object") {
+      return false;
+    }
+    const record = tool as { name?: unknown; function?: { name?: unknown } };
+    return record.name === "get_user_location" || record.function?.name === "get_user_location";
+  });
+}
+
+/**
+ * Bind tools for the first answer turn.
+ * Force get_user_location on confirmed OpenAI geo turns.
+ * Skip this force when geo tools are absent or the model is Anthropic.
+ */
+function bindFirstAnswerTurnTools(
+  model: { bindTools?: unknown },
+  tools: unknown[],
+  modelName: string
+): unknown {
+  if (typeof model.bindTools !== "function") {
+    throw new Error(`Chat model "${modelName}" does not support tool binding`);
+  }
+  const bindable = model as BindableChatModel;
+  const forceGetUserLocation = includesGetUserLocationTool(tools) && !isAnthropicModel(modelName);
+  if (forceGetUserLocation) {
+    return bindable.bindTools(tools, { tool_choice: GET_USER_LOCATION_TOOL_CHOICE });
+  }
+  return bindable.bindTools(tools);
+}
+
 /**
  * Skip geo when the question asks for content by a named author.
  * A place or topic word does not override that intent.
@@ -849,10 +890,7 @@ export const makeChain = async (
     }
 
     if (toolsToBind.length > 0) {
-      if (typeof baseAnswerModel.bindTools !== "function") {
-        throw new Error(`Chat model "${model}" does not support tool binding`);
-      }
-      answerModel = baseAnswerModel.bindTools(toolsToBind) as BaseLanguageModel;
+      answerModel = bindFirstAnswerTurnTools(baseAnswerModel, toolsToBind, model) as BaseLanguageModel;
 
       if (shouldUseGeoTools) {
         console.log(
@@ -893,10 +931,7 @@ export const makeChain = async (
           deferredTools.push(...RETRIEVAL_TOOL_DEFINITIONS);
         }
         if (deferredTools.length > 0) {
-          if (typeof geoAnswerModel.bindTools !== "function") {
-            throw new Error(`Chat model "${model}" does not support tool binding`);
-          }
-          answerModel = geoAnswerModel.bindTools(deferredTools) as BaseLanguageModel;
+          answerModel = bindFirstAnswerTurnTools(geoAnswerModel, deferredTools, model) as BaseLanguageModel;
         } else {
           answerModel = geoAnswerModel as BaseLanguageModel;
         }
@@ -2739,6 +2774,7 @@ export async function setupAndExecuteLanguageModelChain(
             );
             allToolMessages.push(...toolMessages);
 
+            // Follow-up answer turn after tools run. Do not bind get_user_location again.
             // Geo: no RAG sources (centers only). Retrieval: merge tool docs into context and answer.
             let nextModel = getChatModel({
               temperature,

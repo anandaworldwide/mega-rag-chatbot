@@ -490,7 +490,7 @@ export const COUNTRY_PROXIMITY_RESPONSE_GUIDANCE =
   `No center is listed in that country. ${COUNTRY_PROXIMITY_GUIDANCE_SHARED}`;
 
 /** Domestic rows > 0: do not say no center is listed in that country. */
-export const COUNTRY_PROXIMITY_WITH_DOMESTIC_GUIDANCE = COUNTRY_PROXIMITY_GUIDANCE_SHARED;
+export const COUNTRY_PROXIMITY_WITH_DOMESTIC_GUIDANCE = `${COUNTRY_PROXIMITY_GUIDANCE_SHARED} Name the returned centers first. Include the directory link as an extra.`;
 
 export function countryProximityResponseGuidance(domesticCount: number): string {
   return domesticCount > 0

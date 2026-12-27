@@ -49,4 +49,30 @@ describe("gpt-6-luna Chat Completions payload", () => {
     expect(params.max_completion_tokens).toBeUndefined();
     expect(params.reasoning_effort).toBeUndefined();
   });
+
+  test("named function tool_choice stays Chat Completions shape for gpt-6-luna", () => {
+    const model = getChatModel({
+      model: OPENAI_FAST_MODEL,
+      temperature: 0.3,
+      streaming: false,
+    }) as ChatOpenAI;
+    const toolChoice = {
+      type: "function" as const,
+      function: { name: "get_user_location" },
+    };
+    const params = model.invocationParams({
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "get_user_location",
+            description: "Get user location",
+            parameters: { type: "object", properties: {} },
+          },
+        },
+      ],
+      tool_choice: toolChoice,
+    });
+    expect(params.tool_choice).toEqual(toolChoice);
+  });
 });

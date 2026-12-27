@@ -2292,6 +2292,9 @@ describe("makeChain", () => {
 
     const mockGeoTools = [{ name: "get_user_location", description: "Get user location", parameters: {} }];
     const mockRequest = { headers: new Map([["x-forwarded-for", "192.168.1.1"]]) } as any;
+    const forcedGetUserLocationChoice = {
+      tool_choice: { type: "function", function: { name: "get_user_location" } },
+    };
 
     test("does not call the check when the site flag is off", async () => {
       await makeChain(
@@ -2447,7 +2450,8 @@ describe("makeChain", () => {
       expect(result.documents).toEqual([]);
       expect(sendData).toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
       expect(bindTools).toHaveBeenCalledWith(
-        expect.arrayContaining([expect.objectContaining({ name: "get_user_location" })])
+        expect.arrayContaining([expect.objectContaining({ name: "get_user_location" })]),
+        { tool_choice: { type: "function", function: { name: "get_user_location" } } }
       );
       expect(mockRetriever.vectorStore.similaritySearchWithScore).not.toHaveBeenCalled();
     });
@@ -2609,6 +2613,181 @@ describe("makeChain", () => {
       resolveCheck({ isGeographicLocation: false, status: "ok" });
       await retrievalDone;
       expect(sendData).not.toHaveBeenCalledWith(expect.objectContaining({ isLocationQuery: true }));
+    });
+
+    test("forces get_user_location tool_choice on a deferred confirmed geo turn", async () => {
+      mockClassify.mockResolvedValue({ isGeographicLocation: true, status: "ok" });
+      const sendData = jest.fn();
+      const bindTools = jest.fn().mockReturnThis();
+      (getChatModel as unknown as jest.Mock).mockImplementation(() => ({
+        invoke: jest.fn().mockResolvedValue({ content: "Mock response" }),
+        stream: jest.fn().mockImplementation(() => mockChatOpenAIStream()),
+        bindTools,
+        bind: jest.fn().mockReturnThis(),
+      }));
+
+      await makeChain(
+        mockRetriever,
+        { model: "gpt-6-luna", temperature: 0.7 },
+        2,
+        undefined,
+        sendData,
+        jest.fn(),
+        undefined,
+        false,
+        mockGeoTools,
+        mockRequest,
+        geoCheckSiteConfig,
+        "Where is the nearest center?"
+      );
+
+      expect(bindTools).not.toHaveBeenCalledWith(
+        expect.arrayContaining([expect.objectContaining({ name: "get_user_location" })]),
+        forcedGetUserLocationChoice
+      );
+
+      const retrievalSequence = getRetrievalSequenceFromMakeChain();
+      await retrievalSequence.invoke({
+        question: "Where is the nearest center?",
+        chat_history: "",
+      });
+
+      expect(bindTools).toHaveBeenCalledWith(
+        expect.arrayContaining([expect.objectContaining({ name: "get_user_location" })]),
+        forcedGetUserLocationChoice
+      );
+    });
+
+    test("forces get_user_location tool_choice on an immediate confirmed geo turn", async () => {
+      const sendData = jest.fn();
+      const bindTools = jest.fn().mockReturnThis();
+      (getChatModel as unknown as jest.Mock).mockImplementation(() => ({
+        invoke: jest.fn().mockResolvedValue({ content: "Mock response" }),
+        stream: jest.fn().mockImplementation(() => mockChatOpenAIStream()),
+        bindTools,
+        bind: jest.fn().mockReturnThis(),
+      }));
+
+      await makeChain(
+        mockRetriever,
+        { model: "gpt-6-luna", temperature: 0.7 },
+        2,
+        undefined,
+        sendData,
+        jest.fn(),
+        undefined,
+        false,
+        mockGeoTools,
+        mockRequest,
+        { ...mockSiteConfig, enableGeoAwareness: true },
+        "Where is the nearest center?"
+      );
+
+      expect(mockClassify).not.toHaveBeenCalled();
+      expect(bindTools).toHaveBeenCalledWith(
+        expect.arrayContaining([expect.objectContaining({ name: "get_user_location" })]),
+        forcedGetUserLocationChoice
+      );
+    });
+
+    test("does not force get_user_location tool_choice on a non-geo turn", async () => {
+      mockClassify.mockResolvedValue({ isGeographicLocation: false, status: "ok" });
+      const bindTools = jest.fn().mockReturnThis();
+      (getChatModel as unknown as jest.Mock).mockImplementation(() => ({
+        invoke: jest.fn().mockResolvedValue({ content: "Mock response" }),
+        stream: jest.fn().mockImplementation(() => mockChatOpenAIStream()),
+        bindTools,
+        bind: jest.fn().mockReturnThis(),
+      }));
+
+      await makeChain(
+        mockRetriever,
+        { model: "gpt-6-luna", temperature: 0.7 },
+        2,
+        undefined,
+        jest.fn(),
+        jest.fn(),
+        undefined,
+        false,
+        mockGeoTools,
+        mockRequest,
+        { ...geoCheckSiteConfig, enableRetrievalTools: true },
+        "Where is the nearest center?"
+      );
+
+      const retrievalSequence = getRetrievalSequenceFromMakeChain();
+      await retrievalSequence.invoke({
+        question: "Where is the nearest center?",
+        chat_history: "",
+      });
+
+      expect(bindTools).toHaveBeenCalled();
+      expect(bindTools).not.toHaveBeenCalledWith(
+        expect.anything(),
+        forcedGetUserLocationChoice
+      );
+    });
+
+    test("does not force get_user_location tool_choice when geo tools are empty", async () => {
+      const bindTools = jest.fn().mockReturnThis();
+      (getChatModel as unknown as jest.Mock).mockImplementation(() => ({
+        invoke: jest.fn().mockResolvedValue({ content: "Mock response" }),
+        stream: jest.fn().mockImplementation(() => mockChatOpenAIStream()),
+        bindTools,
+        bind: jest.fn().mockReturnThis(),
+      }));
+
+      await makeChain(
+        mockRetriever,
+        { model: "gpt-6-luna", temperature: 0.7 },
+        2,
+        undefined,
+        jest.fn(),
+        jest.fn(),
+        undefined,
+        false,
+        [],
+        mockRequest,
+        { ...mockSiteConfig, enableGeoAwareness: true, enableRetrievalTools: true },
+        "Where is the nearest center?"
+      );
+
+      expect(bindTools).toHaveBeenCalled();
+      expect(bindTools).not.toHaveBeenCalledWith(
+        expect.anything(),
+        forcedGetUserLocationChoice
+      );
+    });
+
+    test("does not force get_user_location tool_choice when request is absent", async () => {
+      const bindTools = jest.fn().mockReturnThis();
+      (getChatModel as unknown as jest.Mock).mockImplementation(() => ({
+        invoke: jest.fn().mockResolvedValue({ content: "Mock response" }),
+        stream: jest.fn().mockImplementation(() => mockChatOpenAIStream()),
+        bindTools,
+        bind: jest.fn().mockReturnThis(),
+      }));
+
+      await makeChain(
+        mockRetriever,
+        { model: "gpt-6-luna", temperature: 0.7 },
+        2,
+        undefined,
+        jest.fn(),
+        jest.fn(),
+        undefined,
+        false,
+        mockGeoTools,
+        undefined,
+        { ...mockSiteConfig, enableGeoAwareness: true, enableRetrievalTools: true },
+        "Where is the nearest center?"
+      );
+
+      expect(bindTools).toHaveBeenCalled();
+      expect(bindTools).not.toHaveBeenCalledWith(
+        expect.anything(),
+        forcedGetUserLocationChoice
+      );
     });
   });
 
