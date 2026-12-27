@@ -9,6 +9,9 @@ import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
 import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
 
 async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void> {
+  // Do not store this response. Flag changes take effect at once.
+  res.setHeader("Cache-Control", "no-store");
+
   if (req.method !== "GET") {
     res.status(405).json({ error: "Method not allowed" });
     return;

@@ -32,6 +32,13 @@ describe("/api/siteFlags", () => {
     expect(res._getJSONData()).toEqual({ enableFollowUpStreaming: true });
   });
 
+  test("sets Cache-Control no-store on GET responses", async () => {
+    mockLoadSiteConfig.mockReturnValue({ enableFollowUpStreaming: true } as SiteConfig);
+    const { req, res } = getRequest();
+    await handler(req, res);
+    expect(res.getHeader("Cache-Control")).toBe("no-store");
+  });
+
   test("returns false when enableFollowUpStreaming is false", async () => {
     mockLoadSiteConfig.mockReturnValue({ enableFollowUpStreaming: false } as SiteConfig);
     const { req, res } = getRequest();
