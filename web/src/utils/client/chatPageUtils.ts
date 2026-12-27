@@ -124,3 +124,16 @@ export function buildChatApiRequestBody<T extends Record<string, unknown>>(
   }
   return { ...fields };
 }
+
+/**
+ * Map the site-config flag to the chat body option.
+ * true sends streamFollowUp. false and omitted leave the field off.
+ */
+export function streamFollowUpOptionFromSiteFlag(
+  enableFollowUpStreaming?: boolean
+): { streamFollowUp: true } | undefined {
+  if (enableFollowUpStreaming === true) {
+    return { streamFollowUp: true };
+  }
+  return undefined;
+}

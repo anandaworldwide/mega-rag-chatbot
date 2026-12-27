@@ -96,6 +96,7 @@ import webTokenHandler from "@/pages/api/web-token";
 import getTokenHandler from "@/pages/api/get-token";
 import libraryStatsHandler from "@/pages/api/libraryStats";
 import npsAvailableHandler from "@/pages/api/npsAvailable";
+import siteFlagsHandler from "@/pages/api/siteFlags";
 import titleScopeHandler from "@/pages/api/titleScope/suggest";
 import profileHandler from "@/pages/api/profile";
 
@@ -183,6 +184,7 @@ describe("shared API routes adversarial safe failure", () => {
       ["get-token", getTokenHandler, "PUT"],
       ["libraryStats", libraryStatsHandler, "POST"],
       ["npsAvailable", npsAvailableHandler, "POST"],
+      ["siteFlags", siteFlagsHandler, "POST"],
       ["titleScope/suggest", titleScopeHandler, "POST"],
     ] as const)("%s rejects %s", async (_name, handler, method) => {
       const result = await invoke(handler, {

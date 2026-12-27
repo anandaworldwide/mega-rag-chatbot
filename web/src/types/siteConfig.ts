@@ -103,6 +103,12 @@ export interface SiteConfig {
    */
   enableGeographicLocationCheck?: boolean;
   enableRetrievalTools?: boolean; // Allow the answer model to request adjacent/additional RAG sources
+  /**
+   * Optional. Default is false when omitted.
+   * Clients send streamFollowUp on /api/chat/v1 when this flag is true.
+   * Site config only. No environment variable.
+   */
+  enableFollowUpStreaming?: boolean;
   feedbackIcon?: string; // Site-specific feedback button icon
   redirectMappings?: {
     // Added for code-based redirect tracking

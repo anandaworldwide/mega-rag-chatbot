@@ -35,6 +35,9 @@ settings.
   location-vs-metaphor check at the same time as retrieval. Real geographic queries stay on the geo path.
   Metaphorical language (path, nearness, place, inner center) stays on library retrieval. This flag lives in
   site config only. It has no environment variable.
+- `enableFollowUpStreaming`: Optional boolean. Default is false. When true, the web client and the
+  embed widget send `streamFollowUp: true` on `/api/chat/v1`. The server then streams the follow-up
+  answer. This flag lives in site config only. It has no environment variable.
 - `enableSuggestedQueries`: Boolean to enable/disable suggested queries
 - `enableMediaTypeSelection`: Boolean to enable/disable media type selection
 - `enableAuthorSelection`: Boolean to enable/disable author selection
