@@ -769,6 +769,7 @@ describe("/api/admin/requestApproval", () => {
       name: "MessageRejected",
       message:
         "Email address is not verified. The following identities failed the check in region US-WEST-1: admin@example.com",
+      $metadata: { httpStatusCode: 400 },
     });
 
     const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
@@ -789,9 +790,11 @@ describe("/api/admin/requestApproval", () => {
     expect(responseData.error).toBe(
       "Email sending failed due to unverified email addresses. Please contact support for assistance."
     );
-    expect(responseData.details).toBe(
-      "Email address is not verified. The following identities failed the check in region US-WEST-1: admin@example.com"
-    ); // Should include details in development
+    expect(responseData.details).toContain("AWS SES in US-WEST-1 appears to be in Sandbox mode");
+    expect(responseData.details).toContain("Failed identity: admin@example.com");
+    expect(responseData.details).toContain("Code: MessageRejected");
+    expect(responseData.details).toContain("Status: 400");
+    expect(responseData.details).not.toContain("UNKNOWN");
 
     // Verify the request was cleaned up
     expect(mockCollection).toHaveBeenCalledWith("dev_admin_approval_requests");

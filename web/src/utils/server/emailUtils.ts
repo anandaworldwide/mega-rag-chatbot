@@ -5,6 +5,7 @@
 
 import { validateEmail, EmailValidationLevel } from "./emailValidation";
 import { sendOutboundEmail } from "./outbound";
+import { extractAwsErrorCode, extractAwsHttpStatus } from "./sesError";
 
 export interface EmailOptions {
   to: string | string[];
@@ -70,12 +71,13 @@ export async function sendEmail(options: EmailOptions): Promise<boolean> {
 
     await sendOutboundEmail(params);
     return true;
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const awsError = error as { message?: string; $metadata?: { requestId?: string } };
     const errorDetails = {
-      error: error.message,
-      code: error.code || "UNKNOWN",
-      statusCode: error.$metadata?.httpStatusCode || "UNKNOWN",
-      requestId: error.$metadata?.requestId || "UNKNOWN",
+      error: awsError.message,
+      code: extractAwsErrorCode(error),
+      statusCode: extractAwsHttpStatus(error),
+      requestId: awsError.$metadata?.requestId || "UNKNOWN",
     };
     console.error(`❌ Failed to send email to ${options.to}:`, errorDetails);
     console.error(`❌ From: ${options.from || process.env.CONTACT_EMAIL || "noreply@ananda.org"}`);

@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import { loadSiteConfigSync } from "./loadSiteConfig";
 import { createEmailParams } from "./emailTemplates";
 import { sendOutboundEmail } from "./outbound";
+import { extractAwsErrorCode, extractAwsHttpStatus, formatSesErrorMessage } from "./sesError";
 
 export function generateInviteToken(): string {
   return crypto.randomBytes(16).toString("hex");
@@ -76,13 +77,14 @@ This link expires in 14 days.`;
     console.log(`📤 Subject: ${params.Message.Subject.Data}`);
     await sendOutboundEmail(params);
     console.log(`✅ Activation email sent successfully to: ${email}`);
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const awsError = error as { message?: string; name?: string; $metadata?: { requestId?: string } };
     const errorDetails = {
-      error: error.message,
-      code: error.code || "UNKNOWN",
-      statusCode: error.$metadata?.httpStatusCode || "UNKNOWN",
-      requestId: error.$metadata?.requestId || "UNKNOWN",
-      name: error.name || "UNKNOWN",
+      error: awsError.message,
+      code: extractAwsErrorCode(error),
+      statusCode: extractAwsHttpStatus(error),
+      requestId: awsError.$metadata?.requestId || "UNKNOWN",
+      name: awsError.name || "UNKNOWN",
     };
     console.error(`❌ Failed to send activation email to ${email}:`, errorDetails);
     console.error(`❌ From: ${fromEmail}`);
@@ -104,10 +106,8 @@ This link expires in 14 days.`;
       )
     );
 
-    // Re-throw with more context
-    throw new Error(
-      `Failed to send activation email: ${error.message} (Code: ${error.code || "UNKNOWN"}, Status: ${error.$metadata?.httpStatusCode || "UNKNOWN"})`
-    );
+    const formatted = formatSesErrorMessage(error, { from: fromEmail, to: email });
+    throw new Error(`Failed to send activation email: ${formatted}`);
   }
 }
 
@@ -158,16 +158,16 @@ We're excited to have you join our community!`;
     console.log(`📤 From: ${fromEmail}`);
     await sendOutboundEmail(params);
     console.log(`✅ Welcome email sent successfully to: ${email}`);
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const awsError = error as { message?: string; $metadata?: { requestId?: string } };
     const errorDetails = {
-      error: error.message,
-      code: error.code || "UNKNOWN",
-      statusCode: error.$metadata?.httpStatusCode || "UNKNOWN",
-      requestId: error.$metadata?.requestId || "UNKNOWN",
+      error: awsError.message,
+      code: extractAwsErrorCode(error),
+      statusCode: extractAwsHttpStatus(error),
+      requestId: awsError.$metadata?.requestId || "UNKNOWN",
     };
     console.error(`❌ Failed to send welcome email to ${email}:`, errorDetails);
-    throw new Error(
-      `Failed to send welcome email: ${error.message} (Code: ${error.code || "UNKNOWN"}, Status: ${error.$metadata?.httpStatusCode || "UNKNOWN"})`
-    );
+    const formatted = formatSesErrorMessage(error, { from: fromEmail, to: email });
+    throw new Error(`Failed to send welcome email: ${formatted}`);
   }
 }

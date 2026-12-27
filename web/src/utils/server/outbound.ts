@@ -3,6 +3,7 @@
  * Preview, development, and unset VERCEL_ENV never send to the original recipients.
  */
 import { SESClient, SendEmailCommand, type SendEmailCommandInput } from "@aws-sdk/client-ses";
+import { formatSesErrorMessage, SesSendError, type SesAddressContext } from "./sesError";
 
 export type OutboundSendResult = {
   MessageId: string;
@@ -69,9 +70,25 @@ function rewriteForSink(input: SendEmailCommandInput, sinkEmail: string): SendEm
   };
 }
 
+function addressContextFromInput(input: SendEmailCommandInput): SesAddressContext {
+  const to = [
+    ...(input.Destination?.ToAddresses ?? []),
+    ...(input.Destination?.CcAddresses ?? []),
+    ...(input.Destination?.BccAddresses ?? []),
+  ];
+  return {
+    from: input.Source,
+    to,
+  };
+}
+
 async function sendViaSes(input: SendEmailCommandInput): Promise<OutboundSendResult> {
-  const result = await getSesClient().send(new SendEmailCommand(input));
-  return { MessageId: result.MessageId || SINK_MESSAGE_ID };
+  try {
+    const result = await getSesClient().send(new SendEmailCommand(input));
+    return { MessageId: result.MessageId || SINK_MESSAGE_ID };
+  } catch (error) {
+    throw new SesSendError(formatSesErrorMessage(error, addressContextFromInput(input)), error);
+  }
 }
 
 /**
