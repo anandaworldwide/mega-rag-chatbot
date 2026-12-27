@@ -35,7 +35,7 @@ describe("voteStatsUtils", () => {
         id: "a3",
         question: "Geo override upvote",
         vote: 1,
-        model: "gpt-4.1-mini",
+        model: "gpt-6-luna",
         abTestModel: "claude-fable-5",
         isLocationQuery: true,
         timestamp: "2026-07-10T00:00:00.000Z",
@@ -44,7 +44,7 @@ describe("voteStatsUtils", () => {
         id: "a4",
         question: "No arm",
         vote: 1,
-        model: "gpt-4.1-mini",
+        model: "gpt-6-luna",
         timestamp: "2026-07-09T00:00:00.000Z",
       },
       {

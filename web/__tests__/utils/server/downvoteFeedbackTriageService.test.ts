@@ -32,6 +32,30 @@ describe("DownvoteFeedbackTriageService.classifyEvent", () => {
     expect(result.triageCategory).toBe("code_bug");
   });
 
+  it("sends gpt-6-luna Chat Completions params for classification", async () => {
+    const client = makeClientReturning(
+      JSON.stringify({
+        triageCategory: "prompt_improvement",
+        triageConfidence: 0.8,
+        triageSummary: "Prompt needs work",
+        recommendedAction: "Tune the prompt",
+        taskCandidateKey: "prompt_tuning",
+      })
+    );
+    const service = new DownvoteFeedbackTriageService(client);
+    await service.classifyEvent(baseEvent);
+    expect(client.chat.completions.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: "gpt-6-luna",
+        temperature: 0.1,
+        max_completion_tokens: 300,
+        reasoning_effort: "none",
+        response_format: { type: "json_object" },
+      })
+    );
+    expect(client.chat.completions.create.mock.calls[0][0].max_tokens).toBeUndefined();
+  });
+
   it("uses LLM result when client returns valid JSON", async () => {
     const client = makeClientReturning(
       JSON.stringify({

@@ -52,7 +52,7 @@ describe("titleGeneration", () => {
       );
     });
 
-    it("should use gpt-4.1-mini for AI title generation", async () => {
+    it("should use gpt-6-luna for AI title generation", async () => {
       const mockInvoke = jest.fn().mockResolvedValue({
         content: "How to start and sustain a simple meditation practice",
       });
@@ -68,10 +68,13 @@ describe("titleGeneration", () => {
 
       expect(mockChatOpenAI).toHaveBeenCalledWith(
         expect.objectContaining({
-          modelName: "gpt-4.1-mini",
+          model: "gpt-6-luna",
           timeout: 10000,
+          temperature: 0.1,
+          modelKwargs: { reasoning_effort: "none", max_completion_tokens: 40 },
         })
       );
+      expect(mockChatOpenAI.mock.calls[0][0].maxTokens).toBeUndefined();
     });
 
     it("should fall back to truncated question when AI fails", async () => {

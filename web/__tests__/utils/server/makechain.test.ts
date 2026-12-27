@@ -531,8 +531,9 @@ describe("makeChain", () => {
     // Verify that ChatOpenAI was initialized for rephrasing
     expect(ChatOpenAI).toHaveBeenCalledWith({
       temperature: 0.1,
-      model: "gpt-4.1-mini",
+      model: "gpt-6-luna",
       streaming: false,
+      modelKwargs: { reasoning_effort: "none" },
     });
   });
 
@@ -649,8 +650,9 @@ describe("makeChain", () => {
     // in the chain, but we can verify that ChatOpenAI was called with the correct parameters
     expect(ChatOpenAI).toHaveBeenCalledWith({
       temperature: 0.1,
-      model: "gpt-4.1-mini",
+      model: "gpt-6-luna",
       streaming: false,
+      modelKwargs: { reasoning_effort: "none" },
     });
   });
 
@@ -1361,8 +1363,9 @@ describe("makeChain", () => {
     // Verify that ChatOpenAI was called with streaming: false for rephrasing (this is correct)
     expect(ChatOpenAI).toHaveBeenCalledWith({
       temperature: 0.1,
-      model: "gpt-4.1-mini",
+      model: "gpt-6-luna",
       streaming: false, // Rephrasing doesn't need streaming
+      modelKwargs: { reasoning_effort: "none" },
     });
 
     // The key test: Verify that the chain structure allows for streaming
@@ -1817,13 +1820,13 @@ describe("makeChain", () => {
 
     expect(getChatModel).toHaveBeenCalledWith({
       temperature: 0.3,
-      model: "gpt-4.1-mini",
+      model: "gpt-6-luna",
       streaming: true,
     });
     expect(sendData).toHaveBeenCalledWith({
       status: "searching_locations",
       isLocationQuery: true,
-      model: "gpt-4.1-mini",
+      model: "gpt-6-luna",
     });
     expect(sendData).not.toHaveBeenCalledWith(
       expect.objectContaining({ token: expect.stringContaining("Searching locations") })

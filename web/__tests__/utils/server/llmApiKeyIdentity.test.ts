@@ -53,7 +53,7 @@ describe("inferLlmProviderFromModelName", () => {
   test("maps Grok, Claude, and GPT model ids", () => {
     expect(inferLlmProviderFromModelName("grok-4")).toBe("xAI (Grok)");
     expect(inferLlmProviderFromModelName("claude-sonnet-4")).toBe("Anthropic");
-    expect(inferLlmProviderFromModelName("gpt-4.1-mini")).toBe("OpenAI");
+    expect(inferLlmProviderFromModelName("gpt-6-luna")).toBe("OpenAI");
   });
 
   test("returns undefined when the model id is missing or unknown", () => {
@@ -73,7 +73,7 @@ describe("resolveLlmApiKeyEnvVar", () => {
   test("uses the model when the provider label has no name", () => {
     expect(resolveLlmApiKeyEnvVar("unknown", "grok-4")).toBe("XAI_API_KEY");
     expect(resolveLlmApiKeyEnvVar("unknown", "claude-sonnet-4")).toBe("ANTHROPIC_API_KEY");
-    expect(resolveLlmApiKeyEnvVar("unknown", "gpt-4.1-mini")).toBe("OPENAI_API_KEY");
+    expect(resolveLlmApiKeyEnvVar("unknown", "gpt-6-luna")).toBe("OPENAI_API_KEY");
   });
 
   test("returns unknown and does not guess OPENAI_API_KEY", () => {

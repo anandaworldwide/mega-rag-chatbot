@@ -66,7 +66,7 @@ describe("errorSanitization LLM provider auth errors", () => {
     expect(inferLlmProviderFromError(error)).toBe("unknown");
     expect(inferLlmProviderFromError(error, "grok-4")).toBe("xAI (Grok)");
     expect(inferLlmProviderFromError(error, "claude-sonnet-4")).toBe("Anthropic");
-    expect(inferLlmProviderFromError(error, "gpt-4.1-mini")).toBe("OpenAI");
+    expect(inferLlmProviderFromError(error, "gpt-6-luna")).toBe("OpenAI");
     expect(inferLlmProviderFromError(error, "mystery-local-model")).toBe("unknown");
   });
 

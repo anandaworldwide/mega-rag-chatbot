@@ -275,7 +275,7 @@ describe("claudeAbTest", () => {
     test("returns false for geo overrides where execution model differs from arm", () => {
       expect(
         isClaudeAbTestComparableAnswer({
-          model: "gpt-4.1-mini",
+          model: "gpt-6-luna",
           abTestModel: AB_TEST_FABLE_HOLDOUT_MODEL,
           isLocationQuery: true,
         })
@@ -285,7 +285,7 @@ describe("claudeAbTest", () => {
     test("returns false when model and abTestModel differ even without geo flag", () => {
       expect(
         isClaudeAbTestComparableAnswer({
-          model: "gpt-4.1-mini",
+          model: "gpt-6-luna",
           abTestModel: AB_TEST_GROK_MODEL,
         })
       ).toBe(false);

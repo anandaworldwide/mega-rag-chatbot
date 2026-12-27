@@ -276,7 +276,7 @@
     "showSourceCountSelector": false,
     "hideSources": true,
     "temperature": 0.3,
-    "modelName": "gpt-4.1-mini",
+    "modelName": "gpt-6-luna",
     "showRelatedQuestions": false,
     "enableGeoAwareness": true,
     "feedbackIcon": "michael.jpeg"

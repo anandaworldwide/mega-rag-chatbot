@@ -1,9 +1,20 @@
 import { ChatOpenAI } from "@langchain/openai";
 import { ChatAnthropic } from "@langchain/anthropic";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
-import { isAnthropicModel, isGrokModel } from "@/utils/server/llmModelIds";
+import {
+  isAnthropicModel,
+  isGrokModel,
+  isOpenAiGpt6Model,
+  openaiGpt6ChatCompletionsKwargs,
+} from "@/utils/server/llmModelIds";
 
-export { isAnthropicModel, isGrokModel };
+export {
+  isAnthropicModel,
+  isGrokModel,
+  isOpenAiGpt6Model,
+  openaiGpt6ChatCompletionsKwargs,
+  OPENAI_FAST_MODEL,
+} from "@/utils/server/llmModelIds";
 
 export type ChatModelOptions = {
   model: string;
@@ -109,6 +120,16 @@ export function getChatModel(options: ChatModelOptions): BaseChatModel {
         ...(serviceTier ? { service_tier: serviceTier } : {}),
       },
       ...(maxTokens !== undefined ? { maxTokens } : {}),
+    });
+  }
+
+  // gpt-6: do not pass maxTokens. Installed @langchain/openai 1.4.7 maps it to max_tokens.
+  if (isOpenAiGpt6Model(model)) {
+    return new ChatOpenAI({
+      model,
+      temperature,
+      streaming,
+      modelKwargs: openaiGpt6ChatCompletionsKwargs(maxTokens),
     });
   }
 
