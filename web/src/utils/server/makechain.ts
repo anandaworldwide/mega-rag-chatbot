@@ -11,7 +11,7 @@
  * - Proportional document retrieval across knowledge bases
  * - Model comparison capabilities for A/B testing different LLMs
  * - Streaming support for real-time responses
- * - Performance optimization: Uses efficient model (gpt-4.1-mini) for question rephrasing
+ * - Performance optimization: Uses efficient model (gpt-6-luna) for question rephrasing
  *
  * The system uses a multi-stage pipeline:
  * 1. Question processing - Converts follow-ups into standalone questions
@@ -28,6 +28,11 @@
 
 import { ChatOpenAI } from "@langchain/openai";
 import { getChatModel, isAnthropicModel } from "@/utils/server/llmProvider";
+import {
+  isOpenAiGpt6Model,
+  OPENAI_FAST_MODEL,
+  openaiGpt6ChatCompletionsKwargs,
+} from "@/utils/server/llmModelIds";
 import { attachLlmCallModel } from "@/utils/server/llmApiKeyIdentity";
 import {
   inferProviderFromModel,
@@ -668,7 +673,7 @@ export const makeChain = async (
   sendData?: (data: StreamingResponseData) => void,
   resolveDocs?: (docs: Document[]) => void,
   rephraseModelConfig: ModelConfig = {
-    model: "gpt-4.1-mini",
+    model: OPENAI_FAST_MODEL,
     temperature: 0.1,
   },
   temporarySession: boolean = false,
@@ -742,6 +747,9 @@ export const makeChain = async (
       temperature: rephraseModelConfig.temperature,
       model: rephraseModelConfig.model,
       streaming: false, // No need for streaming here
+      ...(isOpenAiGpt6Model(rephraseModelConfig.model)
+        ? { modelKwargs: openaiGpt6ChatCompletionsKwargs() }
+        : {}),
     }) as BaseLanguageModel;
 
     if (originalQuestion) {
@@ -1468,6 +1476,10 @@ Error details: ${errorString}`,
     if (modelName.toLowerCase().includes("grok")) {
       return 200000;
     }
+    // GPT-6 models have a 1.05M context window. Keep a practical RAG packing budget.
+    if (modelName.includes("gpt-6")) {
+      return 200000;
+    }
     // GPT-4.1 models (including mini, nano variants) have 128k context
     if (modelName.includes("gpt-4.1")) {
       return 128000;
@@ -1801,7 +1813,7 @@ async function loadFollowUpPrompt(type: "deeper" | "broader" | "apply", siteId?:
   }
 }
 
-// Generate follow-up question suggestions using GPT-4.1-mini (deeper, broader, and apply when configured)
+// Generate follow-up question suggestions using gpt-6-luna (deeper, broader, and apply when configured)
 export async function generateFollowUpSuggestions(
   originalQuestion: string,
   aiResponse: string,
@@ -1814,9 +1826,9 @@ export async function generateFollowUpSuggestions(
 
   // Create a lightweight model for suggestions
   const suggestionModel = new ChatOpenAI({
-    model: "gpt-4.1-mini",
+    model: OPENAI_FAST_MODEL,
     temperature: 0.7,
-    maxTokens: 200,
+    modelKwargs: openaiGpt6ChatCompletionsKwargs(200),
   });
 
   // Format conversation history for context
@@ -2023,7 +2035,7 @@ export async function setupAndExecuteLanguageModelChain(
 
   const modelName = modelOverride || siteConfig?.modelName || "gpt-4o";
   const temperature = siteConfig?.temperature || 0.3;
-  const rephraseModelName = "gpt-4.1-mini";
+  const rephraseModelName = OPENAI_FAST_MODEL;
   const rephraseTemperature = 0.1;
   let isLocationQuery = false;
   let answerModelUsed = modelName;

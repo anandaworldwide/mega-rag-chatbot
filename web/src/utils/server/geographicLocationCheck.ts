@@ -5,9 +5,10 @@
  */
 
 import { OpenAI } from "openai";
+import { OPENAI_FAST_MODEL } from "@/utils/server/llmModelIds";
 
-/** Fast OpenAI model for this check. Main still uses gpt-4.1-mini for other fast paths. */
-export const GEOGRAPHIC_LOCATION_CHECK_MODEL = "gpt-6-luna";
+/** Fast OpenAI model for this check. */
+export const GEOGRAPHIC_LOCATION_CHECK_MODEL = OPENAI_FAST_MODEL;
 
 /** Default wait limit in milliseconds. */
 export const GEOGRAPHIC_LOCATION_CHECK_TIMEOUT_MS = 2500;

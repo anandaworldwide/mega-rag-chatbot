@@ -69,7 +69,7 @@ The digest and manual routing use these default rules:
 Required for LLM upgrade:
 
 - `OPENAI_API_KEY`
-- Optional: `DOWNVOTE_TRIAGE_MODEL` to override the default triage model
+- Optional: `DOWNVOTE_TRIAGE_MODEL` to override the default triage model (`gpt-6-luna`)
 
 Required for Notion draft page creation:
 

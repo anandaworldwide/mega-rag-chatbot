@@ -1428,7 +1428,7 @@ describe("Retry Mechanism", () => {
             finalDocs: [],
             restatedQuestion: "Centers near 94705?",
             suggestionsPromise: Promise.resolve([]),
-            model: "gpt-4.1-mini",
+            model: "gpt-6-luna",
             temperature: 0.3,
             isLocationQuery: true,
           };
@@ -1500,7 +1500,7 @@ describe("Retry Mechanism", () => {
             finalDocs: [],
             restatedQuestion: "How do I meditate properly for better results and spiritual growth?",
             suggestionsPromise: Promise.resolve([{ id: "s1", text: "Go deeper?", type: "deeper" }]),
-            model: "gpt-4.1-mini",
+            model: "gpt-6-luna",
             temperature: 0.3,
             isLocationQuery: false,
           };
@@ -1957,7 +1957,7 @@ describe("Retry Mechanism", () => {
       process.env.OPENAI_API_KEY = "sk-rephrase-key-value-1111";
       const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
       (makeChainModule.setupAndExecuteLanguageModelChain as jest.Mock).mockImplementationOnce(async () => {
-        throw attachLlmCallModel(new Error("401 Incorrect API key provided"), "gpt-4.1-mini");
+        throw attachLlmCallModel(new Error("401 Incorrect API key provided"), "gpt-6-luna");
       });
 
       try {
