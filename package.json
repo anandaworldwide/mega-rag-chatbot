@@ -38,6 +38,10 @@
     "fast-xml-parser": "5.12.1",
     "glob": "15.0.9",
     "glob@7": "15.0.9",
+    "test-exclude": {
+      ".": "8.0.0",
+      "minimatch": "11.0.19"
+    },
     "minimatch@3": {
       "brace-expansion": "1.1.22"
     },
