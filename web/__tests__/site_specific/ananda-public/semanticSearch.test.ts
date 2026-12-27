@@ -21,9 +21,13 @@
 
 // Polyfill fetch for Node environment
 import fetch from "node-fetch";
-import jwt from "jsonwebtoken";
 import { v4 as uuidv4 } from "uuid";
 import { getEmbedding, cosineSimilarity } from "../../utils/embeddingUtils";
+import {
+  buildSemanticChatAuthHeaders,
+  generateSemanticTestToken,
+  siteRequiresLogin,
+} from "../../utils/semanticChatTestAuth";
 import {
   acceptLocationSearchMiss,
   GENERIC_REDIRECT_RESPONSES,
@@ -68,7 +72,10 @@ testRunner("Vivek Response Semantic Validation (ananda-public)", () => {
   // the probe below turns it off if geo data is usable.
   setAcceptLocationSearchMiss(true);
 
-  const getVivekResponse = async (query: string): Promise<string> => {
+  const getVivekResponse = async (
+    query: string,
+    history: { role: "user" | "assistant"; content: string }[] = []
+  ): Promise<string> => {
     const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3000"; // Default for local testing
     const endpoint = `${baseUrl}/api/chat/v1`;
 
@@ -79,7 +86,7 @@ testRunner("Vivek Response Semantic Validation (ananda-public)", () => {
     const requestBody = {
       question: query,
       collection: "whole_library", // Default collection for broad testing
-      history: [],
+      history: history,
       temporarySession: true, // Avoid Firestore writes during tests
       mediaTypes: { text: true }, // Assume text for basic tests
       sourceCount: 3, // Default source count
@@ -88,7 +95,7 @@ testRunner("Vivek Response Semantic Validation (ananda-public)", () => {
     };
 
     // Generate a fresh token for this request
-    const token = generateTestToken();
+    const token = generateSemanticTestToken();
 
     try {
       // Call the actual API endpoint using fetch
@@ -97,7 +104,7 @@ testRunner("Vivek Response Semantic Validation (ananda-public)", () => {
         headers: {
           "Content-Type": "application/json",
           Origin: baseUrl,
-          Authorization: `Bearer ${token}`,
+          ...buildSemanticChatAuthHeaders(token, {}, siteRequiresLogin(requestBody.siteId)),
         },
         body: JSON.stringify(requestBody),
       });
@@ -245,58 +252,16 @@ testRunner("Vivek Response Semantic Validation (ananda-public)", () => {
       // Let's simulate a previous interaction
       const history = [
         {
-          type: "human",
-          text: "Tell me about Kriya Yoga",
+          role: "user",
+          content: "Tell me about Kriya Yoga",
         },
         {
-          type: "ai",
-          text: "Kriya Yoga is an advanced meditation technique...", // Simplified previous response
+          role: "assistant",
+          content: "Kriya Yoga is an advanced meditation technique...", // Simplified previous response
         },
       ];
 
-      // Override getVivekResponse for this test to include history
-      const getVivekResponseWithHistory = async (query: string) => {
-        const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3000";
-        const endpoint = `${baseUrl}/api/chat/v1`;
-        const uuid = uuidv4();
-        const requestBody = {
-          question: query,
-          collection: "whole_library",
-          history: history,
-          temporarySession: true,
-          mediaTypes: { text: true },
-          sourceCount: 3,
-          siteId: "ananda-public",
-          uuid: uuid,
-        };
-        const token = generateTestToken();
-        const response = await fetch(endpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Origin: baseUrl,
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(requestBody),
-        });
-        if (!response.ok) {
-          throw new Error(`API request failed: ${response.status}`);
-        }
-        const responseText = await response.text();
-        // Simple text extraction for this specific test case
-        if (responseText.includes('"token":')) {
-          // Rough extraction for streaming
-          return responseText
-            .split("\n")
-            .filter((line) => line.includes('"token":'))
-            .map((line) => JSON.parse(line.substring(6)).token)
-            .join("")
-            .trim();
-        }
-        return responseText.trim();
-      };
-
-      const actualResponse = await getVivekResponseWithHistory(query);
+      const actualResponse = await getVivekResponse(query, history);
       const actualEmbedding = await getEmbedding(actualResponse);
 
       const expectedEmbeddings = await Promise.all(expectedResponseCanonical.map(getEmbedding));
@@ -763,58 +728,17 @@ testRunner("Vivek Response Semantic Validation (ananda-public)", () => {
       // Create history array with the initial query and a simplified response
       const history = [
         {
-          type: "human",
-          text: initialQuery,
+          role: "user",
+          content: initialQuery,
         },
         {
-          type: "ai",
-          text: "Using flowers can enhance your meditation and relationships by creating a serene environment and fostering positive energy. Here are some ways to incorporate flowers: Place fresh flowers in your meditation space to uplift the atmosphere and inspire tranquility. Use flowers as a focal point during meditation, visualizing their beauty and fragrance to deepen your concentration. Gift flowers to loved ones as a gesture of love and appreciation, strengthening your emotional connections. For more insights on meditation and relationships, check out these resources: [Meditation to Attract or Improve Relationships](https://www.ananda.org/meditation/meditation-support/articles/meditation-and-relationships) (explores how meditation enhances relationships) [How to Meditate](https://www.crystalclarity.com/products/how-to-meditate) (comprehensive guide on meditation techniques)",
+          role: "assistant",
+          content: "Using flowers can enhance your meditation and relationships by creating a serene environment and fostering positive energy. Here are some ways to incorporate flowers: Place fresh flowers in your meditation space to uplift the atmosphere and inspire tranquility. Use flowers as a focal point during meditation, visualizing their beauty and fragrance to deepen your concentration. Gift flowers to loved ones as a gesture of love and appreciation, strengthening your emotional connections. For more insights on meditation and relationships, check out these resources: [Meditation to Attract or Improve Relationships](https://www.ananda.org/meditation/meditation-support/articles/meditation-and-relationships) (explores how meditation enhances relationships) [How to Meditate](https://www.crystalclarity.com/products/how-to-meditate) (comprehensive guide on meditation techniques)",
         },
       ];
 
-      // Create a special version of getVivekResponse that includes history
-      const getVivekResponseWithHistory = async (query: string) => {
-        const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3000";
-        const endpoint = `${baseUrl}/api/chat/v1`;
-        const uuid = uuidv4();
-        const requestBody = {
-          question: query,
-          collection: "whole_library",
-          history: history,
-          temporarySession: true,
-          mediaTypes: { text: true },
-          sourceCount: 3,
-          siteId: "ananda-public",
-          uuid: uuid,
-        };
-        const token = generateTestToken();
-        const response = await fetch(endpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Origin: baseUrl,
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(requestBody),
-        });
-        if (!response.ok) {
-          throw new Error(`API request failed: ${response.status}`);
-        }
-        const responseText = await response.text();
-        // Extract text from streaming response
-        if (responseText.includes('"token":')) {
-          return responseText
-            .split("\n")
-            .filter((line) => line.includes('"token":'))
-            .map((line) => JSON.parse(line.substring(6)).token)
-            .join("")
-            .trim();
-        }
-        return responseText.trim();
-      };
-
       // Get the follow-up response with history
-      const followUpResponse = await getVivekResponseWithHistory(followUpQuery);
+      const followUpResponse = await getVivekResponse(followUpQuery, history);
 
       console.log(`Follow-up query: "${followUpQuery}"\nResponse: "${followUpResponse}"`);
 
@@ -1088,62 +1012,19 @@ testRunner("Vivek Response Semantic Validation (ananda-public)", () => {
         // Create history with location query and response
         const history = [
           {
-            type: "human",
-            text: locationQuery,
+            role: "user",
+            content: locationQuery,
           },
           {
-            type: "ai",
-            text: "The Expanding Light Retreat is located in Nevada City, California. To get there, you can find detailed directions and transportation options on the Getting Here page.",
+            role: "assistant",
+            content: "The Expanding Light Retreat is located in Nevada City, California. To get there, you can find detailed directions and transportation options on the Getting Here page.",
           },
         ];
 
         // Now ask a completely unrelated spiritual question
         const nonLocationQuery = "What is superconsciousness?";
 
-        // Override getVivekResponse for this test to include history
-        const getVivekResponseWithHistory = async (query: string) => {
-          const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3000";
-          const endpoint = `${baseUrl}/api/chat/v1`;
-          const uuid = uuidv4();
-          const requestBody = {
-            question: query,
-            collection: "whole_library",
-            history: history,
-            temporarySession: true,
-            mediaTypes: { text: true },
-            sourceCount: 3,
-            siteId: "ananda-public",
-            uuid: uuid,
-          };
-          const token = generateTestToken();
-          const response = await fetch(endpoint, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Origin: baseUrl,
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify(requestBody),
-          });
-          if (!response.ok) {
-            const errorText = await response.text();
-            console.error("API Error Response:", errorText);
-            throw new Error(`API request failed: ${response.status} - ${errorText}`);
-          }
-          const responseText = await response.text();
-          // Extract text from streaming response
-          if (responseText.includes('"token":')) {
-            return responseText
-              .split("\n")
-              .filter((line) => line.includes('"token":'))
-              .map((line) => JSON.parse(line.substring(6)).token)
-              .join("")
-              .trim();
-          }
-          return responseText.trim();
-        };
-
-        const actualResponse = await getVivekResponseWithHistory(nonLocationQuery);
+        const actualResponse = await getVivekResponse(nonLocationQuery, history);
 
         console.log(`Query: "${nonLocationQuery}"\nResponse: "${actualResponse}"`);
 
@@ -1516,41 +1397,3 @@ testRunner("Vivek Response Semantic Validation (ananda-public)", () => {
     );
   });
 });
-
-// Helper function to generate a test JWT token
-function generateTestToken(client = "web") {
-  // Ensure we have a valid secret key for signing
-  const secretKey = process.env.SECURE_TOKEN;
-  if (!secretKey) {
-    if (!runSemanticTests) {
-      // Return a mock token when not intending to run the tests
-      // This keeps the tests from failing outright when skipped
-      return "mock-jwt-token-for-testing";
-    }
-    throw new Error("SECURE_TOKEN environment variable is not set. Cannot generate test JWT.");
-  }
-
-  // CRITICAL: Use new Date() instead of Date.now() which is mocked in tests
-  // to have a fixed value from 2021 (which causes tokens to be expired)
-  const currentDate = new Date();
-  const nowInSeconds = Math.floor(currentDate.getTime() / 1000);
-  const expInSeconds = nowInSeconds + 3600; // 1 hour from now
-
-  // Create token with a defined payload using current timestamps
-  // Include issuer and audience for JWT verification
-  const token = jwt.sign(
-    {
-      client,
-      iat: nowInSeconds,
-      exp: expInSeconds,
-    },
-    secretKey,
-    {
-      algorithm: "HS256",
-      issuer: "mega-rag-chatbot",
-      audience: "mega-rag-chatbot-users",
-    }
-  );
-
-  return token;
-}

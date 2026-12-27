@@ -28,10 +28,14 @@
 
 // Polyfill fetch for Node environment
 import fetch from "node-fetch";
-import jwt from "jsonwebtoken";
 import { v4 as uuidv4 } from "uuid";
 import { getEmbedding, cosineSimilarity } from "../../utils/embeddingUtils";
 import { hasLahiriScopedNegation } from "../../utils/semanticAnswerGuards";
+import {
+  buildSemanticChatAuthHeaders,
+  generateSemanticTestToken,
+  siteRequiresLogin,
+} from "../../utils/semanticChatTestAuth";
 import { TitleScopeFilterConflictPayload, TitleScopeSuggestion } from "@/types/titleScope";
 
 // Skip all tests unless running with explicit flag
@@ -97,8 +101,8 @@ testRunner("Luca Response Semantic Validation (ananda)", () => {
       ...requestOverrides,
     };
 
-    // Generate a fresh token for this request (login sites require uuid in JWT)
-    const token = generateTestToken("web", uuid);
+    // Login sites require uuid in the JWT and the authToken cookie.
+    const token = generateSemanticTestToken({ client: "web", uuid });
 
     try {
       // Call the actual API endpoint using fetch
@@ -107,7 +111,7 @@ testRunner("Luca Response Semantic Validation (ananda)", () => {
         headers: {
           "Content-Type": "application/json",
           Origin: baseUrl,
-          Authorization: `Bearer ${token}`,
+          ...buildSemanticChatAuthHeaders(token, {}, siteRequiresLogin(requestBody.siteId)),
         },
         body: JSON.stringify(requestBody),
       });
@@ -189,14 +193,14 @@ testRunner("Luca Response Semantic Validation (ananda)", () => {
       ...requestOverrides,
     };
 
-    const token = generateTestToken("web", uuid);
+    const token = generateSemanticTestToken({ client: "web", uuid });
 
     const response = await fetch(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Origin: baseUrl,
-        Authorization: `Bearer ${token}`,
+        ...buildSemanticChatAuthHeaders(token, {}, siteRequiresLogin(requestBody.siteId)),
       },
       body: JSON.stringify(requestBody),
     });
@@ -544,12 +548,12 @@ testRunner("Luca Response Semantic Validation (ananda)", () => {
 
       const history = [
         {
-          type: "human",
-          text: initialQuery,
+          role: "user",
+          content: initialQuery,
         },
         {
-          type: "ai",
-          text: initialResponse,
+          role: "assistant",
+          content: initialResponse,
         },
       ];
 
@@ -1255,8 +1259,8 @@ testRunner("Luca Response Semantic Validation (ananda)", () => {
           "Bhagavad Gita class, 90 minutes, brand-new Ananda students, classroom setting. Include quotes (Master or Swamiji) and one short story. Just decide anything else and give me the full timed class outline.";
 
         const history = [
-          { type: "human", text: initialQuery },
-          { type: "ai", text: clarifyingReply },
+          { role: "user", content: initialQuery },
+          { role: "assistant", content: clarifyingReply },
         ];
 
         // Class outlines need richer grounding than default sourceCount: 3.
@@ -1408,41 +1412,3 @@ testRunner("Luca Response Semantic Validation (ananda)", () => {
   });
 });
 
-// Helper function to generate a test JWT token
-function generateTestToken(client = "web", uuid?: string) {
-  // Ensure we have a valid secret key for signing
-  const secretKey = process.env.SECURE_TOKEN;
-  if (!secretKey) {
-    if (!runSemanticTests) {
-      // Return a mock token when not intending to run the tests
-      // This keeps the tests from failing outright when skipped
-      return "mock-jwt-token-for-testing";
-    }
-    throw new Error("SECURE_TOKEN environment variable is not set. Cannot generate test JWT.");
-  }
-
-  // CRITICAL: Use new Date() instead of Date.now() which is mocked in tests
-  // to have a fixed value from 2021 (which causes tokens to be expired)
-  const currentDate = new Date();
-  const nowInSeconds = Math.floor(currentDate.getTime() / 1000);
-  const expInSeconds = nowInSeconds + 3600; // 1 hour from now
-
-  // Create token with a defined payload using current timestamps
-  // Include issuer and audience for JWT verification
-  const token = jwt.sign(
-    {
-      client,
-      ...(uuid ? { uuid } : {}),
-      iat: nowInSeconds,
-      exp: expInSeconds,
-    },
-    secretKey,
-    {
-      algorithm: "HS256",
-      issuer: "mega-rag-chatbot",
-      audience: "mega-rag-chatbot-users",
-    }
-  );
-
-  return token;
-}
