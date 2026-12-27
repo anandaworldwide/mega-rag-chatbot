@@ -176,34 +176,66 @@ function initChatbot() {
   }
 
   let enableFollowUpStreaming = false;
+  // Limit GET /api/siteFlags to 2500 ms. Chat POSTs still run after a stall or error.
+  const SITE_FLAGS_FETCH_TIMEOUT_MS = 2500;
 
-  function loadSiteFlags() {
+  async function loadSiteFlags() {
     if (typeof fetch !== "function") {
-      return Promise.resolve();
+      return;
     }
-    let pending;
+
+    let timeoutId = null;
+    let controller = null;
+    const fetchOptions = {};
+
+    if (typeof AbortController === "function") {
+      try {
+        controller = new AbortController();
+        fetchOptions.signal = controller.signal;
+      } catch (_error) {
+        controller = null;
+      }
+    }
+
     try {
-      pending = fetch(getBaseUrl() + API_PATHS.SITE_FLAGS);
+      let pending;
+      try {
+        pending = fetch(getBaseUrl() + API_PATHS.SITE_FLAGS, fetchOptions);
+      } catch (_error) {
+        enableFollowUpStreaming = false;
+        return;
+      }
+      if (!pending || typeof pending.then !== "function") {
+        return;
+      }
+
+      const result = await new Promise(function (resolve, reject) {
+        timeoutId = setTimeout(function () {
+          if (controller) {
+            try {
+              controller.abort();
+            } catch (_abortError) {
+              // Ignore abort errors.
+            }
+          }
+          reject(new Error("siteFlags timeout"));
+        }, SITE_FLAGS_FETCH_TIMEOUT_MS);
+        pending.then(resolve, reject);
+      });
+
+      if (!result || !result.ok) {
+        enableFollowUpStreaming = false;
+        return;
+      }
+      const data = await result.json();
+      enableFollowUpStreaming = readEnableFollowUpStreamingFromFlags(data);
     } catch (_error) {
       enableFollowUpStreaming = false;
-      return Promise.resolve();
+    } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
     }
-    if (!pending || typeof pending.then !== "function") {
-      return Promise.resolve();
-    }
-    return pending
-      .then(function (res) {
-        if (!res.ok) {
-          return null;
-        }
-        return res.json();
-      })
-      .then(function (data) {
-        enableFollowUpStreaming = readEnableFollowUpStreamingFromFlags(data);
-      })
-      .catch(function () {
-        enableFollowUpStreaming = false;
-      });
   }
 
   const siteFlagsPromise = loadSiteFlags();
