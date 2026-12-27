@@ -145,6 +145,12 @@ import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 import { Readable } from "stream";
 import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { initializeLocationIntentDetector, hasLocationIntentAsync } from "@/utils/server/locationIntentDetector";
+import {
+  classifyGeographicLocation,
+  isGeographicLocationCheckEnabled,
+  runLocationCheckWithRetrieval,
+  type GeographicLocationCheckResult,
+} from "@/utils/server/geographicLocationCheck";
 import { TechniqueRefusalStreamFilter } from "@/utils/server/techniqueRefusal";
 import { PineconeStore } from "@langchain/pinecone";
 import { TypedSuggestion } from "@/types/Suggestion";
@@ -688,6 +694,8 @@ export const makeChain = async (
   let rephraseModel: BaseLanguageModel; // New model for rephrasing
   let activeInitModel = rephraseModelConfig.model;
   let isLocationQuery = false; // Flag to track if this is a location query
+  let pendingLocationCheck: Promise<GeographicLocationCheckResult> | null = null;
+  let confirmDeferredGeoPath: (() => void) | null = null;
   const isDraftingQuery = isDraftingOrTranslationQuery(originalQuestion);
   let capturedAuthorScopeHint: AuthorScopeHint = "default";
   // Current user utterance captured before rephrase, so named-author detection cannot
@@ -801,6 +809,17 @@ export const makeChain = async (
       }
     }
 
+    let candidateLocationQuery = shouldUseGeoTools;
+    if (
+      candidateLocationQuery &&
+      isGeographicLocationCheckEnabled(siteConfig) &&
+      (englishRetrievalQuery || originalQuestion)
+    ) {
+      // Start the check now so it overlaps retrieval. Do not bind geo tools yet.
+      pendingLocationCheck = classifyGeographicLocation(englishRetrievalQuery || originalQuestion || "");
+      shouldUseGeoTools = false;
+    }
+
     // Anthropic adaptive thinking makes geo tool turns ~6-15s with no streamable text.
     // Run the entire geo path on a fast OpenAI model; keep sticky A/B arm separate (route persists it).
     // Grok and OpenAI primaries stay on-model for geo (no Anthropic handoff).
@@ -854,6 +873,49 @@ export const makeChain = async (
       }
     } else {
       answerModel = baseAnswerModel as BaseLanguageModel;
+    }
+
+    if (candidateLocationQuery && pendingLocationCheck) {
+      confirmDeferredGeoPath = () => {
+        isLocationQuery = true;
+        const deferredUseGeoFastModel = isAnthropicModel(model);
+        const deferredModelName = deferredUseGeoFastModel ? GEO_FAST_MODEL : model;
+        const deferredTemperature = deferredUseGeoFastModel ? 0.3 : temperature;
+        const geoAnswerModel = getChatModel({
+          temperature: deferredTemperature,
+          model: deferredModelName,
+          streaming: true,
+          ...(promptCacheKey ? { promptCacheKey } : {}),
+          ...(serviceTier && !deferredUseGeoFastModel ? { serviceTier } : {}),
+        });
+        const deferredTools: any[] = [];
+        if (geoTools.length > 0 && request) {
+          deferredTools.push(...geoTools);
+        }
+        if (bindRetrievalTools) {
+          deferredTools.push(...RETRIEVAL_TOOL_DEFINITIONS);
+        }
+        if (deferredTools.length > 0) {
+          if (typeof geoAnswerModel.bindTools !== "function") {
+            throw new Error(`Chat model "${deferredModelName}" does not support tool binding`);
+          }
+          answerModel = geoAnswerModel.bindTools(deferredTools) as BaseLanguageModel;
+        } else {
+          answerModel = geoAnswerModel as BaseLanguageModel;
+        }
+        console.log(
+          "✅ Geo-awareness tools bound after location check:",
+          originalQuestion?.substring(0, 100),
+          `(model=${deferredModelName}${deferredUseGeoFastModel ? `, abArm=${model}` : ""})`
+        );
+        if (sendData) {
+          sendData({
+            status: "searching_locations",
+            isLocationQuery: true,
+            ...(deferredUseGeoFastModel ? { model: deferredModelName } : {}),
+          });
+        }
+      };
     }
 
     // Capture shouldUseGeoTools for use in retrieval sequence
@@ -1026,16 +1088,49 @@ Error details: ${errorString}`,
       markSpanStart(timingMetrics, "retrieval");
       retrievalReturnedNoDocuments = false;
       try {
+      const applyConfirmedGeoPath = (): Document[] => {
+        confirmDeferredGeoPath?.();
+        retrievalReturnedNoDocuments = false;
+        if (sendData) {
+          sendData({ sourceDocs: [], isLocationQuery: true });
+        }
+        if (resolveDocs) {
+          resolveDocs([]);
+        }
+        if (timingMetrics) {
+          timingMetrics.retrievalMs = Date.now() - retrievalStart;
+        }
+        return [];
+      };
+
       if (cachedRag?.documents) {
+        const cachedDocuments = cachedRag.documents;
         if (timingMetrics) {
           timingMetrics.retrievalMs = 0;
         }
-        return cachedRag.documents;
+        const cachedLocationCheck = pendingLocationCheck;
+        pendingLocationCheck = null;
+        if (cachedLocationCheck) {
+          const { location, retrieved } = await runLocationCheckWithRetrieval(
+            cachedLocationCheck,
+            async () => cachedDocuments
+          );
+          if (location.isGeographicLocation) {
+            return applyConfirmedGeoPath();
+          }
+          return retrieved;
+        }
+        return cachedDocuments;
       }
+
+      const locationCheckPromise = pendingLocationCheck;
+      pendingLocationCheck = null;
+
+      const retrieveLibraryDocuments = async (emitSideEffects: boolean): Promise<Document[]> => {
       // Early return for location queries - skip Pinecone entirely for performance.
       // Drafting still retrieves; it only skips the empty-retrieval lecture and named-author / geo binds.
       if (isLocationQuery) {
-        if (sendData) {
+        if (sendData && emitSideEffects) {
           sendData({ sourceDocs: [], isLocationQuery: true });
         }
         if (timingMetrics) {
@@ -1264,10 +1359,10 @@ Error details: ${errorString}`,
         if (reason === "low_relevance" && minRetrievalScore !== undefined) {
           console.warn(formatRelevanceCutoffLog(minRetrievalScore, retrievalRelevance));
         }
-        if (sendData) {
+        if (sendData && emitSideEffects) {
           sendData({ sourceDocs: [] });
         }
-        if (resolveDocs) {
+        if (resolveDocs && emitSideEffects) {
           resolveDocs([]);
         }
         if (timingMetrics) {
@@ -1276,7 +1371,7 @@ Error details: ${errorString}`,
         return allDocuments;
       }
 
-      if (sendData) {
+      if (sendData && emitSideEffects) {
         try {
           // Validate serialization before streaming so a bad document falls back cleanly
           // to an empty source list instead of breaking the SSE stream. Route-level sendData
@@ -1288,13 +1383,46 @@ Error details: ${errorString}`,
           sendData({ sourceDocs: [] });
         }
       }
-      if (resolveDocs) {
+      if (resolveDocs && emitSideEffects) {
         resolveDocs(allDocuments);
       }
       if (timingMetrics) {
         timingMetrics.retrievalMs = Date.now() - retrievalStart;
       }
       return allDocuments;
+      };
+
+      if (locationCheckPromise) {
+        const { location, retrieved } = await runLocationCheckWithRetrieval(
+          locationCheckPromise,
+          () => retrieveLibraryDocuments(false)
+        );
+        if (location.isGeographicLocation) {
+          return applyConfirmedGeoPath();
+        }
+        if (retrieved.length === 0) {
+          if (sendData) {
+            sendData({ sourceDocs: [] });
+          }
+        } else if (sendData) {
+          try {
+            JSON.stringify(retrieved);
+            sendData({ sourceDocs: retrieved });
+          } catch (serializationError) {
+            console.error("Failed to serialize source documents for streaming:", serializationError);
+            sendData({ sourceDocs: [] });
+          }
+        }
+        if (resolveDocs) {
+          resolveDocs(retrieved);
+        }
+        if (timingMetrics) {
+          timingMetrics.retrievalMs = Date.now() - retrievalStart;
+        }
+        return retrieved;
+      }
+
+      return retrieveLibraryDocuments(true);
       } finally {
         markSpanEnd(timingMetrics, "retrieval");
       }
