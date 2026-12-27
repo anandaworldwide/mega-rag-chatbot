@@ -18,6 +18,12 @@ type WidgetHelpers = {
     jsonData: Record<string, unknown>,
     renderMarkdown: (text: string) => string
   ) => { accumulatedResponse: string; html: string | null };
+  aichatbotShouldSendStreamFollowUp: (flag: unknown) => boolean;
+  aichatbotApplyStreamFollowUpToBody: (
+    body: Record<string, unknown>,
+    flag: unknown
+  ) => Record<string, unknown>;
+  aichatbotReadEnableFollowUpStreamingFromFlags: (data: unknown) => boolean;
 };
 
 function loadWidgetHelpers(): WidgetHelpers {
@@ -28,6 +34,9 @@ function loadWidgetHelpers(): WidgetHelpers {
   vm.runInContext(helper, context);
   expect(context.window.aichatbotApplyWidgetAnswerFrame).toEqual(expect.any(Function));
   expect(context.window.aichatbotRenderWidgetAnswerFrame).toEqual(expect.any(Function));
+  expect(context.window.aichatbotShouldSendStreamFollowUp).toEqual(expect.any(Function));
+  expect(context.window.aichatbotApplyStreamFollowUpToBody).toEqual(expect.any(Function));
+  expect(context.window.aichatbotReadEnableFollowUpStreamingFromFlags).toEqual(expect.any(Function));
   return context.window as WidgetHelpers;
 }
 
@@ -108,8 +117,45 @@ describe("WordPress widget stream replace frame", () => {
   test("does not send streamFollowUp by default", () => {
     const source = fs.readFileSync(CHATBOT_JS, "utf8");
     expect(source).toMatch(/function buildChatRequestBody\(uuid/);
-    expect(source).toMatch(/options && options\.streamFollowUp === true/);
+    expect(source).toMatch(/applyStreamFollowUpToBody\(body, enableFollowUpStreaming\)/);
     expect(source).toMatch(/body: buildChatRequestBody\(uuid\)/);
+    expect(source).toMatch(/\/api\/siteFlags/);
+    expect(source).toMatch(/await siteFlagsPromise/);
     expect(source).not.toMatch(/streamFollowUp:\s*true/);
+  });
+});
+
+describe("WordPress widget site-config streamFollowUp wiring", () => {
+  test("enabled flag adds streamFollowUp true", () => {
+    const { aichatbotReadEnableFollowUpStreamingFromFlags, aichatbotApplyStreamFollowUpToBody } =
+      loadWidgetHelpers();
+    expect(aichatbotReadEnableFollowUpStreamingFromFlags({ enableFollowUpStreaming: true })).toBe(true);
+    expect(aichatbotApplyStreamFollowUpToBody({ question: "Q" }, true)).toEqual({
+      question: "Q",
+      streamFollowUp: true,
+    });
+  });
+
+  test("disabled flag omits streamFollowUp", () => {
+    const {
+      aichatbotReadEnableFollowUpStreamingFromFlags,
+      aichatbotApplyStreamFollowUpToBody,
+      aichatbotShouldSendStreamFollowUp,
+    } = loadWidgetHelpers();
+    expect(aichatbotReadEnableFollowUpStreamingFromFlags({ enableFollowUpStreaming: false })).toBe(false);
+    expect(aichatbotShouldSendStreamFollowUp(false)).toBe(false);
+    expect(aichatbotApplyStreamFollowUpToBody({ question: "Q" }, false)).toEqual({ question: "Q" });
+  });
+
+  test("omitted flag omits streamFollowUp", () => {
+    const {
+      aichatbotReadEnableFollowUpStreamingFromFlags,
+      aichatbotApplyStreamFollowUpToBody,
+      aichatbotShouldSendStreamFollowUp,
+    } = loadWidgetHelpers();
+    expect(aichatbotReadEnableFollowUpStreamingFromFlags(undefined)).toBe(false);
+    expect(aichatbotReadEnableFollowUpStreamingFromFlags({})).toBe(false);
+    expect(aichatbotShouldSendStreamFollowUp(undefined)).toBe(false);
+    expect(aichatbotApplyStreamFollowUpToBody({ question: "Q" }, undefined)).toEqual({ question: "Q" });
   });
 });

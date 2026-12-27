@@ -56,6 +56,10 @@ export const getEnableAuthorSelection = (siteConfig: SiteConfig | null) => siteC
 export const getEnableAutoAuthorScope = (siteConfig: SiteConfig | null) =>
   siteConfig?.enableAutoAuthorScope === true;
 
+// Check if follow-up answer streaming is enabled (defaults to false)
+export const getEnableFollowUpStreaming = (siteConfig: SiteConfig | null) =>
+  siteConfig?.enableFollowUpStreaming === true;
+
 // Default collection key when auto author scope is enabled
 export const getDefaultCollectionKey = (siteConfig: SiteConfig | null): string => {
   if (getEnableAutoAuthorScope(siteConfig)) {

@@ -23,6 +23,7 @@ import {
   getShowRelatedQuestions,
   getEnableAutoAuthorScope,
   getDefaultCollectionKey,
+  getEnableFollowUpStreaming,
 } from "@/utils/client/siteConfig";
 import { SiteConfig } from "@/types/siteConfig";
 
@@ -91,6 +92,7 @@ describe("siteConfig utils", () => {
       expect(getShowRelatedQuestions(null)).toBe(true);
       expect(getEnableAutoAuthorScope(null)).toBe(false);
       expect(getDefaultCollectionKey(null)).toBe("whole_library");
+      expect(getEnableFollowUpStreaming(null)).toBe(false);
     });
   });
 
@@ -157,6 +159,15 @@ describe("siteConfig utils", () => {
 
       expect(getEnableAutoAuthorScope(config)).toBe(false);
       expect(getDefaultCollectionKey(config)).toBe("master_swami");
+    });
+  });
+
+  describe("follow-up streaming flag", () => {
+    it("returns true only when enableFollowUpStreaming is true", () => {
+      expect(getEnableFollowUpStreaming({ ...mockSiteConfig, enableFollowUpStreaming: true })).toBe(true);
+      expect(getEnableFollowUpStreaming({ ...mockSiteConfig, enableFollowUpStreaming: false })).toBe(false);
+      expect(getEnableFollowUpStreaming({ ...mockSiteConfig, enableFollowUpStreaming: undefined })).toBe(false);
+      expect(getEnableFollowUpStreaming(mockSiteConfig)).toBe(false);
     });
   });
 

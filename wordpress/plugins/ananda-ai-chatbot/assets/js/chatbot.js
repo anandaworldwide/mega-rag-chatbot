@@ -125,6 +125,30 @@ if (typeof window !== "undefined") {
   window.aichatbotRenderWidgetAnswerFrame = renderWidgetAnswerFrame;
 }
 
+/**
+ * true sends streamFollowUp. false and omitted leave the field off.
+ */
+function shouldSendStreamFollowUp(flag) {
+  return flag === true;
+}
+
+function applyStreamFollowUpToBody(body, flag) {
+  if (shouldSendStreamFollowUp(flag)) {
+    body.streamFollowUp = true;
+  }
+  return body;
+}
+
+function readEnableFollowUpStreamingFromFlags(data) {
+  return shouldSendStreamFollowUp(data && data.enableFollowUpStreaming);
+}
+
+if (typeof window !== "undefined") {
+  window.aichatbotShouldSendStreamFollowUp = shouldSendStreamFollowUp;
+  window.aichatbotApplyStreamFollowUpToBody = applyStreamFollowUpToBody;
+  window.aichatbotReadEnableFollowUpStreamingFromFlags = readEnableFollowUpStreamingFromFlags;
+}
+
 function initChatbot() {
   // A JS-delay optimizer (e.g. FlyingPress) can replay this script; never
   // initialize twice or we'd build duplicate UI and event listeners.
@@ -136,6 +160,7 @@ function initChatbot() {
     CHAT: "/api/chat/v1",
     VOTE: "/api/vote",
     NPS: "/api/submitNpsSurvey",
+    SITE_FLAGS: "/api/siteFlags",
   };
 
   // Default base URL
@@ -149,6 +174,39 @@ function initChatbot() {
     const configuredUrl = aichatbotData.vercelUrl || DEFAULT_BASE_URL;
     return configuredUrl.replace(/\/+$/, "");
   }
+
+  let enableFollowUpStreaming = false;
+
+  function loadSiteFlags() {
+    if (typeof fetch !== "function") {
+      return Promise.resolve();
+    }
+    let pending;
+    try {
+      pending = fetch(getBaseUrl() + API_PATHS.SITE_FLAGS);
+    } catch (_error) {
+      enableFollowUpStreaming = false;
+      return Promise.resolve();
+    }
+    if (!pending || typeof pending.then !== "function") {
+      return Promise.resolve();
+    }
+    return pending
+      .then(function (res) {
+        if (!res.ok) {
+          return null;
+        }
+        return res.json();
+      })
+      .then(function (data) {
+        enableFollowUpStreaming = readEnableFollowUpStreamingFromFlags(data);
+      })
+      .catch(function () {
+        enableFollowUpStreaming = false;
+      });
+  }
+
+  const siteFlagsPromise = loadSiteFlags();
 
   // Simple UUID generator (needed by original script and NPS)
   function generateUUID() {
@@ -1431,7 +1489,7 @@ function initChatbot() {
         );
       }
 
-      function buildChatRequestBody(uuid, options) {
+      function buildChatRequestBody(uuid) {
         const body = {
           question: message,
           clientRequestId,
@@ -1453,9 +1511,7 @@ function initChatbot() {
           sourceCount: sourceCount,
           uuid: uuid,
         };
-        if (options && options.streamFollowUp === true) {
-          body.streamFollowUp = true;
-        }
+        applyStreamFollowUpToBody(body, enableFollowUpStreaming);
         return JSON.stringify(body);
       }
 
@@ -1471,6 +1527,7 @@ function initChatbot() {
         });
       }
 
+      await siteFlagsPromise;
       let requestUuid = visitorUuidForChat();
       let response = await sendChatRequest(requestUuid);
       if (response.status === 403) {

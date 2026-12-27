@@ -70,6 +70,8 @@ export const PUBLIC_PATHS: PublicPathsConfig = {
   alwaysPublicApis: [
     "/api/get-token",
     "/api/web-token",
+    // Public boolean flags from site config. Handler exposes no secrets.
+    "/api/siteFlags",
     "/api/contact",
     "/api/auth/requestPasswordReset",
     "/api/auth/resetPassword",
