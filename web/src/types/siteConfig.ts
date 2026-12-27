@@ -88,7 +88,6 @@ export interface SiteConfig {
   showVoting: boolean;
   includedLibraries?: LibraryConfigEntry[];
   enabledMediaTypes?: ("text" | "audio" | "youtube")[];
-  enableClaudeAbTest?: boolean;
   /** Soft "How did we do?" thumbs prompt after the first answer of a conversation */
   enableAnswerFeedbackPrompt?: boolean;
   showSourceCountSelector?: boolean;

@@ -1,5 +1,3 @@
-import { isClaudeAbTestComparableAnswer } from "@/utils/server/claudeAbTest";
-
 export type VoteStatsLookbackDays = 7 | 30;
 
 export type VoteStatsAnswerDoc = {
@@ -125,6 +123,20 @@ function emptyArm(arm: string): VoteStatsArmSummary {
   };
 }
 
+/** True when model matches the stored arm and the answer is not a location query. */
+function isComparableAnswer(answer: {
+  model?: string | null;
+  abTestModel?: string | null;
+  isLocationQuery?: boolean | null;
+}): boolean {
+  if (answer.isLocationQuery) {
+    return false;
+  }
+  const model = typeof answer.model === "string" ? answer.model.trim() : "";
+  const abTestModel = typeof answer.abTestModel === "string" ? answer.abTestModel.trim() : "";
+  return Boolean(model && abTestModel && model === abTestModel);
+}
+
 /**
  * Aggregate chat-log answers + downvote events for the admin vote / A/B dashboard.
  * Votes are attributed to answers created in the lookback window (upvote has no vote timestamp).
@@ -151,7 +163,7 @@ export function aggregateVoteStats(
     const abTestModel =
       typeof answer.abTestModel === "string" && answer.abTestModel.trim() ? answer.abTestModel.trim() : null;
     const isLocationQuery = answer.isLocationQuery === true;
-    const comparable = isClaudeAbTestComparableAnswer({
+    const comparable = isComparableAnswer({
       model,
       abTestModel,
       isLocationQuery,

@@ -40,7 +40,6 @@ describe("loadSiteConfig", () => {
           allowTemporarySessions: true,
           allowAllAnswersPage: true,
           queriesPerUserPerDay: 10,
-          enableClaudeAbTest: true,
           includedLibraries: ["lib1", "lib2"],
           header: {
             logo: "logo.png",
@@ -77,7 +76,6 @@ describe("loadSiteConfig", () => {
         allowTemporarySessions: true,
         allowAllAnswersPage: true,
         queriesPerUserPerDay: 10,
-        enableClaudeAbTest: true,
         enableAnswerFeedbackPrompt: false,
         includedLibraries: ["lib1", "lib2"],
         chatPlaceholder: "Ask a question...",
