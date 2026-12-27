@@ -123,7 +123,6 @@ function parseSiteConfig(siteId: string = "default"): SiteConfig | null {
       header: siteConfig.header || { logo: "", navItems: [] },
       footer: siteConfig.footer || { links: [] },
       includedLibraries: siteConfig.includedLibraries || null,
-      enableClaudeAbTest: siteConfig.enableClaudeAbTest === true,
       enableAnswerFeedbackPrompt: siteConfig.enableAnswerFeedbackPrompt === true,
     } as SiteConfig;
 

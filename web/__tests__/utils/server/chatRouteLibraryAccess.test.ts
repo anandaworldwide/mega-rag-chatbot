@@ -46,10 +46,6 @@ jest.mock("@/utils/server/emailOps", () => ({
   sendOpsAlert: jest.fn().mockResolvedValue(true),
 }));
 
-jest.mock("@/utils/server/claudeAbTest", () => ({
-  resolveClaudeAbTestModel: jest.fn().mockResolvedValue(null),
-}));
-
 jest.mock("@/utils/server/makechain", () => ({
   setupAndExecuteLanguageModelChain: jest.fn().mockResolvedValue({
     fullResponse: "Test response",

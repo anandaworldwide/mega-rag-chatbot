@@ -96,10 +96,6 @@ jest.mock("@/utils/server/emailOps", () => ({
   sendOpsAlert: jest.fn(),
 }));
 
-jest.mock("@/utils/server/claudeAbTest", () => ({
-  resolveClaudeAbTestModel: jest.fn().mockResolvedValue(null),
-}));
-
 process.env.SECURE_TOKEN = "stream-followup-protocol-secret";
 
 function signToken() {
