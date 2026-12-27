@@ -94,10 +94,6 @@ jest.mock("@/utils/server/emailOps", () => ({
   sendOpsAlert: jest.fn().mockResolvedValue(true),
 }));
 
-jest.mock("@/utils/server/claudeAbTest", () => ({
-  resolveClaudeAbTestModel: jest.fn().mockResolvedValue(null),
-}));
-
 jest.mock("@/utils/server/chatRequestIdempotency", () => ({
   ...jest.requireActual("@/utils/server/chatRequestIdempotency"),
   acquireChatRequestLock: jest.fn().mockResolvedValue("skipped"),

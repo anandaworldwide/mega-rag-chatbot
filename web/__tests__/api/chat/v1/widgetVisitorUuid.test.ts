@@ -71,7 +71,6 @@ jest.mock("@/utils/server/loadSiteConfig", () => {
     queriesPerUserPerDay: 200,
     enabledMediaTypes: ["text"],
     modelName: "gpt-4",
-    enableClaudeAbTest: false,
   };
 
   return {
@@ -83,10 +82,6 @@ jest.mock("@/utils/server/loadSiteConfig", () => {
 
 jest.mock("@/utils/server/emailOps", () => ({
   sendOpsAlert: jest.fn().mockResolvedValue(true),
-}));
-
-jest.mock("@/utils/server/claudeAbTest", () => ({
-  resolveClaudeAbTestModel: jest.fn().mockResolvedValue(null),
 }));
 
 jest.mock("@/utils/server/makechain", () => ({

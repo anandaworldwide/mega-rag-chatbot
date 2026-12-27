@@ -1798,7 +1798,7 @@ describe("makeChain", () => {
     expect(restated).toBe("What is meditation?");
   });
 
-  test("should use fast OpenAI model with streaming for Anthropic geo tool path", async () => {
+  test("keeps the primary model for Anthropic geo tool path", async () => {
     (getChatModel as unknown as jest.Mock).mockClear();
     (ChatOpenAI as unknown as jest.Mock).mockReset();
     (ChatOpenAI as unknown as jest.Mock).mockImplementation(() => ({
@@ -1828,14 +1828,13 @@ describe("makeChain", () => {
     );
 
     expect(getChatModel).toHaveBeenCalledWith({
-      temperature: 0.3,
-      model: "gpt-6-luna",
+      temperature: 0.4,
+      model: "claude-fable-5",
       streaming: true,
     });
     expect(sendData).toHaveBeenCalledWith({
       status: "searching_locations",
       isLocationQuery: true,
-      model: "gpt-6-luna",
     });
     expect(sendData).not.toHaveBeenCalledWith(
       expect.objectContaining({ token: expect.stringContaining("Searching locations") })

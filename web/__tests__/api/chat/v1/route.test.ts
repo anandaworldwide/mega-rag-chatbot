@@ -157,7 +157,6 @@ jest.mock("@/utils/server/loadSiteConfig", () => {
     queriesPerUserPerDay: 200,
     enabledMediaTypes: ["text", "video"],
     modelName: "gpt-4",
-    enableClaudeAbTest: true,
   };
 
   return {
@@ -170,10 +169,6 @@ jest.mock("@/utils/server/loadSiteConfig", () => {
 // Mock other deps
 jest.mock("@/utils/server/emailOps", () => ({
   sendOpsAlert: jest.fn().mockResolvedValue(true),
-}));
-
-jest.mock("@/utils/server/claudeAbTest", () => ({
-  resolveClaudeAbTestModel: jest.fn().mockResolvedValue(null),
 }));
 
 jest.mock("@/utils/server/makechain", () => ({
@@ -532,34 +527,6 @@ describe("Chat API Route", () => {
       } finally {
         mockSiteConfig.requireLogin = false;
         delete (global as { __TEST_JWT_PAYLOAD__?: unknown }).__TEST_JWT_PAYLOAD__;
-        restoreLock();
-      }
-    });
-
-    test("retry after A/B throw does not get 409", async () => {
-      const restoreLock = useInMemoryChatRequestLock();
-      const { resolveClaudeAbTestModel } = jest.requireMock("@/utils/server/claudeAbTest");
-      (resolveClaudeAbTestModel as jest.Mock).mockRejectedValueOnce(new Error("ab assignment failed"));
-      const lockId = "823e4567-e89b-42d3-a456-426614174000";
-      const body = {
-        question: "Test question",
-        collection: "master_swami",
-        uuid: TEST_BODY_UUID,
-        clientRequestId: lockId,
-        history: [],
-        temporarySession: false,
-        mediaTypes: { text: true },
-      };
-
-      try {
-        await expect(POST(chatLockRequest(body))).rejects.toThrow("ab assignment failed");
-
-        (resolveClaudeAbTestModel as jest.Mock).mockResolvedValue(null);
-        const retry = await POST(chatLockRequest(body));
-        expect(retry.status).not.toBe(409);
-        await drainChatResponse(retry);
-      } finally {
-        (resolveClaudeAbTestModel as jest.Mock).mockResolvedValue(null);
         restoreLock();
       }
     });
@@ -1574,18 +1541,6 @@ describe("Retry Mechanism", () => {
       resolveTitle!("Meditation practice for spiritual growth");
       await hangingTitle;
       await drainSse(reader);
-    });
-
-    test("temporary sessions skip Claude A/B assignment", async () => {
-      const { resolveClaudeAbTestModel } = jest.requireMock("@/utils/server/claudeAbTest");
-      (resolveClaudeAbTestModel as jest.Mock).mockClear();
-      mockChainWithSuggestions([]);
-
-      const response = await POST(buildStreamingRequest({ ...STREAM_BODY, temporarySession: true }));
-      expect(response.status).toBe(200);
-      await collectSseObjects(response);
-
-      expect(resolveClaudeAbTestModel).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
     });
 
     /**

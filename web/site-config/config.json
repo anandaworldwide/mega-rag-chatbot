@@ -162,7 +162,6 @@
       "links": []
     },
     "queriesPerUserPerDay": 200,
-    "enableClaudeAbTest": false,
     "enableAnswerFeedbackPrompt": true,
     "showSourceCountSelector": true,
     "enableWhatsNew": true,
@@ -273,7 +272,6 @@
       ]
     },
     "queriesPerUserPerDay": 100,
-    "enableClaudeAbTest": false,
     "showSourceCountSelector": false,
     "hideSources": true,
     "temperature": 0.3,
@@ -327,7 +325,6 @@
       ]
     },
     "queriesPerUserPerDay": 100,
-    "enableClaudeAbTest": false,
     "showSourceCountSelector": true,
     "temperature": 0.2,
     "modelName": "grok-4.5",
@@ -391,7 +388,6 @@
       ]
     },
     "queriesPerUserPerDay": 40,
-    "enableClaudeAbTest": false,
     "showSourceCountSelector": false,
     "temperature": 0.2,
     "modelName": "gpt-4o-mini",
@@ -426,7 +422,6 @@
       "links": []
     },
     "queriesPerUserPerDay": 150,
-    "enableClaudeAbTest": false,
     "showSourceCountSelector": true,
     "temperature": 0.4,
     "modelName": "gpt-4o",

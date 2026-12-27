@@ -50,9 +50,6 @@ import { computeStreamRate } from "@/utils/server/streamRate";
 import { consumeHedgedStream, HEDGE_FIRST_TOKEN_MS, type HedgeDecision } from "@/utils/server/firstTokenHedge";
 import { runWithQueryEmbeddingCache } from "@/utils/server/queryEmbedding";
 
-/** Fast OpenAI model used for geo tool selection + formatting when the primary model is Anthropic. */
-export const GEO_FAST_MODEL = OPENAI_FAST_MODEL;
-
 function recordHedgeDecision(timingMetrics: Record<string, unknown> | undefined, decision: HedgeDecision): void {
   if (!timingMetrics) {
     return;
@@ -133,10 +130,6 @@ export async function streamHedgedAnswer(
   return assembled;
 }
 
-const GEO_ANSWER_SYSTEM_PROMPT =
-  "You are answering a location/geo question about Ananda meditation centers and related locations. " +
-  "Use ONLY the tool results provided. Do not invent centers, addresses, websites, or phone numbers. " +
-  "Write a clear, helpful answer based only on those results.";
 import { ChatPromptTemplate } from "@langchain/core/prompts";
 import { RunnableSequence, RunnablePassthrough, RunnableLambda } from "@langchain/core/runnables";
 import { StringOutputParser } from "@langchain/core/output_parsers";
@@ -834,22 +827,16 @@ export const makeChain = async (
       shouldUseGeoTools = false;
     }
 
-    // Anthropic adaptive thinking makes geo tool turns ~6-15s with no streamable text.
-    // Run the entire geo path on a fast OpenAI model; keep sticky A/B arm separate (route persists it).
-    // Grok and OpenAI primaries stay on-model for geo (no Anthropic handoff).
-    const useGeoFastModel = shouldUseGeoTools && isAnthropicModel(model);
-    const answerModelName = useGeoFastModel ? GEO_FAST_MODEL : model;
-    const answerTemperature = useGeoFastModel ? 0.3 : temperature;
-    activeInitModel = answerModelName;
+    activeInitModel = model;
     const baseAnswerModel = getChatModel({
-      temperature: answerTemperature,
-      model: answerModelName,
+      temperature,
+      model,
       streaming: true,
       ...(promptCacheKey ? { promptCacheKey } : {}),
-      ...(serviceTier && !useGeoFastModel ? { serviceTier } : {}),
+      ...(serviceTier ? { serviceTier } : {}),
     });
 
-    // Retrieval tools: bound for non-Anthropic arms when enabled (Fable holdout keeps today's behavior).
+    // Retrieval tools: bound for non-Anthropic models when enabled.
     // Guidance is always answer-first; tools still bind for intentional expansion.
     const bindRetrievalTools = shouldBindRetrievalTools(siteConfig, model, isAnthropicModel);
 
@@ -863,7 +850,7 @@ export const makeChain = async (
 
     if (toolsToBind.length > 0) {
       if (typeof baseAnswerModel.bindTools !== "function") {
-        throw new Error(`Chat model "${answerModelName}" does not support tool binding`);
+        throw new Error(`Chat model "${model}" does not support tool binding`);
       }
       answerModel = baseAnswerModel.bindTools(toolsToBind) as BaseLanguageModel;
 
@@ -871,19 +858,18 @@ export const makeChain = async (
         console.log(
           "✅ Geo-awareness tools conditionally bound to chat model for location query:",
           originalQuestion?.substring(0, 100),
-          `(model=${answerModelName}${useGeoFastModel ? `, abArm=${model}` : ""})`
+          `(model=${model})`
         );
         // Status only — must not be a token (would falsely start TTFB / chars/sec clocks)
         if (sendData) {
           sendData({
             status: "searching_locations",
             isLocationQuery: true,
-            ...(useGeoFastModel ? { model: answerModelName } : {}),
           });
         }
       }
       if (bindRetrievalTools) {
-        console.log(`✅ Retrieval tools bound to chat model (model=${answerModelName})`);
+        console.log(`✅ Retrieval tools bound to chat model (model=${model})`);
       }
     } else {
       answerModel = baseAnswerModel as BaseLanguageModel;
@@ -892,15 +878,12 @@ export const makeChain = async (
     if (candidateLocationQuery && pendingLocationCheck) {
       confirmDeferredGeoPath = () => {
         isLocationQuery = true;
-        const deferredUseGeoFastModel = isAnthropicModel(model);
-        const deferredModelName = deferredUseGeoFastModel ? GEO_FAST_MODEL : model;
-        const deferredTemperature = deferredUseGeoFastModel ? 0.3 : temperature;
         const geoAnswerModel = getChatModel({
-          temperature: deferredTemperature,
-          model: deferredModelName,
+          temperature,
+          model,
           streaming: true,
           ...(promptCacheKey ? { promptCacheKey } : {}),
-          ...(serviceTier && !deferredUseGeoFastModel ? { serviceTier } : {}),
+          ...(serviceTier ? { serviceTier } : {}),
         });
         const deferredTools: any[] = [];
         if (geoTools.length > 0 && request) {
@@ -911,7 +894,7 @@ export const makeChain = async (
         }
         if (deferredTools.length > 0) {
           if (typeof geoAnswerModel.bindTools !== "function") {
-            throw new Error(`Chat model "${deferredModelName}" does not support tool binding`);
+            throw new Error(`Chat model "${model}" does not support tool binding`);
           }
           answerModel = geoAnswerModel.bindTools(deferredTools) as BaseLanguageModel;
         } else {
@@ -920,13 +903,12 @@ export const makeChain = async (
         console.log(
           "✅ Geo-awareness tools bound after location check:",
           originalQuestion?.substring(0, 100),
-          `(model=${deferredModelName}${deferredUseGeoFastModel ? `, abArm=${model}` : ""})`
+          `(model=${model})`
         );
         if (sendData) {
           sendData({
             status: "searching_locations",
             isLocationQuery: true,
-            ...(deferredUseGeoFastModel ? { model: deferredModelName } : {}),
           });
         }
       };
@@ -2068,7 +2050,7 @@ export async function setupAndExecuteLanguageModelChain(
     sendData(data);
   };
 
-  // Expose the answer model early so admin UI can show the A/B arm while streaming
+  // Expose the answer model early so the admin UI can show it while streaming
   sendData({ model: modelName });
 
   // Send site ID immediately
@@ -2758,16 +2740,14 @@ export async function setupAndExecuteLanguageModelChain(
             allToolMessages.push(...toolMessages);
 
             // Geo: no RAG sources (centers only). Retrieval: merge tool docs into context and answer.
-            const anthropicGeoOverride = !isRetrievalRound && isAnthropicModel(modelName);
-            const finalAnswerModelName = anthropicGeoOverride ? GEO_FAST_MODEL : modelName;
             let nextModel = getChatModel({
-              temperature: anthropicGeoOverride ? 0.3 : temperature,
-              model: finalAnswerModelName,
+              temperature,
+              model: modelName,
               streaming: true,
               ...(effectivePromptCacheKey ? { promptCacheKey: effectivePromptCacheKey } : {}),
-              ...(serviceTier && !anthropicGeoOverride ? { serviceTier } : {}),
+              ...(serviceTier ? { serviceTier } : {}),
             });
-            answerModelUsed = finalAnswerModelName;
+            answerModelUsed = modelName;
 
             // Only allow another retrieval tool round when the last round returned nothing usable,
             // or when complete_list still needs a full-list search.
@@ -2808,8 +2788,6 @@ export async function setupAndExecuteLanguageModelChain(
               });
               systemPrompt = reinvoke.system;
               humanPrompt = reinvoke.human;
-            } else if (anthropicGeoOverride) {
-              systemPrompt = GEO_ANSWER_SYSTEM_PROMPT;
             } else if (isCachePromptLayoutEnabled()) {
               systemPrompt = stripVariablePromptPlaceholders(siteTemplate);
             } else {
@@ -3171,7 +3149,7 @@ export async function setupAndExecuteLanguageModelChain(
         finalDocs: result.sourceDocuments,
         restatedQuestion: result.question,
         suggestionsPromise,
-        model: answerModelUsed, // Actual execution model (may be GEO_FAST_MODEL for Anthropic geo)
+        model: answerModelUsed,
         temperature: temperature, // Return the temperature used
         isLocationQuery,
       };
