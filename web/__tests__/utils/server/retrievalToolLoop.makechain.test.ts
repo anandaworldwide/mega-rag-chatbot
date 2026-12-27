@@ -202,7 +202,12 @@ function streamEventsWithSnippet(events: StreamingResponseData[], snippet: strin
 
 async function runLoop(
   question = "Give me some stories from Autobiography of a Yogi",
-  options?: { omitPineconeIndex?: boolean; onEvent?: (data: StreamingResponseData) => void }
+  options?: {
+    omitPineconeIndex?: boolean;
+    onEvent?: (data: StreamingResponseData) => void;
+    streamFollowUp?: boolean;
+    siteId?: string;
+  }
 ) {
   const events: StreamingResponseData[] = [];
   const sendData = (data: StreamingResponseData) => {
@@ -224,7 +229,7 @@ async function runLoop(
     },
   };
   const siteConfig = {
-    siteId: "default",
+    siteId: options?.siteId || "default",
     name: "Test",
     modelName: "grok-4.5",
     temperature: 0.3,
@@ -251,7 +256,8 @@ async function runLoop(
     "whole_library",
     undefined,
     200,
-    "loop-test"
+    "loop-test",
+    options?.streamFollowUp === true ? { streamFollowUp: true } : undefined
   );
 
   return { result, events };
@@ -1032,5 +1038,204 @@ describe("makechain retrieval tool loop", () => {
     expect(collectedAnswer(events)).toBe(FINAL_ANSWER);
     expect(result.fullResponse).toBe(FINAL_ANSWER);
     expect(executeRetrievalTool).toHaveBeenCalledTimes(1);
+  });
+
+  function followUpJoin(events: StreamingResponseData[]): { text: string; prefixes: string[] } {
+    let text = "";
+    let followUpStarted = false;
+    const prefixes: string[] = [];
+    for (const event of events) {
+      if (event.status === "retrieving_more_sources") {
+        followUpStarted = true;
+        text = event.token ?? "";
+        continue;
+      }
+      if (!followUpStarted) {
+        continue;
+      }
+      if (event.replace === true) {
+        text = event.token ?? "";
+      } else if (event.token) {
+        text += event.token;
+      }
+      prefixes.push(text);
+    }
+    return { text, prefixes };
+  }
+
+  function assertZ1Z2(events: StreamingResponseData[], saved: string) {
+    let followUpStarted = false;
+    let followUpTokenSent = false;
+    for (const event of events) {
+      if (typeof event.token === "string") {
+        expect(event.token).not.toMatch(/search_more_sources|get_adjacent_chunks|<tool_call|<function_call|<parameter/);
+      }
+      if (event.status === "retrieving_more_sources") {
+        followUpStarted = true;
+        expect(followUpTokenSent).toBe(false);
+        continue;
+      }
+      if (!followUpStarted) {
+        continue;
+      }
+      if (event.replace === true) {
+        expect(followUpTokenSent).toBe(false);
+      }
+      if (event.status && event.token && followUpTokenSent) {
+        throw new Error("status+token frame after the first follow-up token");
+      }
+      if (event.token) {
+        followUpTokenSent = true;
+      }
+    }
+    const join = followUpJoin(events);
+    expect(join.text).toBe(saved);
+    for (const prefix of join.prefixes) {
+      expect(saved.startsWith(prefix) || prefix === "").toBe(true);
+    }
+  }
+
+  describe("streamFollowUp flag-on twins of PR #348 holds", () => {
+    it("flag-on: holds a delayed follow-up answer until the retrieval stream ends", async () => {
+      const words = FORTY_WORD_REAL_ANSWER.split(/(\s+)/).filter((part) => part.length > 0);
+      mockFollowUpChunks = words;
+      mockFollowUpChunkDelayMs = 8;
+      (executeRetrievalTool as jest.Mock).mockResolvedValue({
+        ok: true,
+        documents: [fetchedDoc],
+        content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+      });
+
+      let sawRetrievalStatus = false;
+      let firstAnswerTokenWhileStreamOpen = false;
+      const { result, events } = await runLoop(undefined, {
+        streamFollowUp: true,
+        onEvent: (event) => {
+          if (event.status === "retrieving_more_sources") {
+            sawRetrievalStatus = true;
+            return;
+          }
+          if (sawRetrievalStatus && event.token && !firstAnswerTokenWhileStreamOpen) {
+            firstAnswerTokenWhileStreamOpen = mockFollowUpStreamDone === false;
+          }
+        },
+      });
+
+      expect(firstAnswerTokenWhileStreamOpen).toBe(false);
+      expect(collectedAnswer(events)).toBe(FORTY_WORD_REAL_ANSWER);
+      expect(result.fullResponse).toBe(FORTY_WORD_REAL_ANSWER);
+      assertZ1Z2(events, result.fullResponse);
+    });
+
+    it("flag-on: holds a fenced JSON retrieval payload until the incomplete check", async () => {
+      mockFollowUpContent = `\`\`\`json
+{"name": "search_more_sources", "parameters": {"query": "Was hat Meister gesagt?", "k": 8}}
+\`\`\``;
+      (executeRetrievalTool as jest.Mock).mockResolvedValue({
+        ok: true,
+        documents: [fetchedDoc],
+        content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+      });
+
+      const { result, events } = await runLoop(undefined, { streamFollowUp: true });
+
+      expect(streamEventsWithSnippet(events, "search_more_sources")).toHaveLength(0);
+      expect(streamEventsWithSnippet(events, "```")).toHaveLength(0);
+      expect(collectedAnswer(events)).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+      expect(result.fullResponse).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+      assertZ1Z2(events, result.fullResponse);
+    });
+
+    it("flag-on: holds a tool_call tag until the incomplete check", async () => {
+      mockFollowUpContent =
+        '<tool_call>\nsearch_more_sources({ query: "Was hat Meister gesagt?", k: 8 })\n</tool_call>';
+      (executeRetrievalTool as jest.Mock).mockResolvedValue({
+        ok: true,
+        documents: [fetchedDoc],
+        content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+      });
+
+      const { result, events } = await runLoop(undefined, { streamFollowUp: true });
+
+      expect(streamEventsWithSnippet(events, "<tool_call>")).toHaveLength(0);
+      expect(streamEventsWithSnippet(events, "search_more_sources")).toHaveLength(0);
+      expect(collectedAnswer(events)).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+      expect(result.fullResponse).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+      assertZ1Z2(events, result.fullResponse);
+    });
+
+    it("flag-on: holds a search_more_sources tag until the incomplete check", async () => {
+      mockFollowUpContent = '<search_more_sources query="Was hat Meister gesagt?" k="8"></search_more_sources>';
+      (executeRetrievalTool as jest.Mock).mockResolvedValue({
+        ok: true,
+        documents: [fetchedDoc],
+        content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+      });
+
+      const { result, events } = await runLoop(undefined, { streamFollowUp: true });
+
+      expect(streamEventsWithSnippet(events, "<search_more_sources")).toHaveLength(0);
+      expect(streamEventsWithSnippet(events, "search_more_sources")).toHaveLength(0);
+      expect(collectedAnswer(events)).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+      expect(result.fullResponse).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+      assertZ1Z2(events, result.fullResponse);
+    });
+
+    it("flag-on: holds narration followed by a tool call until the incomplete check", async () => {
+      mockFollowUpContent =
+        'I need more sources before I can finish this answer.\nsearch_more_sources({ query: "Was hat Meister gesagt?", k: 8 })';
+      (executeRetrievalTool as jest.Mock).mockResolvedValue({
+        ok: true,
+        documents: [fetchedDoc],
+        content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+      });
+
+      const { result, events } = await runLoop(undefined, { streamFollowUp: true });
+
+      expect(streamEventsWithSnippet(events, "search_more_sources")).toHaveLength(0);
+      expect(collectedAnswer(events)).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+      expect(result.fullResponse).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+      assertZ1Z2(events, result.fullResponse);
+    });
+
+    it("flag-on: holds a late retrieval tool call after more than 80 characters until the incomplete check", async () => {
+      mockFollowUpChunks = [
+        FORTY_WORD_REAL_ANSWER,
+        '\nsearch_more_sources({ query: "Was hat Meister gesagt?", k: 8 })',
+      ];
+      (executeRetrievalTool as jest.Mock).mockResolvedValue({
+        ok: true,
+        documents: [fetchedDoc],
+        content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+      });
+
+      const { result, events } = await runLoop(undefined, { streamFollowUp: true });
+
+      expect(FORTY_WORD_REAL_ANSWER.length).toBeGreaterThan(80);
+      expect(streamEventsWithSnippet(events, "search_more_sources")).toHaveLength(0);
+      expect(collectedAnswer(events)).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+      expect(result.fullResponse).toBe(RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE);
+      assertZ1Z2(events, result.fullResponse);
+    });
+
+    it("flag-on: sends no text when a follow-up reply has text and a new retrieval call", async () => {
+      const mixedText = "Here is a draft outline from the sources.";
+      mockFollowUpToolCallText = mixedText;
+      mockFollowUpToolCallArgs = '{"query":"Was hat Meister gesagt?","k":8}';
+      (executeRetrievalTool as jest.Mock).mockResolvedValue({
+        ok: true,
+        documents: [fetchedDoc],
+        content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+      });
+
+      const { result, events } = await runLoop(undefined, { streamFollowUp: true });
+
+      expect(streamEventsWithSnippet(events, mixedText)).toHaveLength(0);
+      expect(streamEventsWithSnippet(events, "search_more_sources")).toHaveLength(0);
+      expect(collectedAnswer(events)).toBe(FINAL_ANSWER);
+      expect(result.fullResponse).toBe(FINAL_ANSWER);
+      expect(executeRetrievalTool).toHaveBeenCalledTimes(1);
+      assertZ1Z2(events, result.fullResponse);
+    });
   });
 });

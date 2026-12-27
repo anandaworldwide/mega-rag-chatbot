@@ -31,6 +31,10 @@ settings.
   `weight`, and optional `accessEmailsEnv`. `accessEmailsEnv` names an env var that holds a comma-separated email
   allow list. Emails stay out of git. A library without this field is open to every user. A missing or empty env
   list hides that library.
+- `enableGeographicLocationCheck`: Optional boolean. Default is false. When true, the site starts a
+  location-vs-metaphor check at the same time as retrieval. Real geographic queries stay on the geo path.
+  Metaphorical language (path, nearness, place, inner center) stays on library retrieval. This flag lives in
+  site config only. It has no environment variable.
 - `enableSuggestedQueries`: Boolean to enable/disable suggested queries
 - `enableMediaTypeSelection`: Boolean to enable/disable media type selection
 - `enableAuthorSelection`: Boolean to enable/disable author selection

@@ -98,6 +98,11 @@ export interface SiteConfig {
   modelName?: string; // Added for LLM model selection
   showRelatedQuestions?: boolean; // Added to control visibility of related questions
   enableGeoAwareness?: boolean; // Added for geo-awareness functionality
+  /**
+   * Run a location-vs-metaphor check in parallel with retrieval.
+   * Site config only. No env var override.
+   */
+  enableGeographicLocationCheck?: boolean;
   enableRetrievalTools?: boolean; // Allow the answer model to request adjacent/additional RAG sources
   feedbackIcon?: string; // Site-specific feedback button icon
   redirectMappings?: {
