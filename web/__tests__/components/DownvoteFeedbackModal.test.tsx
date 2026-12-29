@@ -2,6 +2,7 @@ import React from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import DownvoteFeedbackModal from "@/components/DownvoteFeedbackModal";
+import { DEFAULT_DOWNVOTE_FEEDBACK_HINT } from "@/types/siteConfig";
 
 describe("DownvoteFeedbackModal", () => {
   const mockOnConfirm = jest.fn();
@@ -20,6 +21,26 @@ describe("DownvoteFeedbackModal", () => {
     expect(
       screen.getByText("Please select a reason for your downvote. Your feedback helps us improve.")
     ).toBeInTheDocument();
+    expect(screen.getByText(DEFAULT_DOWNVOTE_FEEDBACK_HINT)).toBeInTheDocument();
+    expect(screen.getByLabelText("Optional Comment (max 1000 chars):")).toHaveAttribute(
+      "aria-describedby",
+      "feedbackCommentHint"
+    );
+  });
+
+  it("uses site-config comment hint text when provided", () => {
+    render(
+      <DownvoteFeedbackModal
+        isOpen={true}
+        docId="test-doc-id"
+        onConfirm={mockOnConfirm}
+        onCancel={mockOnCancel}
+        commentHint="Comments help us improve library search."
+      />
+    );
+
+    expect(screen.getByText("Comments help us improve library search.")).toBeInTheDocument();
+    expect(screen.queryByText(DEFAULT_DOWNVOTE_FEEDBACK_HINT)).not.toBeInTheDocument();
   });
 
   it("does not render when closed", () => {
