@@ -60,6 +60,25 @@ export const getEnableAutoAuthorScope = (siteConfig: SiteConfig | null) =>
 export const getEnableFollowUpStreaming = (siteConfig: SiteConfig | null) =>
   siteConfig?.enableFollowUpStreaming === true;
 
+// Conversation starring stays on when the flag is omitted (current behavior)
+export const getEnableConversationStarring = (siteConfig: SiteConfig | null) =>
+  siteConfig?.enableConversationStarring !== false;
+
+// Content filters stay in the options row when the flag is omitted (current behavior)
+export const getCollapseFiltersInAdvancedDrawer = (siteConfig: SiteConfig | null) =>
+  siteConfig?.collapseFiltersInAdvancedDrawer === true;
+
+// True when the site exposes at least one FilterDropdown control
+export const getHasContentFilters = (siteConfig: SiteConfig | null): boolean => {
+  const libraries = siteConfig?.includedLibraries || [];
+  return (
+    getEnableMediaTypeSelection(siteConfig) ||
+    getEnableAuthorSelection(siteConfig) ||
+    libraries.length > 1 ||
+    (siteConfig?.showSourceCountSelector ?? false)
+  );
+};
+
 // Default collection key when auto author scope is enabled
 export const getDefaultCollectionKey = (siteConfig: SiteConfig | null): string => {
   if (getEnableAutoAuthorScope(siteConfig)) {

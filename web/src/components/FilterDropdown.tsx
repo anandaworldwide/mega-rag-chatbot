@@ -33,6 +33,70 @@ interface FilterDropdownProps {
   handleLibraryChange: (library: string) => void;
   sourceCount: number;
   setSourceCount: (count: number) => void;
+  /** Render filter controls in place instead of a floating dropdown. */
+  variant?: "dropdown" | "inline";
+}
+
+export function areContentFiltersModified(
+  siteConfig: SiteConfig | null,
+  mediaTypes: { text: boolean; audio: boolean; youtube: boolean },
+  collection: string,
+  selectedLibraries: string[],
+  sourceCount: number
+): boolean {
+  const showMediaTypeSelection = getEnableMediaTypeSelection(siteConfig);
+  const showAuthorSelection = getEnableAuthorSelection(siteConfig);
+  const availableLibraries = (siteConfig?.includedLibraries || []).slice().sort((a, b) => {
+    const nameA = libraryEntryName(a);
+    const nameB = libraryEntryName(b);
+    return nameA.toLowerCase().localeCompare(nameB.toLowerCase());
+  });
+  const showLibrarySelection = availableLibraries.length > 1;
+  const showSourceCountSelector = siteConfig?.showSourceCountSelector ?? false;
+
+  const siteEnabledMediaTypes = getEnabledMediaTypes(siteConfig);
+  const defaultMediaTypes = {
+    text: siteEnabledMediaTypes.includes("text"),
+    audio: siteEnabledMediaTypes.includes("audio"),
+    youtube: siteEnabledMediaTypes.includes("youtube"),
+  };
+  const defaultCollection = getDefaultCollectionKey(siteConfig);
+
+  const mediaTypesChanged =
+    showMediaTypeSelection &&
+    (() => {
+      const normalizeMediaTypes = (types: { text: boolean; audio: boolean; youtube: boolean }) => {
+        const checkedCount = Object.values(types).filter(Boolean).length;
+        if (checkedCount === 0) {
+          return {
+            text: siteEnabledMediaTypes.includes("text"),
+            audio: siteEnabledMediaTypes.includes("audio"),
+            youtube: siteEnabledMediaTypes.includes("youtube"),
+          };
+        }
+        return types;
+      };
+
+      const normalizedCurrent = normalizeMediaTypes(mediaTypes);
+      const normalizedDefault = normalizeMediaTypes(defaultMediaTypes);
+
+      return (
+        normalizedCurrent.text !== normalizedDefault.text ||
+        normalizedCurrent.audio !== normalizedDefault.audio ||
+        normalizedCurrent.youtube !== normalizedDefault.youtube
+      );
+    })();
+
+  const collectionChanged = showAuthorSelection && collection !== defaultCollection;
+  const defaultLibraries = availableLibraries.map(libraryEntryName);
+  const librariesChanged =
+    showLibrarySelection &&
+    (selectedLibraries.length !== defaultLibraries.length ||
+      !selectedLibraries.every((lib) => defaultLibraries.includes(lib)));
+  const defaultSourceCount = siteConfig?.defaultNumSources || 4;
+  const sourceCountChanged = showSourceCountSelector && sourceCount !== defaultSourceCount;
+
+  return mediaTypesChanged || collectionChanged || librariesChanged || sourceCountChanged;
 }
 
 export const FilterDropdown: React.FC<FilterDropdownProps> = ({
@@ -45,6 +109,7 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
   handleLibraryChange,
   sourceCount,
   setSourceCount,
+  variant = "dropdown",
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [dropdownPosition, setDropdownPosition] = useState({ top: 0, left: 0 });
@@ -77,68 +142,10 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
   const hasAnyFilters =
     showMediaTypeSelection || showAuthorSelection || showLibrarySelection || showSourceCountSelector;
 
-  // Determine if options have been changed from defaults
-  const isModified = useMemo((): boolean => {
-    const siteEnabledMediaTypes = getEnabledMediaTypes(siteConfig);
-    const defaultMediaTypes = {
-      text: siteEnabledMediaTypes.includes("text"),
-      audio: siteEnabledMediaTypes.includes("audio"),
-      youtube: siteEnabledMediaTypes.includes("youtube"),
-    };
-
-    const defaultCollection = getDefaultCollectionKey(siteConfig);
-
-    // Check media types (treat "none checked" as "all enabled checked")
-    const mediaTypesChanged =
-      showMediaTypeSelection &&
-      (() => {
-        const normalizeMediaTypes = (types: { text: boolean; audio: boolean; youtube: boolean }) => {
-          const checkedCount = Object.values(types).filter(Boolean).length;
-          if (checkedCount === 0) {
-            return {
-              text: siteEnabledMediaTypes.includes("text"),
-              audio: siteEnabledMediaTypes.includes("audio"),
-              youtube: siteEnabledMediaTypes.includes("youtube"),
-            };
-          }
-          return types;
-        };
-
-        const normalizedCurrent = normalizeMediaTypes(mediaTypes);
-        const normalizedDefault = normalizeMediaTypes(defaultMediaTypes);
-
-        return (
-          normalizedCurrent.text !== normalizedDefault.text ||
-          normalizedCurrent.audio !== normalizedDefault.audio ||
-          normalizedCurrent.youtube !== normalizedDefault.youtube
-        );
-      })();
-
-    const collectionChanged = showAuthorSelection && collection !== defaultCollection;
-
-    const defaultLibraries = availableLibraries.map(libraryEntryName);
-    const librariesChanged =
-      showLibrarySelection &&
-      (selectedLibraries.length !== defaultLibraries.length ||
-        !selectedLibraries.every((lib) => defaultLibraries.includes(lib)));
-
-    // Check if source count has been changed from default
-    const defaultSourceCount = siteConfig?.defaultNumSources || 4;
-    const sourceCountChanged = showSourceCountSelector && sourceCount !== defaultSourceCount;
-
-    return mediaTypesChanged || collectionChanged || librariesChanged || sourceCountChanged;
-  }, [
-    showMediaTypeSelection,
-    showAuthorSelection,
-    showLibrarySelection,
-    showSourceCountSelector,
-    mediaTypes,
-    collection,
-    selectedLibraries,
-    sourceCount,
-    siteConfig,
-    availableLibraries,
-  ]);
+  const isModified = useMemo(
+    () => areContentFiltersModified(siteConfig, mediaTypes, collection, selectedLibraries, sourceCount),
+    [siteConfig, mediaTypes, collection, selectedLibraries, sourceCount]
+  );
 
   // Helper function to format large numbers
   const formatCount = (count: number): string => {
@@ -354,240 +361,250 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
     return null;
   }
 
-  return (
-    <div className="relative">
-      {/* Dropdown Button */}
-      <button
-        ref={buttonRef}
-        type="button"
-        onClick={toggleDropdown}
-        className="relative flex items-center justify-center p-2 text-sm bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
-        aria-expanded={isOpen}
-        aria-haspopup="true"
-        aria-label="Content filters"
-        title="Content Filters"
-      >
-        <span className="relative inline-block" style={{ width: "20px", height: "20px" }}>
-          {isModified && (
-            <span
-              className="absolute inset-0 rounded-full transition-all duration-200"
-              style={{ backgroundColor: "#fff1c2" }}
-            />
-          )}
-          <span
-            className={`material-icons text-base absolute inset-0 flex items-center justify-center transition-all duration-200 ${
-              isModified ? "text-gray-700" : "text-gray-500"
-            }`}
-          >
-            filter_list
-          </span>
-        </span>
-      </button>
+  const isInline = variant === "inline";
 
-      {/* Dropdown Menu */}
-      {isOpen &&
-        typeof window !== "undefined" &&
-        createPortal(
-          <div
-            ref={dropdownMenuRef}
-            className="fixed bg-white border border-gray-200 rounded-xl shadow-lg z-[90] max-h-[calc(100vh-8rem)] overflow-y-auto transition-opacity duration-75"
-            style={{
+  const filterPanel = (
+    <div
+      ref={dropdownMenuRef}
+      data-testid={isInline ? "inline-filter-panel" : undefined}
+      className={
+        isInline
+          ? "bg-white border border-gray-200 rounded-xl"
+          : "fixed bg-white border border-gray-200 rounded-xl shadow-lg z-[90] max-h-[calc(100vh-8rem)] overflow-y-auto transition-opacity duration-75"
+      }
+      style={
+        isInline
+          ? undefined
+          : {
               top: `${dropdownPosition.top}px`,
               left: `${dropdownPosition.left}px`,
               width: "300px",
               opacity: isPositioned ? 1 : 0,
+            }
+      }
+    >
+      <div className="p-4 space-y-4">
+        {/* Header with info button */}
+        <div className="flex justify-between items-center mb-2">
+          <h3 className="text-sm font-medium text-gray-900">Content Filters</h3>
+          <button
+            type="button"
+            onClick={() => {
+              setShowControlsInfo(true);
+              logEvent("show_controls_info", "UI", "info_button");
             }}
+            className="text-gray-400 hover:text-gray-600 transition-colors"
+            aria-label="Filter options information"
           >
-            <div className="p-4 space-y-4">
-              {/* Header with info button */}
-              <div className="flex justify-between items-center mb-2">
-                <h3 className="text-sm font-medium text-gray-900">Content Filters</h3>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowControlsInfo(true);
-                    logEvent("show_controls_info", "UI", "info_button");
-                  }}
-                  className="text-gray-400 hover:text-gray-600 transition-colors"
-                  aria-label="Filter options information"
-                >
-                  <span className="material-icons text-lg">info_outline</span>
-                </button>
-              </div>
+            <span className="material-icons text-lg">info_outline</span>
+          </button>
+        </div>
 
-              {/* Media Type Selection */}
-              {showMediaTypeSelection && enabledMediaTypes.length > 0 && (
-                <div>
-                  <h4 className="text-sm font-medium text-gray-900 mb-2">Media Types</h4>
-                  <div className="space-y-2">
-                    {enabledMediaTypes.includes("text") && (
-                      <label className="flex items-center">
-                        <input
-                          type="checkbox"
-                          checked={mediaTypes.text}
-                          onChange={() => handleMediaTypeToggle("text")}
-                          className="mr-2 h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-                        />
-                        <span className="text-sm text-gray-700">
-                          Writings
-                          {stats?.mediaTypes?.text && (
-                            <span className="text-gray-400 ml-1">({formatCount(stats.mediaTypes.text)})</span>
-                          )}
-                        </span>
-                      </label>
+        {/* Media Type Selection */}
+        {showMediaTypeSelection && enabledMediaTypes.length > 0 && (
+          <div>
+            <h4 className="text-sm font-medium text-gray-900 mb-2">Media Types</h4>
+            <div className="space-y-2">
+              {enabledMediaTypes.includes("text") && (
+                <label className="flex items-center">
+                  <input
+                    type="checkbox"
+                    checked={mediaTypes.text}
+                    onChange={() => handleMediaTypeToggle("text")}
+                    className="mr-2 h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+                  />
+                  <span className="text-sm text-gray-700">
+                    Writings
+                    {stats?.mediaTypes?.text && (
+                      <span className="text-gray-400 ml-1">({formatCount(stats.mediaTypes.text)})</span>
                     )}
-                    {enabledMediaTypes.includes("audio") && (
-                      <label className="flex items-center">
-                        <input
-                          type="checkbox"
-                          checked={mediaTypes.audio}
-                          onChange={() => handleMediaTypeToggle("audio")}
-                          className="mr-2 h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-                        />
-                        <span className="text-sm text-gray-700">
-                          Audio
-                          {stats?.mediaTypes?.audio && (
-                            <span className="text-gray-400 ml-1">({formatCount(stats.mediaTypes.audio)})</span>
-                          )}
-                        </span>
-                      </label>
+                  </span>
+                </label>
+              )}
+              {enabledMediaTypes.includes("audio") && (
+                <label className="flex items-center">
+                  <input
+                    type="checkbox"
+                    checked={mediaTypes.audio}
+                    onChange={() => handleMediaTypeToggle("audio")}
+                    className="mr-2 h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+                  />
+                  <span className="text-sm text-gray-700">
+                    Audio
+                    {stats?.mediaTypes?.audio && (
+                      <span className="text-gray-400 ml-1">({formatCount(stats.mediaTypes.audio)})</span>
                     )}
-                    {enabledMediaTypes.includes("youtube") && (
-                      <label className="flex items-center">
-                        <input
-                          type="checkbox"
-                          checked={mediaTypes.youtube}
-                          onChange={() => handleMediaTypeToggle("youtube")}
-                          className="mr-2 h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-                        />
-                        <span className="text-sm text-gray-700">
-                          Video
-                          {stats?.mediaTypes?.youtube && (
-                            <span className="text-gray-400 ml-1">({formatCount(stats.mediaTypes.youtube)})</span>
-                          )}
-                        </span>
-                      </label>
+                  </span>
+                </label>
+              )}
+              {enabledMediaTypes.includes("youtube") && (
+                <label className="flex items-center">
+                  <input
+                    type="checkbox"
+                    checked={mediaTypes.youtube}
+                    onChange={() => handleMediaTypeToggle("youtube")}
+                    className="mr-2 h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+                  />
+                  <span className="text-sm text-gray-700">
+                    Video
+                    {stats?.mediaTypes?.youtube && (
+                      <span className="text-gray-400 ml-1">({formatCount(stats.mediaTypes.youtube)})</span>
                     )}
-                  </div>
-                </div>
-              )}
-
-              {/* Author/Collection Selection */}
-              {showAuthorSelection && Object.keys(collectionsConfig).length > 0 && (
-                <div>
-                  <h4 className="text-sm font-medium text-gray-900 mb-2">Authors</h4>
-                  <div className="space-y-2">
-                    {Object.entries(collectionsConfig).map(([key, value]) => {
-                      const count = getCollectionCount(key);
-                      return (
-                        <label key={key} className="flex items-center">
-                          <input
-                            type="radio"
-                            name="collection"
-                            value={key}
-                            checked={collection === key}
-                            onChange={() => handleCollectionSelect(key)}
-                            className="mr-2 h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300"
-                          />
-                          <span className="text-sm text-gray-700">
-                            {value}
-                            {count > 0 && <span className="text-gray-400 ml-1">({formatCount(count)})</span>}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Library Selection */}
-              {showLibrarySelection && (
-                <div>
-                  <h4 className="text-sm font-medium text-gray-900 mb-2">Content Collections</h4>
-                  <div className="space-y-2">
-                    {availableLibraries.map((lib) => {
-                      const libraryName = libraryEntryName(lib);
-                      const isLastSelected = selectedLibraries.length === 1 && selectedLibraries.includes(libraryName);
-                      return (
-                        <label key={libraryName} className="flex items-center cursor-pointer py-1">
-                          <input
-                            type="checkbox"
-                            checked={selectedLibraries.includes(libraryName)}
-                            onChange={() => handleLibraryToggle(libraryName)}
-                            disabled={isLastSelected}
-                            className="mr-2 h-5 w-5 text-blue-600 focus:ring-blue-500 border-gray-300 rounded disabled:opacity-50 disabled:cursor-not-allowed"
-                          />
-                          <span className={`text-sm ${isLastSelected ? "text-gray-500" : "text-gray-700"}`}>
-                            {libraryName}
-                            {stats?.libraries?.[libraryName] && (
-                              <span className="text-gray-400 ml-1">({formatCount(stats.libraries[libraryName])})</span>
-                            )}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Extra Sources Option */}
-              {showSourceCountSelector && (
-                <div>
-                  <h4 className="text-sm font-medium text-gray-900 mb-2">Response Depth</h4>
-                  <label className="flex items-start">
-                    <input
-                      type="checkbox"
-                      checked={sourceCount === 10}
-                      onChange={(e) => handleSourceCountToggle(e.target.checked)}
-                      className="mr-2 mt-0.5 h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-                    />
-                    <span className="text-sm text-gray-700">
-                      Use 10 sources instead of 4 for more comprehensive responses
-                    </span>
-                  </label>
-                </div>
-              )}
-
-              {/* Reset Button */}
-              {isModified && (
-                <div className="pt-3 mt-3 border-t border-gray-200">
-                  <button
-                    type="button"
-                    onClick={handleResetOptions}
-                    className="w-full flex items-center justify-center px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
-                  >
-                    <span className="material-icons text-base mr-2">refresh</span>
-                    Reset to Defaults
-                  </button>
-                </div>
-              )}
-
-              {/* Stats Legend */}
-              {stats && (
-                <div className="pt-3 mt-3 border-t border-gray-200">
-                  <div className="flex items-start text-xs text-gray-500">
-                    <svg
-                      className="w-4 h-4 mr-1.5 mt-0.5 flex-shrink-0"
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                      xmlns="http://www.w3.org/2000/svg"
-                    >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={2}
-                        d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                      />
-                    </svg>
-                    <span>Numbers indicate searchable content chunks available in each category</span>
-                  </div>
-                </div>
+                  </span>
+                </label>
               )}
             </div>
-          </div>,
-          document.body
+          </div>
         )}
+
+        {/* Author/Collection Selection */}
+        {showAuthorSelection && Object.keys(collectionsConfig).length > 0 && (
+          <div>
+            <h4 className="text-sm font-medium text-gray-900 mb-2">Authors</h4>
+            <div className="space-y-2">
+              {Object.entries(collectionsConfig).map(([key, value]) => {
+                const count = getCollectionCount(key);
+                return (
+                  <label key={key} className="flex items-center">
+                    <input
+                      type="radio"
+                      name="collection"
+                      value={key}
+                      checked={collection === key}
+                      onChange={() => handleCollectionSelect(key)}
+                      className="mr-2 h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300"
+                    />
+                    <span className="text-sm text-gray-700">
+                      {value}
+                      {count > 0 && <span className="text-gray-400 ml-1">({formatCount(count)})</span>}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Library Selection */}
+        {showLibrarySelection && (
+          <div>
+            <h4 className="text-sm font-medium text-gray-900 mb-2">Content Collections</h4>
+            <div className="space-y-2">
+              {availableLibraries.map((lib) => {
+                const libraryName = libraryEntryName(lib);
+                const isLastSelected = selectedLibraries.length === 1 && selectedLibraries.includes(libraryName);
+                return (
+                  <label key={libraryName} className="flex items-center cursor-pointer py-1">
+                    <input
+                      type="checkbox"
+                      checked={selectedLibraries.includes(libraryName)}
+                      onChange={() => handleLibraryToggle(libraryName)}
+                      disabled={isLastSelected}
+                      className="mr-2 h-5 w-5 text-blue-600 focus:ring-blue-500 border-gray-300 rounded disabled:opacity-50 disabled:cursor-not-allowed"
+                    />
+                    <span className={`text-sm ${isLastSelected ? "text-gray-500" : "text-gray-700"}`}>
+                      {libraryName}
+                      {stats?.libraries?.[libraryName] && (
+                        <span className="text-gray-400 ml-1">({formatCount(stats.libraries[libraryName])})</span>
+                      )}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Extra Sources Option */}
+        {showSourceCountSelector && (
+          <div>
+            <h4 className="text-sm font-medium text-gray-900 mb-2">Response Depth</h4>
+            <label className="flex items-start">
+              <input
+                type="checkbox"
+                checked={sourceCount === 10}
+                onChange={(e) => handleSourceCountToggle(e.target.checked)}
+                className="mr-2 mt-0.5 h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+              />
+              <span className="text-sm text-gray-700">
+                Use 10 sources instead of 4 for more comprehensive responses
+              </span>
+            </label>
+          </div>
+        )}
+
+        {/* Reset Button */}
+        {isModified && (
+          <div className="pt-3 mt-3 border-t border-gray-200">
+            <button
+              type="button"
+              onClick={handleResetOptions}
+              className="w-full flex items-center justify-center px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
+            >
+              <span className="material-icons text-base mr-2">refresh</span>
+              Reset to Defaults
+            </button>
+          </div>
+        )}
+
+        {/* Stats Legend */}
+        {stats && (
+          <div className="pt-3 mt-3 border-t border-gray-200">
+            <div className="flex items-start text-xs text-gray-500">
+              <svg
+                className="w-4 h-4 mr-1.5 mt-0.5 flex-shrink-0"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+                />
+              </svg>
+              <span>Numbers indicate searchable content chunks available in each category</span>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className={isInline ? "w-full" : "relative"}>
+      {!isInline && (
+        <button
+          ref={buttonRef}
+          type="button"
+          onClick={toggleDropdown}
+          className="relative flex items-center justify-center p-2 text-sm bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
+          aria-expanded={isOpen}
+          aria-haspopup="true"
+          aria-label="Content filters"
+          title="Content Filters"
+        >
+          <span className="relative inline-block" style={{ width: "20px", height: "20px" }}>
+            {isModified && (
+              <span
+                className="absolute inset-0 rounded-full transition-all duration-200"
+                style={{ backgroundColor: "#fff1c2" }}
+              />
+            )}
+            <span
+              className={`material-icons text-base absolute inset-0 flex items-center justify-center transition-all duration-200 ${
+                isModified ? "text-gray-700" : "text-gray-500"
+              }`}
+            >
+              filter_list
+            </span>
+          </span>
+        </button>
+      )}
+
+      {isInline ? filterPanel : isOpen && typeof window !== "undefined" && createPortal(filterPanel, document.body)}
 
       {/* Controls Info Modal */}
       {showControlsInfo &&

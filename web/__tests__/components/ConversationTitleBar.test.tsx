@@ -156,6 +156,36 @@ describe("ConversationTitleBar", () => {
         {}
       );
     });
+
+    it("renders StarButton when starring is on", () => {
+      render(
+        <ConversationTitleBar
+          convId="test-conv-id"
+          title="Test"
+          isStarred={false}
+          onStarChange={mockOnStarChange}
+          enableConversationStarring={true}
+        />
+      );
+
+      expect(screen.getByTestId("star-button")).toBeInTheDocument();
+    });
+
+    it("hides StarButton when starring is off", () => {
+      render(
+        <ConversationTitleBar
+          convId="test-conv-id"
+          title="Test"
+          isStarred={false}
+          onStarChange={mockOnStarChange}
+          enableConversationStarring={false}
+        />
+      );
+
+      expect(screen.queryByTestId("star-button")).not.toBeInTheDocument();
+      expect(screen.getByText("Test")).toBeInTheDocument();
+      expect(mockStarButton).not.toHaveBeenCalled();
+    });
   });
 
   describe("Star Change Handler", () => {
