@@ -33,4 +33,24 @@ describe("WebVitalsReporter", () => {
 
     expect(logWebVitalEvent).toHaveBeenCalledWith(reportedMetric);
   });
+
+  it("keeps the same hook callback on re-render so metrics are not double-sent", () => {
+    const { rerender } = render(<WebVitalsReporter />);
+    rerender(<WebVitalsReporter />);
+
+    expect(mockUseReportWebVitals).toHaveBeenCalledTimes(2);
+    expect(mockUseReportWebVitals.mock.calls[0][0]).toBe(logWebVitalEvent);
+    expect(mockUseReportWebVitals.mock.calls[1][0]).toBe(logWebVitalEvent);
+
+    const reportedMetric = {
+      id: "v3-inp-1",
+      name: "INP",
+      value: 48,
+      rating: "good",
+      navigationType: "navigate",
+    };
+    mockUseReportWebVitals.mock.calls[0][0](reportedMetric);
+    expect(logWebVitalEvent).toHaveBeenCalledTimes(1);
+    expect(logWebVitalEvent).toHaveBeenCalledWith(reportedMetric);
+  });
 });
