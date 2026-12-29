@@ -80,7 +80,6 @@ const mockSiteConfigs = {
     loginImage: null,
     npsSurveyFrequencyDays: 0,
     queriesPerUserPerDay: 100,
-    showSourceCountSelector: true,
     temperature: 0.5,
     modelName: "gpt-test",
     // Add other fields based on the actual config.json and SiteConfig type
@@ -143,7 +142,6 @@ const mockSiteConfigs = {
     loginImage: null,
     npsSurveyFrequencyDays: 0,
     queriesPerUserPerDay: 100,
-    showSourceCountSelector: true,
     temperature: 0.5,
     modelName: "gpt-test",
     enabledMediaTypes: ["text", "audio", "video", "youtube"],

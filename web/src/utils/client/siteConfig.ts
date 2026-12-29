@@ -71,12 +71,7 @@ export const getCollapseFiltersInAdvancedDrawer = (siteConfig: SiteConfig | null
 // True when the site exposes at least one FilterDropdown control
 export const getHasContentFilters = (siteConfig: SiteConfig | null): boolean => {
   const libraries = siteConfig?.includedLibraries || [];
-  return (
-    getEnableMediaTypeSelection(siteConfig) ||
-    getEnableAuthorSelection(siteConfig) ||
-    libraries.length > 1 ||
-    (siteConfig?.showSourceCountSelector ?? false)
-  );
+  return getEnableMediaTypeSelection(siteConfig) || getEnableAuthorSelection(siteConfig) || libraries.length > 1;
 };
 
 // Default collection key when auto author scope is enabled

@@ -204,7 +204,7 @@ describe("siteConfig utils", () => {
   });
 
   describe("has content filters", () => {
-    it("is true when media, author, extra libraries, or source count is on", () => {
+    it("is true when media, author, or extra libraries is on", () => {
       expect(getHasContentFilters(mockSiteConfig)).toBe(true);
       expect(
         getHasContentFilters({
@@ -212,15 +212,6 @@ describe("siteConfig utils", () => {
           enableMediaTypeSelection: false,
           enableAuthorSelection: false,
           includedLibraries: ["a", "b"],
-        })
-      ).toBe(true);
-      expect(
-        getHasContentFilters({
-          ...mockSiteConfig,
-          enableMediaTypeSelection: false,
-          enableAuthorSelection: false,
-          includedLibraries: ["one"],
-          showSourceCountSelector: true,
         })
       ).toBe(true);
     });
@@ -232,7 +223,6 @@ describe("siteConfig utils", () => {
           enableMediaTypeSelection: false,
           enableAuthorSelection: false,
           includedLibraries: ["one"],
-          showSourceCountSelector: false,
         })
       ).toBe(false);
     });

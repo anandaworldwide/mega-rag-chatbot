@@ -96,7 +96,6 @@ export interface SiteConfig {
    * Default: "Your comments help us fix search results."
    */
   downvoteFeedbackHint?: string;
-  showSourceCountSelector?: boolean;
   hideSources?: boolean;
   defaultNumSources?: number;
   temperature?: number; // Added for LLM temperature setting

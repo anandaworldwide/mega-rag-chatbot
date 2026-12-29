@@ -83,8 +83,6 @@ describe("ChatInput", () => {
     setIsNearBottom: jest.fn(),
     isLoadingQueries: false,
     onTemporarySessionChange: jest.fn(),
-    sourceCount: 0,
-    setSourceCount: jest.fn(),
     selectedTitleScope: null,
     setSelectedTitleScope: jest.fn(),
     isChatEmpty: true,
@@ -240,27 +238,14 @@ describe("ChatInput", () => {
     expect(screen.getByText("What is yoga?")).toBeInTheDocument();
   });
 
-  it("passes sourceCount props to FilterDropdown", () => {
-    const mockSetSourceCount = jest.fn();
-    const props = {
-      ...defaultProps,
-      sourceCount: 10,
-      setSourceCount: mockSetSourceCount,
-      siteConfig: {
-        ...mockSiteConfig,
-        showSourceCountSelector: true,
-      },
-    };
+  it("does not show a source-count checkbox in the filter panel", () => {
+    render(<ChatInput {...defaultProps} />);
 
-    render(<ChatInput {...props} />);
-
-    // Open the filter dropdown (extra sources option is now in FilterDropdown)
     const filterButton = screen.getByRole("button", { name: /content filters/i });
     fireEvent.click(filterButton);
 
-    // Verify response depth option is present
-    expect(screen.getByText("Response Depth")).toBeInTheDocument();
-    expect(screen.getByText(/Use 10 sources/)).toBeInTheDocument();
+    expect(screen.queryByText("Response Depth")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Use 10 sources/)).not.toBeInTheDocument();
   });
 
   it("exposes Voice Control names for the chat field and send button", () => {
@@ -640,6 +625,8 @@ describe("ChatInput mobile follow-up auto-hide", () => {
       expect(toggle).toHaveAttribute("aria-expanded", "true");
       expect(screen.getByTestId("advanced-filters-panel")).toBeInTheDocument();
       expect(screen.getByText("Media Types")).toBeInTheDocument();
+      expect(screen.queryByText("Response Depth")).not.toBeInTheDocument();
+      expect(screen.queryByText(/Use 10 sources/)).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /content filters/i })).not.toBeInTheDocument();
 
       await user.keyboard("{Escape}");
@@ -767,7 +754,6 @@ describe("ChatInput mobile follow-up auto-hide", () => {
             enableMediaTypeSelection: false,
             enableAuthorSelection: false,
             includedLibraries: [],
-            showSourceCountSelector: false,
           }}
         />
       );

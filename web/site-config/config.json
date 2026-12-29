@@ -162,7 +162,6 @@
       "links": []
     },
     "queriesPerUserPerDay": 200,
-    "showSourceCountSelector": true,
     "enableWhatsNew": true,
     "enableApplySuggestions": true,
     "temperature": 0.4,
@@ -274,7 +273,6 @@
       ]
     },
     "queriesPerUserPerDay": 100,
-    "showSourceCountSelector": false,
     "hideSources": true,
     "temperature": 0.3,
     "modelName": "gpt-6-luna",
@@ -328,7 +326,6 @@
       ]
     },
     "queriesPerUserPerDay": 100,
-    "showSourceCountSelector": true,
     "temperature": 0.2,
     "modelName": "grok-4.5",
     "enableRetrievalTools": true,
@@ -393,7 +390,6 @@
       ]
     },
     "queriesPerUserPerDay": 40,
-    "showSourceCountSelector": false,
     "temperature": 0.2,
     "modelName": "gpt-4o-mini",
     "feedbackIcon": "bot-image.png"
@@ -427,7 +423,6 @@
       "links": []
     },
     "queriesPerUserPerDay": 150,
-    "showSourceCountSelector": true,
     "temperature": 0.4,
     "modelName": "gpt-4o",
     "enableGeoAwareness": false,
