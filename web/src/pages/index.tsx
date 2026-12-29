@@ -20,14 +20,12 @@ import MessageItem from "@/components/MessageItem";
 import DownvoteFeedbackModal from "@/components/DownvoteFeedbackModal";
 import ChatHistorySidebar from "@/components/ChatHistorySidebar";
 import ConversationTitleBar from "@/components/ConversationTitleBar";
-import StarButton from "@/components/StarButton";
 
 // Hook imports
 import usePopup from "@/hooks/usePopup";
 import { useSuggestedQueries } from "@/hooks/useSuggestedQueries";
 import { useChat } from "@/hooks/useChat";
 import { useMultipleCollections } from "@/hooks/useMultipleCollections";
-import { useChatHistory } from "@/hooks/useChatHistory";
 
 // Utility imports
 import { logEvent } from "@/utils/client/analytics";
@@ -43,7 +41,6 @@ import {
   getEnabledMediaTypes,
   getDefaultCollectionKey,
   getEnableFollowUpStreaming,
-  getEnableConversationStarring,
 } from "@/utils/client/siteConfig";
 import { Document } from "@langchain/core/documents";
 import { libraryEntryName } from "@/utils/libraryEntries";
@@ -344,15 +341,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     loadingRef.current = loading;
   }, [loading]);
 
-  const enableConversationStarring = getEnableConversationStarring(siteConfig);
-
-  // Chat history hook for star/unstar functionality
-  const { starConversation, unstarConversation, conversations } = useChatHistory(
-    20,
-    !!siteConfig?.requireLogin,
-    enableConversationStarring
-  );
-
   // Track current conversation ID for follow-up messages
   const [currentConvId, setCurrentConvId] = useState<string | null>(null);
   const currentConvIdRef = useRef<string | null>(null);
@@ -414,43 +402,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     sidebarRefetchRef.current = refetch;
   }, []);
 
-  // Track if star change is coming from sidebar (to avoid duplicate API calls)
-  const isStarChangeFromSidebarRef = useRef<boolean>(false);
-
-  // Handler for star/unstar conversation
-  const handleStarChange = useCallback(
-    async (convId: string, newStarState: boolean) => {
-      if (!enableConversationStarring) return;
-
-      const isFromSidebar = isStarChangeFromSidebarRef.current;
-      isStarChangeFromSidebarRef.current = false; // Reset flag
-
-      try {
-        // Only call API if NOT from sidebar (sidebar already called it)
-        if (!isFromSidebar) {
-          if (newStarState) {
-            await starConversation(convId);
-          } else {
-            await unstarConversation(convId);
-          }
-        }
-
-        // Update local state immediately for title bar
-        setIsCurrentConversationStarred(newStarState);
-
-        // Refetch sidebar in background to sync star state (if action came from title bar)
-        // Don't await - useChatHistory already updated state optimistically
-        if (!isFromSidebar) {
-          sidebarRefetchRef.current();
-        }
-      } catch (error) {
-        console.error("Failed to update star status:", error);
-        toast.error("Failed to update star status. Please try again.");
-      }
-    },
-    [enableConversationStarring, starConversation, unstarConversation]
-  );
-
   // (Removed pushedConvIdRef – no longer needed now that we update URL via
   // window.history.replaceState without triggering navigation.)
 
@@ -459,7 +410,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
   const [linkCopied, setLinkCopied] = useState<string | null>(null);
   const [sourceLinkCopied, setSourceLinkCopied] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
-  const [isCurrentConversationStarred, setIsCurrentConversationStarred] = useState<boolean>(false);
   const sourceExpandedRef = useRef<Set<number>>(new Set());
   const handledHashRef = useRef<string | null>(null);
 
@@ -617,9 +567,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
           }
         }
 
-        // Set star state from loaded conversation
-        setIsCurrentConversationStarred(loadedConversation.isStarred || false);
-
         // Restore the retrieval context that was active for the latest message in this conversation.
         restoreConversationFilters(loadedConversation.filters);
 
@@ -687,7 +634,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         setCurrentConvId(null);
         setCurrentQuestion("");
         setConversationTitle(null); // Clear conversation title
-        setIsCurrentConversationStarred(false); // Clear star state
         savedDocIdRef.current = null;
         resetRetrievalFiltersToDefaults();
         setMessageState({
@@ -906,7 +852,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     setCurrentConvId(null);
     setCurrentQuestion("");
     setConversationTitle(null);
-    setIsCurrentConversationStarred(false);
     savedDocIdRef.current = null;
     resetRetrievalFiltersToDefaults();
     setMessageState({
@@ -2737,17 +2682,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     }
   }, [currentConvId]);
 
-  // Sync star state when conversation or conversations list changes
-  useEffect(() => {
-    if (currentConvId) {
-      const currentConv = conversations.find((c) => c.convId === currentConvId);
-      const newStarState = currentConv?.isStarred || false;
-      setIsCurrentConversationStarred(newStarState);
-    } else {
-      setIsCurrentConversationStarred(false);
-    }
-  }, [currentConvId, conversations]);
-
   // Keep fresh-chat state aligned with site defaults and clear any legacy filter persistence.
   useEffect(() => {
     const isActuallyFreshChat = messageState.messages.length <= 1 && messageState.history.length === 0;
@@ -3021,11 +2955,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                 });
               }}
               onConversationDeleted={handleConversationDeleted}
-              onStarChange={async (convId: string, isStarred: boolean) => {
-                isStarChangeFromSidebarRef.current = true;
-                await handleStarChange(convId, isStarred);
-              }}
-              enableConversationStarring={enableConversationStarring}
             />
           )}
 
@@ -3050,16 +2979,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                       <h2 className="min-w-0 flex-1 truncate text-sm font-medium text-gray-700">
                         {conversationTitle || "Untitled Conversation"}
                       </h2>
-                      {enableConversationStarring ? (
-                        <StarButton
-                          convId={currentConvId}
-                          isStarred={isCurrentConversationStarred}
-                          onStarChange={handleStarChange}
-                          size="sm"
-                          location="title_bar"
-                          className="flex-shrink-0"
-                        />
-                      ) : null}
                     </div>
                   ) : (
                     <h1 className="md:hidden text-lg font-semibold text-gray-900">Chat</h1>
@@ -3071,13 +2990,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
               {/* Conversation title row stays its own line from md up to lg. Mobile merges it above. */}
               {siteConfig?.requireLogin && (
                 <div className="flex-shrink-0 max-md:hidden">
-                  <ConversationTitleBar
-                    convId={currentConvId}
-                    title={conversationTitle}
-                    isStarred={isCurrentConversationStarred}
-                    onStarChange={handleStarChange}
-                    enableConversationStarring={enableConversationStarring}
-                  />
+                  <ConversationTitleBar convId={currentConvId} title={conversationTitle} />
                 </div>
               )}
               {/* Temporary session banner */}

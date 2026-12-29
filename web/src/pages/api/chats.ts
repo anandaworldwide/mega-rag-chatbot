@@ -44,7 +44,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
   const uuid = uuidResult.uuid;
 
-  const { limit, convId, startAfter, starred } = req.query;
+  const { limit, convId, startAfter } = req.query;
 
   const limitNum = Math.min(Math.max(parseInt(String(limit || 10), 10) || 10, 1), 200);
 
@@ -61,11 +61,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       query = query.where("convId", "==", convId);
     }
 
-    // Add starred filter if requested
-    if (starred === "true") {
-      query = query.where("isStarred", "==", true);
-    }
-
     query = query.orderBy("timestamp", "desc");
 
     // Add pagination cursor if provided
@@ -78,8 +73,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     query = query.limit(limitNum);
 
     const contextString = convId
-      ? `uuid: ${uuid}, convId: ${convId}, limit: ${limitNum}, startAfter: ${startAfter || "none"}, starred: ${starred || "false"}`
-      : `uuid: ${uuid}, limit: ${limitNum}, startAfter: ${startAfter || "none"}, starred: ${starred || "false"}`;
+      ? `uuid: ${uuid}, convId: ${convId}, limit: ${limitNum}, startAfter: ${startAfter || "none"}`
+      : `uuid: ${uuid}, limit: ${limitNum}, startAfter: ${startAfter || "none"}`;
 
     const snapshot = await firestoreQueryGet(query, "user chats list", contextString);
 
@@ -101,7 +96,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         title: data.title || null, // Include title in response
         sources: data.sources || null, // Include sources in response
         suggestions: data.suggestions || null, // Include suggestions in response
-        isStarred: data.isStarred || false, // Include star state in response
       };
     });
 

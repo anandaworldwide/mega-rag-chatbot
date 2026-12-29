@@ -28,7 +28,6 @@ const sampleChats = [
     collection: "all",
     convId: "conv-1",
     title: "Meditation basics",
-    isStarred: false,
   },
   {
     id: "msg-2",
@@ -37,7 +36,6 @@ const sampleChats = [
     timestamp: { seconds: 1640995100 },
     collection: "all",
     convId: "conv-2",
-    isStarred: false,
   },
 ];
 
