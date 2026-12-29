@@ -80,6 +80,8 @@ Verify your Pinecone index was created with the correct dimensions matching your
 
 ## Firebase / Firestore Errors
 
+The public share API needs a composite index on `prod_chatLogs` and `dev_chatLogs` for `convId` ASCENDING and `timestamp` DESCENDING.
+
 ### Firebase Authentication Errors
 
 **Problem**: Unable to connect to Firebase or Firestore
