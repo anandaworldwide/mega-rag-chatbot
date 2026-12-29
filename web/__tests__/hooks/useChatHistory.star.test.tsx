@@ -126,5 +126,36 @@ describe("useChatHistory - Star Functionality", () => {
         })
       ).rejects.toThrow("Network error");
     });
+
+    it("calls starring endpoints when starring is on", async () => {
+      const { result } = renderHook(() => useChatHistory(10, true, true));
+
+      await act(async () => {
+        await result.current.starConversation("conv-1");
+      });
+
+      expect(mockFetchWithAuth).toHaveBeenCalledWith(
+        "/api/conversations/star",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ convId: "conv-1", action: "star" }),
+        })
+      );
+    });
+
+    it("does not call starring endpoints when starring is off", async () => {
+      const { result } = renderHook(() => useChatHistory(10, true, false));
+
+      await act(async () => {
+        await result.current.starConversation("conv-1");
+        await result.current.unstarConversation("conv-2");
+        await result.current.fetchStarredConversations(false);
+      });
+
+      const starringCalls = mockFetchWithAuth.mock.calls.filter(([url]) => {
+        return typeof url === "string" && (url.includes("/api/conversations/star") || url.includes("starred=true"));
+      });
+      expect(starringCalls).toHaveLength(0);
+    });
   });
 });

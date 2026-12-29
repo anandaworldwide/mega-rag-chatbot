@@ -25,11 +25,15 @@ import DOMPurify from "dompurify";
 import validator from "validator";
 import styles from "@/styles/Home.module.css";
 import SuggestedQueries from "@/components/SuggestedQueries";
-import { FilterDropdown } from "@/components/FilterDropdown";
+import { FilterDropdown, areContentFiltersModified } from "@/components/FilterDropdown";
 import { FilterConflictCard } from "@/components/FilterConflictCard";
 import { TitleScopePicker } from "@/components/TitleScopePicker";
 import { SiteConfig } from "@/types/siteConfig";
-import { getEnableSuggestedQueries } from "@/utils/client/siteConfig";
+import {
+  getCollapseFiltersInAdvancedDrawer,
+  getEnableSuggestedQueries,
+  getHasContentFilters,
+} from "@/utils/client/siteConfig";
 import { logEvent } from "@/utils/client/analytics";
 import { getChatUuid } from "@/utils/client/uuid";
 import { FirestoreIndexError, useFirestoreIndexError } from "@/components/FirestoreIndexError";
@@ -39,6 +43,51 @@ import {
   TitleScopeSelection,
   TitleScopeSuggestion,
 } from "@/types/titleScope";
+
+/** Small gap so the panel does not sit flush against the footer or viewport edge. */
+export const ADVANCED_PANEL_OBSTACLE_GAP_PX = 8;
+
+function visibleBlockRect(el: Element | null): DOMRect | null {
+  if (!el) return null;
+  const style = window.getComputedStyle(el);
+  if (style.display === "none" || style.visibility === "hidden") return null;
+  const rect = el.getBoundingClientRect();
+  if (rect.height <= 0) return null;
+  return rect;
+}
+
+function getVisibleFooterTop(): number | null {
+  if (typeof document === "undefined") return null;
+  return visibleBlockRect(document.querySelector("footer"))?.top ?? null;
+}
+
+function getVisibleHeaderBottom(): number {
+  if (typeof document === "undefined") return 0;
+  return visibleBlockRect(document.querySelector("header"))?.bottom ?? 0;
+}
+
+export type AdvancedPanelOverlayChrome = {
+  chromePx: number;
+  headerBottom: number;
+};
+
+/**
+ * Height the open Advanced panel may occupy without crossing the footer
+ * (or the viewport when the footer is hidden). Overlay follow-up bars
+ * (mobile) grow upward, so subtract the composer chrome and stay below
+ * the header. In-flow bars (desktop) use the panel's current top.
+ */
+export function availableAdvancedPanelMaxHeight(
+  panelTop: number,
+  overlay?: AdvancedPanelOverlayChrome
+): number {
+  const obstacleTop = getVisibleFooterTop() ?? window.innerHeight;
+  if (overlay) {
+    const ceiling = Math.max(0, overlay.headerBottom);
+    return Math.max(0, Math.floor(obstacleTop - ceiling - overlay.chromePx - ADVANCED_PANEL_OBSTACLE_GAP_PX));
+  }
+  return Math.max(0, Math.floor(obstacleTop - Math.max(0, panelTop) - ADVANCED_PANEL_OBSTACLE_GAP_PX));
+}
 
 // Define the props interface for the ChatInput component
 interface ChatInputProps {
@@ -142,6 +191,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     typeof window !== "undefined" ? window.innerWidth < 768 : false
   );
   const [isFocused, setIsFocused] = useState(false);
+  const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
+  const [advancedPanelMaxHeight, setAdvancedPanelMaxHeight] = useState<number | null>(null);
+  const advancedToggleRef = useRef<HTMLButtonElement>(null);
+  const advancedPanelRef = useRef<HTMLDivElement>(null);
   const [reduceMotion, setReduceMotion] = useState<boolean>(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
     return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -360,6 +413,69 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
   // Get configuration options from siteConfig
   const showSuggestedQueries = getEnableSuggestedQueries(siteConfig) && shouldShowSuggestions;
+  const collapseFilters = getCollapseFiltersInAdvancedDrawer(siteConfig);
+  const hasContentFilters = getHasContentFilters(siteConfig);
+  const showAdvancedDrawer = collapseFilters && hasContentFilters;
+  const filtersModified = areContentFiltersModified(
+    siteConfig,
+    mediaTypes,
+    collection,
+    selectedLibraries,
+    sourceCount
+  );
+
+  useEffect(() => {
+    if (!showAdvancedDrawer) {
+      setAdvancedFiltersOpen(false);
+    }
+  }, [showAdvancedDrawer]);
+
+  useLayoutEffect(() => {
+    if (!showAdvancedDrawer || !advancedFiltersOpen) {
+      setAdvancedPanelMaxHeight(null);
+      return;
+    }
+
+    const updateMaxHeight = () => {
+      const panel = advancedPanelRef.current;
+      if (!panel) return;
+      const bar = panel.closest("[data-testid='follow-up-bar']") as HTMLElement | null;
+      const barPosition = bar ? window.getComputedStyle(bar).position : "";
+      const overlay = Boolean(bar && (barPosition === "absolute" || barPosition === "fixed"));
+      if (overlay && bar) {
+        const chromePx = Math.max(0, bar.getBoundingClientRect().height - panel.getBoundingClientRect().height);
+        setAdvancedPanelMaxHeight(
+          availableAdvancedPanelMaxHeight(panel.getBoundingClientRect().top, {
+            chromePx,
+            headerBottom: getVisibleHeaderBottom(),
+          })
+        );
+        return;
+      }
+      setAdvancedPanelMaxHeight(availableAdvancedPanelMaxHeight(panel.getBoundingClientRect().top));
+    };
+
+    updateMaxHeight();
+    window.addEventListener("resize", updateMaxHeight);
+    window.visualViewport?.addEventListener("resize", updateMaxHeight);
+    return () => {
+      window.removeEventListener("resize", updateMaxHeight);
+      window.visualViewport?.removeEventListener("resize", updateMaxHeight);
+    };
+  }, [showAdvancedDrawer, advancedFiltersOpen]);
+
+  const handleAdvancedKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key !== "Escape" || !advancedFiltersOpen) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setAdvancedFiltersOpen(false);
+    advancedToggleRef.current?.focus();
+  };
+
+  const toggleAdvancedFilters = () => {
+    setAdvancedFiltersOpen((open) => !open);
+    logEvent(advancedFiltersOpen ? "close_advanced_filters" : "open_advanced_filters", "UI", "advanced_drawer_toggle");
+  };
 
   // Function to handle clicking on a suggested query
   const onQueryClick = (q: string) => {
@@ -510,17 +626,70 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               )}
 
               {/* Content Filters - media types, authors, libraries, extra sources */}
-              <FilterDropdown
-                siteConfig={siteConfig}
-                mediaTypes={mediaTypes}
-                handleMediaTypeChange={handleMediaTypeChange}
-                collection={collection}
-                handleCollectionChange={handleCollectionChange}
-                selectedLibraries={selectedLibraries}
-                handleLibraryChange={handleLibraryChange}
-                sourceCount={sourceCount}
-                setSourceCount={setSourceCount}
-              />
+              {showAdvancedDrawer ? (
+                <>
+                  <button
+                    ref={advancedToggleRef}
+                    type="button"
+                    data-testid="advanced-filters-toggle"
+                    aria-expanded={advancedFiltersOpen}
+                    aria-controls="advanced-filters-panel"
+                    aria-label={filtersModified ? "Advanced, filters differ from defaults" : "Advanced"}
+                    onClick={toggleAdvancedFilters}
+                    onKeyDown={handleAdvancedKeyDown}
+                    className="relative flex items-center gap-1 px-2 py-1 text-sm text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    Advanced
+                    {filtersModified ? (
+                      <span
+                        data-testid="advanced-filters-modified"
+                        className="inline-block w-2 h-2 rounded-full bg-amber-400"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                    <span className="material-icons text-base" aria-hidden="true">
+                      {advancedFiltersOpen ? "expand_less" : "expand_more"}
+                    </span>
+                  </button>
+                  {advancedFiltersOpen ? (
+                    <div
+                      ref={advancedPanelRef}
+                      id="advanced-filters-panel"
+                      className="w-full overflow-y-auto"
+                      style={
+                        advancedPanelMaxHeight != null ? { maxHeight: `${advancedPanelMaxHeight}px` } : undefined
+                      }
+                      data-testid="advanced-filters-panel"
+                      onKeyDown={handleAdvancedKeyDown}
+                    >
+                      <FilterDropdown
+                        siteConfig={siteConfig}
+                        mediaTypes={mediaTypes}
+                        handleMediaTypeChange={handleMediaTypeChange}
+                        collection={collection}
+                        handleCollectionChange={handleCollectionChange}
+                        selectedLibraries={selectedLibraries}
+                        handleLibraryChange={handleLibraryChange}
+                        sourceCount={sourceCount}
+                        setSourceCount={setSourceCount}
+                        variant="inline"
+                      />
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <FilterDropdown
+                  siteConfig={siteConfig}
+                  mediaTypes={mediaTypes}
+                  handleMediaTypeChange={handleMediaTypeChange}
+                  collection={collection}
+                  handleCollectionChange={handleCollectionChange}
+                  selectedLibraries={selectedLibraries}
+                  handleLibraryChange={handleLibraryChange}
+                  sourceCount={sourceCount}
+                  setSourceCount={setSourceCount}
+                />
+              )}
             </div>
           </div>
 

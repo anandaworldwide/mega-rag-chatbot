@@ -43,6 +43,7 @@ import {
   getEnabledMediaTypes,
   getDefaultCollectionKey,
   getEnableFollowUpStreaming,
+  getEnableConversationStarring,
 } from "@/utils/client/siteConfig";
 import { Document } from "@langchain/core/documents";
 import { libraryEntryName } from "@/utils/libraryEntries";
@@ -344,8 +345,14 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     loadingRef.current = loading;
   }, [loading]);
 
+  const enableConversationStarring = getEnableConversationStarring(siteConfig);
+
   // Chat history hook for star/unstar functionality
-  const { starConversation, unstarConversation, conversations } = useChatHistory(20, !!siteConfig?.requireLogin);
+  const { starConversation, unstarConversation, conversations } = useChatHistory(
+    20,
+    !!siteConfig?.requireLogin,
+    enableConversationStarring
+  );
 
   // Track current conversation ID for follow-up messages
   const [currentConvId, setCurrentConvId] = useState<string | null>(null);
@@ -414,6 +421,8 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
   // Handler for star/unstar conversation
   const handleStarChange = useCallback(
     async (convId: string, newStarState: boolean) => {
+      if (!enableConversationStarring) return;
+
       const isFromSidebar = isStarChangeFromSidebarRef.current;
       isStarChangeFromSidebarRef.current = false; // Reset flag
 
@@ -440,7 +449,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         toast.error("Failed to update star status. Please try again.");
       }
     },
-    [starConversation, unstarConversation]
+    [enableConversationStarring, starConversation, unstarConversation]
   );
 
   // (Removed pushedConvIdRef – no longer needed now that we update URL via
@@ -3034,6 +3043,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                 isStarChangeFromSidebarRef.current = true;
                 await handleStarChange(convId, isStarred);
               }}
+              enableConversationStarring={enableConversationStarring}
             />
           )}
 
@@ -3058,14 +3068,16 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                       <h2 className="min-w-0 flex-1 truncate text-sm font-medium text-gray-700">
                         {conversationTitle || "Untitled Conversation"}
                       </h2>
-                      <StarButton
-                        convId={currentConvId}
-                        isStarred={isCurrentConversationStarred}
-                        onStarChange={handleStarChange}
-                        size="sm"
-                        location="title_bar"
-                        className="flex-shrink-0"
-                      />
+                      {enableConversationStarring ? (
+                        <StarButton
+                          convId={currentConvId}
+                          isStarred={isCurrentConversationStarred}
+                          onStarChange={handleStarChange}
+                          size="sm"
+                          location="title_bar"
+                          className="flex-shrink-0"
+                        />
+                      ) : null}
                     </div>
                   ) : (
                     <h1 className="md:hidden text-lg font-semibold text-gray-900">Chat</h1>
@@ -3082,6 +3094,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                     title={conversationTitle}
                     isStarred={isCurrentConversationStarred}
                     onStarChange={handleStarChange}
+                    enableConversationStarring={enableConversationStarring}
                   />
                 </div>
               )}
