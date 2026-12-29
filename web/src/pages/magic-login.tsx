@@ -117,7 +117,7 @@ export default function MagicLoginPage({ siteConfig }: MagicLoginPageProps) {
                   as <strong className="text-gray-900">{prefillEmail}</strong>
                 </>
               ) : null}
-              . Mail apps can open this page before you do. The link stays valid until you tap the button.
+              .
             </p>
             <button
               type="button"

@@ -94,7 +94,14 @@ describe("Magic login page", () => {
     renderPage();
 
     expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
-    expect(screen.getByText(/Mail apps can open this page before you do/i)).toBeInTheDocument();
+    expect(
+      screen.getByText((_, element) => {
+        return (
+          element?.tagName === "P" &&
+          (element.textContent || "").includes("Confirm that you want to sign in as user@example.com")
+        );
+      })
+    ).toBeInTheDocument();
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
