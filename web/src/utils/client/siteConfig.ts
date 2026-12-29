@@ -68,6 +68,17 @@ export const getEnableConversationStarring = (siteConfig: SiteConfig | null) =>
 export const getCollapseFiltersInAdvancedDrawer = (siteConfig: SiteConfig | null) =>
   siteConfig?.collapseFiltersInAdvancedDrawer === true;
 
+// True when the site exposes at least one FilterDropdown control
+export const getHasContentFilters = (siteConfig: SiteConfig | null): boolean => {
+  const libraries = siteConfig?.includedLibraries || [];
+  return (
+    getEnableMediaTypeSelection(siteConfig) ||
+    getEnableAuthorSelection(siteConfig) ||
+    libraries.length > 1 ||
+    (siteConfig?.showSourceCountSelector ?? false)
+  );
+};
+
 // Default collection key when auto author scope is enabled
 export const getDefaultCollectionKey = (siteConfig: SiteConfig | null): string => {
   if (getEnableAutoAuthorScope(siteConfig)) {

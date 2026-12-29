@@ -26,6 +26,7 @@ import {
   getEnableFollowUpStreaming,
   getEnableConversationStarring,
   getCollapseFiltersInAdvancedDrawer,
+  getHasContentFilters,
 } from "@/utils/client/siteConfig";
 import { SiteConfig } from "@/types/siteConfig";
 
@@ -97,6 +98,7 @@ describe("siteConfig utils", () => {
       expect(getEnableFollowUpStreaming(null)).toBe(false);
       expect(getEnableConversationStarring(null)).toBe(true);
       expect(getCollapseFiltersInAdvancedDrawer(null)).toBe(false);
+      expect(getHasContentFilters(null)).toBe(false);
     });
   });
 
@@ -198,6 +200,41 @@ describe("siteConfig utils", () => {
       expect(getCollapseFiltersInAdvancedDrawer({ ...mockSiteConfig, collapseFiltersInAdvancedDrawer: true })).toBe(
         true
       );
+    });
+  });
+
+  describe("has content filters", () => {
+    it("is true when media, author, extra libraries, or source count is on", () => {
+      expect(getHasContentFilters(mockSiteConfig)).toBe(true);
+      expect(
+        getHasContentFilters({
+          ...mockSiteConfig,
+          enableMediaTypeSelection: false,
+          enableAuthorSelection: false,
+          includedLibraries: ["a", "b"],
+        })
+      ).toBe(true);
+      expect(
+        getHasContentFilters({
+          ...mockSiteConfig,
+          enableMediaTypeSelection: false,
+          enableAuthorSelection: false,
+          includedLibraries: ["one"],
+          showSourceCountSelector: true,
+        })
+      ).toBe(true);
+    });
+
+    it("is false when the site has no FilterDropdown controls", () => {
+      expect(
+        getHasContentFilters({
+          ...mockSiteConfig,
+          enableMediaTypeSelection: false,
+          enableAuthorSelection: false,
+          includedLibraries: ["one"],
+          showSourceCountSelector: false,
+        })
+      ).toBe(false);
     });
   });
 

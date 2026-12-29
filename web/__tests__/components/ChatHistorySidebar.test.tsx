@@ -112,4 +112,13 @@ describe("ChatHistorySidebar starring switch", () => {
     expect(mockStarConversation).not.toHaveBeenCalled();
     expect(mockUnstarConversation).not.toHaveBeenCalled();
   });
+
+  it("passes the starring switch to useChatHistory", () => {
+    render(<ChatHistorySidebar isOpen={true} enableConversationStarring={false} />);
+    expect(mockUseChatHistory).toHaveBeenCalledWith(10, true, false);
+
+    mockUseChatHistory.mockClear();
+    render(<ChatHistorySidebar isOpen={true} enableConversationStarring={true} />);
+    expect(mockUseChatHistory).toHaveBeenCalledWith(10, true, true);
+  });
 });

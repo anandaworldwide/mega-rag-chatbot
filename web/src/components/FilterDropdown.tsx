@@ -37,6 +37,70 @@ interface FilterDropdownProps {
   variant?: "dropdown" | "inline";
 }
 
+export const INLINE_FILTER_PANEL_MAX_HEIGHT_CLASS = "max-h-[calc(100dvh-14rem)]";
+
+export function areContentFiltersModified(
+  siteConfig: SiteConfig | null,
+  mediaTypes: { text: boolean; audio: boolean; youtube: boolean },
+  collection: string,
+  selectedLibraries: string[],
+  sourceCount: number
+): boolean {
+  const showMediaTypeSelection = getEnableMediaTypeSelection(siteConfig);
+  const showAuthorSelection = getEnableAuthorSelection(siteConfig);
+  const availableLibraries = (siteConfig?.includedLibraries || []).slice().sort((a, b) => {
+    const nameA = libraryEntryName(a);
+    const nameB = libraryEntryName(b);
+    return nameA.toLowerCase().localeCompare(nameB.toLowerCase());
+  });
+  const showLibrarySelection = availableLibraries.length > 1;
+  const showSourceCountSelector = siteConfig?.showSourceCountSelector ?? false;
+
+  const siteEnabledMediaTypes = getEnabledMediaTypes(siteConfig);
+  const defaultMediaTypes = {
+    text: siteEnabledMediaTypes.includes("text"),
+    audio: siteEnabledMediaTypes.includes("audio"),
+    youtube: siteEnabledMediaTypes.includes("youtube"),
+  };
+  const defaultCollection = getDefaultCollectionKey(siteConfig);
+
+  const mediaTypesChanged =
+    showMediaTypeSelection &&
+    (() => {
+      const normalizeMediaTypes = (types: { text: boolean; audio: boolean; youtube: boolean }) => {
+        const checkedCount = Object.values(types).filter(Boolean).length;
+        if (checkedCount === 0) {
+          return {
+            text: siteEnabledMediaTypes.includes("text"),
+            audio: siteEnabledMediaTypes.includes("audio"),
+            youtube: siteEnabledMediaTypes.includes("youtube"),
+          };
+        }
+        return types;
+      };
+
+      const normalizedCurrent = normalizeMediaTypes(mediaTypes);
+      const normalizedDefault = normalizeMediaTypes(defaultMediaTypes);
+
+      return (
+        normalizedCurrent.text !== normalizedDefault.text ||
+        normalizedCurrent.audio !== normalizedDefault.audio ||
+        normalizedCurrent.youtube !== normalizedDefault.youtube
+      );
+    })();
+
+  const collectionChanged = showAuthorSelection && collection !== defaultCollection;
+  const defaultLibraries = availableLibraries.map(libraryEntryName);
+  const librariesChanged =
+    showLibrarySelection &&
+    (selectedLibraries.length !== defaultLibraries.length ||
+      !selectedLibraries.every((lib) => defaultLibraries.includes(lib)));
+  const defaultSourceCount = siteConfig?.defaultNumSources || 4;
+  const sourceCountChanged = showSourceCountSelector && sourceCount !== defaultSourceCount;
+
+  return mediaTypesChanged || collectionChanged || librariesChanged || sourceCountChanged;
+}
+
 export const FilterDropdown: React.FC<FilterDropdownProps> = ({
   siteConfig,
   mediaTypes,
@@ -80,68 +144,10 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
   const hasAnyFilters =
     showMediaTypeSelection || showAuthorSelection || showLibrarySelection || showSourceCountSelector;
 
-  // Determine if options have been changed from defaults
-  const isModified = useMemo((): boolean => {
-    const siteEnabledMediaTypes = getEnabledMediaTypes(siteConfig);
-    const defaultMediaTypes = {
-      text: siteEnabledMediaTypes.includes("text"),
-      audio: siteEnabledMediaTypes.includes("audio"),
-      youtube: siteEnabledMediaTypes.includes("youtube"),
-    };
-
-    const defaultCollection = getDefaultCollectionKey(siteConfig);
-
-    // Check media types (treat "none checked" as "all enabled checked")
-    const mediaTypesChanged =
-      showMediaTypeSelection &&
-      (() => {
-        const normalizeMediaTypes = (types: { text: boolean; audio: boolean; youtube: boolean }) => {
-          const checkedCount = Object.values(types).filter(Boolean).length;
-          if (checkedCount === 0) {
-            return {
-              text: siteEnabledMediaTypes.includes("text"),
-              audio: siteEnabledMediaTypes.includes("audio"),
-              youtube: siteEnabledMediaTypes.includes("youtube"),
-            };
-          }
-          return types;
-        };
-
-        const normalizedCurrent = normalizeMediaTypes(mediaTypes);
-        const normalizedDefault = normalizeMediaTypes(defaultMediaTypes);
-
-        return (
-          normalizedCurrent.text !== normalizedDefault.text ||
-          normalizedCurrent.audio !== normalizedDefault.audio ||
-          normalizedCurrent.youtube !== normalizedDefault.youtube
-        );
-      })();
-
-    const collectionChanged = showAuthorSelection && collection !== defaultCollection;
-
-    const defaultLibraries = availableLibraries.map(libraryEntryName);
-    const librariesChanged =
-      showLibrarySelection &&
-      (selectedLibraries.length !== defaultLibraries.length ||
-        !selectedLibraries.every((lib) => defaultLibraries.includes(lib)));
-
-    // Check if source count has been changed from default
-    const defaultSourceCount = siteConfig?.defaultNumSources || 4;
-    const sourceCountChanged = showSourceCountSelector && sourceCount !== defaultSourceCount;
-
-    return mediaTypesChanged || collectionChanged || librariesChanged || sourceCountChanged;
-  }, [
-    showMediaTypeSelection,
-    showAuthorSelection,
-    showLibrarySelection,
-    showSourceCountSelector,
-    mediaTypes,
-    collection,
-    selectedLibraries,
-    sourceCount,
-    siteConfig,
-    availableLibraries,
-  ]);
+  const isModified = useMemo(
+    () => areContentFiltersModified(siteConfig, mediaTypes, collection, selectedLibraries, sourceCount),
+    [siteConfig, mediaTypes, collection, selectedLibraries, sourceCount]
+  );
 
   // Helper function to format large numbers
   const formatCount = (count: number): string => {
@@ -362,9 +368,10 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
   const filterPanel = (
     <div
       ref={dropdownMenuRef}
+      data-testid={isInline ? "inline-filter-panel" : undefined}
       className={
         isInline
-          ? "bg-white border border-gray-200 rounded-xl overflow-y-auto"
+          ? `bg-white border border-gray-200 rounded-xl ${INLINE_FILTER_PANEL_MAX_HEIGHT_CLASS} overflow-y-auto`
           : "fixed bg-white border border-gray-200 rounded-xl shadow-lg z-[90] max-h-[calc(100vh-8rem)] overflow-y-auto transition-opacity duration-75"
       }
       style={

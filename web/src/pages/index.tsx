@@ -1098,31 +1098,28 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     checkAdminStatus();
   }, [siteConfig?.requireLogin]);
 
-  const applyStreamModel = useCallback(
-    (model: string) => {
-      pendingStreamModelRef.current = model;
-      setMessageState((prevState) => {
-        const updatedMessages = [...prevState.messages];
-        const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
-        if (targetIndex < 0 || targetIndex >= updatedMessages.length) {
-          return prevState;
-        }
-        const targetMessage = updatedMessages[targetIndex];
-        if (targetMessage?.type !== "apiMessage") {
-          return prevState;
-        }
-        updatedMessages[targetIndex] = {
-          ...targetMessage,
-          model,
-        };
-        return {
-          ...prevState,
-          messages: updatedMessages,
-        };
-      });
-    },
-    [setMessageState]
-  );
+  const applyStreamModel = useCallback((model: string) => {
+    pendingStreamModelRef.current = model;
+    setMessageState((prevState) => {
+      const updatedMessages = [...prevState.messages];
+      const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
+      if (targetIndex < 0 || targetIndex >= updatedMessages.length) {
+        return prevState;
+      }
+      const targetMessage = updatedMessages[targetIndex];
+      if (targetMessage?.type !== "apiMessage") {
+        return prevState;
+      }
+      updatedMessages[targetIndex] = {
+        ...targetMessage,
+        model,
+      };
+      return {
+        ...prevState,
+        messages: updatedMessages,
+      };
+    });
+  }, [setMessageState]);
 
   const updateMessageState = useCallback(
     (newResponse: string, newSourceDocs: Document[] | null) => {
@@ -1797,7 +1794,11 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
 
           // Try to load categorized queries for current collection
           const { getCategorizedQueries } = await import("@/utils/client/collectionQueries");
-          const categorized = await getCategorizedQueries(siteConfig.siteId, collection, siteConfig.collectionConfig);
+          const categorized = await getCategorizedQueries(
+            siteConfig.siteId,
+            collection,
+            siteConfig.collectionConfig
+          );
           if (categorized && isMounted) {
             setCategorizedQueries(categorized);
           } else {
@@ -3285,7 +3286,9 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                                 siteConfig={siteConfig}
                                 handleCopyLink={handleCopyLink}
                                 handleVote={handleVote}
-                                hideVoteButtons={Boolean(message.docId) && answerFeedbackPromptDocId === message.docId}
+                                hideVoteButtons={
+                                  Boolean(message.docId) && answerFeedbackPromptDocId === message.docId
+                                }
                                 lastMessageRef={lastMessageRef}
                                 voteError={voteError}
                                 allowAllAnswersPage={siteConfig?.allowAllAnswersPage ?? false}
@@ -3322,13 +3325,18 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                                       onDownvote={(docId) => handleVote(docId, false)}
                                       onDismiss={() => {
                                         dismissAnswerFeedbackPrompt();
-                                        logEvent("answer_feedback_prompt_dismissed", "Engagement", message.docId || "");
+                                        logEvent(
+                                          "answer_feedback_prompt_dismissed",
+                                          "Engagement",
+                                          message.docId || ""
+                                        );
                                       }}
                                     />
                                   ) : undefined
                                 }
                               />
                             </div>
+
                           </React.Fragment>
                         ))}
                         {/* Bottom spacer to allow scrolling past last content item */}
@@ -3419,6 +3427,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
           error={feedbackSubmitError} // Pass feedback-specific error
           isSubmitting={feedbackSubmitting}
         />
+
       </Layout>
     </SudoProvider>
   );
