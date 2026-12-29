@@ -320,7 +320,7 @@
     "footer": {
       "links": [
         {
-          "label": "Copyright © 2025 Joe Hunt",
+          "label": "Copyright © {year} Joe Hunt",
           "url": null
         }
       ]
@@ -384,7 +384,7 @@
     "footer": {
       "links": [
         {
-          "label": "Copyright © Crystal Clarity Publishers, 2025",
+          "label": "Copyright © Crystal Clarity Publishers, {year}",
           "url": null
         }
       ]

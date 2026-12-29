@@ -143,5 +143,50 @@ describe("Footer", () => {
         expect(screen.getByRole("contentinfo")).toBeInTheDocument();
       });
     });
+
+    describe("year placeholder", () => {
+      beforeEach(() => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date("2026-06-15T12:00:00Z"));
+      });
+
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it("renders {year} as the current calendar year", async () => {
+        const configWithYear = {
+          ...baseSiteConfig,
+          footer: {
+            links: [{ label: "Copyright © {year} Example" }],
+          },
+        };
+
+        render(<Footer siteConfig={configWithYear} />);
+
+        await waitFor(() => {
+          expect(screen.getByText("Copyright © 2026 Example")).toBeInTheDocument();
+        });
+      });
+
+      it("replaces every {year} token and leaves other labels unchanged", async () => {
+        const configWithMixedLabels = {
+          ...baseSiteConfig,
+          footer: {
+            links: [
+              { label: "{year}–{year}" },
+              { label: "Contact", url: "/contact" },
+            ],
+          },
+        };
+
+        render(<Footer siteConfig={configWithMixedLabels} />);
+
+        await waitFor(() => {
+          expect(screen.getByText("2026–2026")).toBeInTheDocument();
+          expect(screen.getByText("Contact")).toBeInTheDocument();
+        });
+      });
+    });
   });
 });
