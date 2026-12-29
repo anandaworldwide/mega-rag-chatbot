@@ -1,6 +1,6 @@
 import { getToken } from "./tokenManager";
 import { getOrCreateUUID } from "./uuid";
-import { clampRetryAfterMs, registerAudioUrlAuthReset } from "./audioUrlFetchGuard";
+import { clampRetryAfterMs, getAudioUrlFetchEpoch, registerAudioUrlAuthReset } from "./audioUrlFetchGuard";
 
 interface AudioUrlResponse {
   signedUrl: string;
@@ -124,31 +124,33 @@ interface CachedAudioUrl {
 }
 
 const audioUrlCache = new Map<string, CachedAudioUrl>();
+const inflightByKey = new Map<string, { promise: Promise<string>; epoch: number }>();
 const NOT_FOUND_CACHE_MS = 60 * 1000;
 
-/**
- * Gets a secure audio URL with caching to improve performance
- *
- * @param filename - The audio filename
- * @param library - Optional library name
- * @returns Promise<string> - The secure signed URL
- */
-export async function getCachedSecureAudioUrl(filename: string, library?: string, docId?: string): Promise<string> {
-  const cacheKey = `${library || "default"}:${filename}`;
-  const cached = audioUrlCache.get(cacheKey);
+function audioUrlCacheKey(filename: string, library?: string): string {
+  return `${library || "default"}:${filename}`;
+}
 
-  // Keep a 404 result for 60 seconds so other players do not call the API again.
-  if (cached?.missing && cached.expiresAt > Date.now()) {
-    throw createAudioUrlRequestError("Audio file not found", 404);
+export function getAudioUrlCacheEntry(
+  filename: string,
+  library?: string
+): { url: string; missing?: boolean; expiresAt: number } | undefined {
+  const cached = audioUrlCache.get(audioUrlCacheKey(filename, library));
+  if (!cached) {
+    return undefined;
   }
+  return { url: cached.url, missing: cached.missing, expiresAt: cached.expiresAt };
+}
 
-  // Check if we have a valid cached URL (with 30 minute buffer before expiration)
-  if (cached && !cached.missing && cached.expiresAt > Date.now() + 30 * 60 * 1000) {
-    return cached.url;
-  }
+async function fetchAndCacheSecureAudioUrl(filename: string, library?: string, docId?: string): Promise<string> {
+  const cacheKey = audioUrlCacheKey(filename, library);
+  const requestEpoch = getAudioUrlFetchEpoch();
 
   try {
     const url = await getSecureAudioUrl(filename, library, docId);
+    if (requestEpoch !== getAudioUrlFetchEpoch()) {
+      throw createAudioUrlRequestError("Signed audio URL fetch is stale after auth change");
+    }
 
     // Cache for 3.5 hours (30 minutes before the 4-hour expiration)
     audioUrlCache.set(cacheKey, {
@@ -158,6 +160,9 @@ export async function getCachedSecureAudioUrl(filename: string, library?: string
 
     return url;
   } catch (error) {
+    if (requestEpoch !== getAudioUrlFetchEpoch()) {
+      throw error;
+    }
     if (error instanceof Error && error.message === "Audio file not found") {
       audioUrlCache.set(cacheKey, {
         url: "",
@@ -170,10 +175,50 @@ export async function getCachedSecureAudioUrl(filename: string, library?: string
 }
 
 /**
+ * Gets a secure audio URL with caching to improve performance
+ *
+ * @param filename - The audio filename
+ * @param library - Optional library name
+ * @returns Promise<string> - The secure signed URL
+ */
+export async function getCachedSecureAudioUrl(filename: string, library?: string, docId?: string): Promise<string> {
+  const cacheKey = audioUrlCacheKey(filename, library);
+  const cached = audioUrlCache.get(cacheKey);
+
+  // Keep a 404 result for 60 seconds so other players do not call the API again.
+  if (cached?.missing && cached.expiresAt > Date.now()) {
+    throw createAudioUrlRequestError("Audio file not found", 404);
+  }
+
+  // Check if we have a valid cached URL (with 30 minute buffer before expiration)
+  if (cached && !cached.missing && cached.expiresAt > Date.now() + 30 * 60 * 1000) {
+    return cached.url;
+  }
+
+  const existing = inflightByKey.get(cacheKey);
+  if (existing && existing.epoch === getAudioUrlFetchEpoch()) {
+    return existing.promise;
+  }
+
+  const requestEpoch = getAudioUrlFetchEpoch();
+  const pending = fetchAndCacheSecureAudioUrl(filename, library, docId);
+  inflightByKey.set(cacheKey, { promise: pending, epoch: requestEpoch });
+  try {
+    return await pending;
+  } finally {
+    const current = inflightByKey.get(cacheKey);
+    if (current?.promise === pending) {
+      inflightByKey.delete(cacheKey);
+    }
+  }
+}
+
+/**
  * Clears the audio URL cache (useful for logout or cache invalidation)
  */
 export function clearAudioUrlCache(): void {
   audioUrlCache.clear();
+  inflightByKey.clear();
 }
 
 registerAudioUrlAuthReset(clearAudioUrlCache);
