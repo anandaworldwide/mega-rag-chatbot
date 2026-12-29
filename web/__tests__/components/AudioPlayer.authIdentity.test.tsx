@@ -1,9 +1,9 @@
 import React from "react";
-import { render, screen, act } from "@testing-library/react";
+import { render, screen, act, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { AudioPlayer } from "@/components/AudioPlayer";
 import { clearAudioUrlFetchGuard } from "@/utils/client/audioUrlFetchGuard";
-import { fetchWithAuth, initializeTokenManager } from "@/utils/client/tokenManager";
+import { fetchWithAuth, initializeTokenManager, resetTokenManagerForTests } from "@/utils/client/tokenManager";
 import { logEvent } from "@/utils/client/analytics";
 
 jest.mock("@/hooks/useAudioPlayer", () => ({
@@ -65,27 +65,36 @@ describe("AudioPlayer auth identity via tokenManager", () => {
   const originalFetch = global.fetch;
 
   beforeEach(() => {
+    jest.useFakeTimers({ advanceTimers: true });
     jest.clearAllMocks();
+    resetTokenManagerForTests();
     clearAudioUrlFetchGuard();
   });
 
   afterEach(() => {
+    clearAudioUrlFetchGuard();
+    resetTokenManagerForTests();
     global.fetch = originalFetch;
+    jest.useRealTimers();
   });
 
   it("refetches after identity change and ignores a stale in-flight result", async () => {
     let signedUrlCalls = 0;
+    let testApiCalls = 0;
+    let playerMounted = false;
     let resolveFirstSignedUrl: ((value: Response) => void) | undefined;
     const fetchMock = jest.fn().mockImplementation((input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/api/web-token")) {
-        const email = fetchMock.mock.calls.filter((call) => String(call[0]).includes("/api/web-token")).length > 1
-          ? "user@example.com"
-          : undefined;
+        const email = playerMounted ? "user@example.com" : undefined;
         return Promise.resolve(jsonResponse(200, { token: createJwtToken(900, email) }));
       }
       if (url.includes("/api/test")) {
-        return Promise.resolve(jsonResponse(401, {}));
+        testApiCalls += 1;
+        if (testApiCalls === 1) {
+          return Promise.resolve(jsonResponse(401, {}));
+        }
+        return Promise.resolve(jsonResponse(200, { data: "ok" }));
       }
       if (url.includes("/api/getAudioSignedUrl")) {
         signedUrlCalls += 1;
@@ -112,13 +121,16 @@ describe("AudioPlayer auth identity via tokenManager", () => {
       render(<AudioPlayer src="talk-a.mp3" startTime={0} audioId="audio_hash123_0" library="treasures" />);
     });
     expect(signedUrlCalls).toBe(1);
+    playerMounted = true;
 
-    await fetchWithAuth("/api/test");
     await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
+      await fetchWithAuth("/api/test");
+      jest.runAllTimers();
     });
-    expect(signedUrlCalls).toBe(2);
+
+    await waitFor(() => {
+      expect(signedUrlCalls).toBe(2);
+    });
 
     await act(async () => {
       resolveFirstSignedUrl?.(
@@ -128,6 +140,7 @@ describe("AudioPlayer auth identity via tokenManager", () => {
           expiresIn: 14400,
         })
       );
+      jest.runAllTimers();
       await Promise.resolve();
       await Promise.resolve();
     });

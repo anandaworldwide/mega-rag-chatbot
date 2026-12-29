@@ -86,6 +86,14 @@ const MAX_RETRY_ATTEMPTS = 3;
 let isInitializing = false;
 let initializationPromise: Promise<string | null> | null = null;
 
+export function resetTokenManagerForTests(): void {
+  tokenData = null;
+  lastAudioAuthIdentity = undefined;
+  inflightFetchPromise = null;
+  isInitializing = false;
+  initializationPromise = null;
+}
+
 export function isPlaceholderToken(token: string | null | undefined): boolean {
   return typeof token === "string" && token.includes("placeholder");
 }
