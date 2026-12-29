@@ -25,6 +25,7 @@ interface ChatHistorySidebarProps {
   onConversationDeleted?: (deletedConvId: string) => void;
   onStarChange?: (convId: string, isStarred: boolean) => Promise<void>;
   enabled?: boolean; // Control whether to fetch chat history
+  enableConversationStarring?: boolean;
 }
 
 export default function ChatHistorySidebar({
@@ -36,6 +37,7 @@ export default function ChatHistorySidebar({
   onConversationDeleted,
   onStarChange,
   enabled = true,
+  enableConversationStarring = true,
 }: ChatHistorySidebarProps) {
   const {
     loading,
@@ -56,7 +58,7 @@ export default function ChatHistorySidebar({
     starredLoading,
     fetchStarredConversations,
     loadMoreStarred,
-  } = useChatHistory(10, enabled);
+  } = useChatHistory(10, enabled, enableConversationStarring);
   const router = useRouter();
 
   // Filter state
@@ -76,14 +78,21 @@ export default function ChatHistorySidebar({
   // Memoized boolean for cleaner conditions and to avoid TypeScript unreachable-branch lint
   const isStarredMode = filterMode === "starred";
 
+  useEffect(() => {
+    if (!enableConversationStarring) {
+      setFilterMode("all");
+    }
+  }, [enableConversationStarring]);
+
   // Fetch appropriate conversations when switching modes
   useEffect(() => {
+    if (!enableConversationStarring) return;
     if (isStarredMode && starredConversations.length === 0) {
       // Fetch starred conversations in background
       fetchStarredConversations(false);
       setStarredAttempted(true);
     }
-  }, [isStarredMode, starredConversations.length, fetchStarredConversations]);
+  }, [enableConversationStarring, isStarredMode, starredConversations.length, fetchStarredConversations]);
 
   // Handle delayed spinner for starred mode (show spinner only after 3 seconds)
   useEffect(() => {
@@ -392,20 +401,21 @@ export default function ChatHistorySidebar({
               <span className="material-icons text-gray-500">close</span>
             </button>
           </div>
-          {/* Filter toggle positioned further right to avoid three-dot menu overlap */}
-          <div className="absolute right-8 top-4">
-            <button
-              onClick={() => handleFilterModeChange(filterMode === "all" ? "starred" : "all")}
-              className={`px-2 py-1 text-xs rounded-xl transition-colors duration-200 ${
-                filterMode === "starred"
-                  ? "bg-yellow-100 text-yellow-700 hover:bg-yellow-200"
-                  : "bg-gray-100 text-gray-600 hover:bg-gray-200"
-              }`}
-              title={filterMode === "all" ? "Show starred conversations only" : "Show all conversations"}
-            >
-              {filterMode === "all" ? "☆ All Chats" : "★ Starred Only"}
-            </button>
-          </div>
+          {enableConversationStarring ? (
+            <div className="absolute right-8 top-4">
+              <button
+                onClick={() => handleFilterModeChange(filterMode === "all" ? "starred" : "all")}
+                className={`px-2 py-1 text-xs rounded-xl transition-colors duration-200 ${
+                  filterMode === "starred"
+                    ? "bg-yellow-100 text-yellow-700 hover:bg-yellow-200"
+                    : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+                }`}
+                title={filterMode === "all" ? "Show starred conversations only" : "Show all conversations"}
+              >
+                {filterMode === "all" ? "☆ All Chats" : "★ Starred Only"}
+              </button>
+            </div>
+          ) : null}
         </div>
 
         {/* Content - Fixed height with independent scrolling */}
@@ -452,27 +462,28 @@ export default function ChatHistorySidebar({
                     style={undefined}
                   >
                     <div className="flex items-center py-2 relative">
-                      {/* Star button positioned in left margin */}
-                      <div className="absolute -left-6 flex-shrink-0">
-                        <StarButton
-                          convId={conversation.convId}
-                          isStarred={conversation.isStarred || false}
-                          onStarChange={async (convId, isStarred) => {
-                            // Update sidebar's own state
-                            if (isStarred) {
-                              await starConversation(convId);
-                            } else {
-                              await unstarConversation(convId);
-                            }
-                            // Also update main page's state if handler provided (don't await - it's instant)
-                            if (onStarChange) {
-                              onStarChange(convId, isStarred);
-                            }
-                          }}
-                          size="sm"
-                          location="sidebar"
-                        />
-                      </div>
+                      {enableConversationStarring ? (
+                        <div className="absolute -left-6 flex-shrink-0">
+                          <StarButton
+                            convId={conversation.convId}
+                            isStarred={conversation.isStarred || false}
+                            onStarChange={async (convId, isStarred) => {
+                              // Update sidebar's own state
+                              if (isStarred) {
+                                await starConversation(convId);
+                              } else {
+                                await unstarConversation(convId);
+                              }
+                              // Also update main page's state if handler provided (don't await - it's instant)
+                              if (onStarChange) {
+                                onStarChange(convId, isStarred);
+                              }
+                            }}
+                            size="sm"
+                            location="sidebar"
+                          />
+                        </div>
+                      ) : null}
 
                       {/* Title area (clickable) - aligned exactly with "Chats" header */}
                       <button

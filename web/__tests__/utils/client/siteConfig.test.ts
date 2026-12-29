@@ -24,6 +24,8 @@ import {
   getEnableAutoAuthorScope,
   getDefaultCollectionKey,
   getEnableFollowUpStreaming,
+  getEnableConversationStarring,
+  getCollapseFiltersInAdvancedDrawer,
 } from "@/utils/client/siteConfig";
 import { SiteConfig } from "@/types/siteConfig";
 
@@ -93,6 +95,8 @@ describe("siteConfig utils", () => {
       expect(getEnableAutoAuthorScope(null)).toBe(false);
       expect(getDefaultCollectionKey(null)).toBe("whole_library");
       expect(getEnableFollowUpStreaming(null)).toBe(false);
+      expect(getEnableConversationStarring(null)).toBe(true);
+      expect(getCollapseFiltersInAdvancedDrawer(null)).toBe(false);
     });
   });
 
@@ -168,6 +172,32 @@ describe("siteConfig utils", () => {
       expect(getEnableFollowUpStreaming({ ...mockSiteConfig, enableFollowUpStreaming: false })).toBe(false);
       expect(getEnableFollowUpStreaming({ ...mockSiteConfig, enableFollowUpStreaming: undefined })).toBe(false);
       expect(getEnableFollowUpStreaming(mockSiteConfig)).toBe(false);
+    });
+  });
+
+  describe("conversation starring flag", () => {
+    it("defaults to on when omitted so current sites keep starring", () => {
+      expect(getEnableConversationStarring(null)).toBe(true);
+      expect(getEnableConversationStarring(mockSiteConfig)).toBe(true);
+      expect(getEnableConversationStarring({ ...mockSiteConfig, enableConversationStarring: undefined })).toBe(true);
+      expect(getEnableConversationStarring({ ...mockSiteConfig, enableConversationStarring: true })).toBe(true);
+      expect(getEnableConversationStarring({ ...mockSiteConfig, enableConversationStarring: false })).toBe(false);
+    });
+  });
+
+  describe("collapse filters in Advanced drawer flag", () => {
+    it("defaults to off when omitted so current sites keep filters in the options row", () => {
+      expect(getCollapseFiltersInAdvancedDrawer(null)).toBe(false);
+      expect(getCollapseFiltersInAdvancedDrawer(mockSiteConfig)).toBe(false);
+      expect(
+        getCollapseFiltersInAdvancedDrawer({ ...mockSiteConfig, collapseFiltersInAdvancedDrawer: undefined })
+      ).toBe(false);
+      expect(getCollapseFiltersInAdvancedDrawer({ ...mockSiteConfig, collapseFiltersInAdvancedDrawer: false })).toBe(
+        false
+      );
+      expect(getCollapseFiltersInAdvancedDrawer({ ...mockSiteConfig, collapseFiltersInAdvancedDrawer: true })).toBe(
+        true
+      );
     });
   });
 

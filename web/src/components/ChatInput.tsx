@@ -29,7 +29,7 @@ import { FilterDropdown } from "@/components/FilterDropdown";
 import { FilterConflictCard } from "@/components/FilterConflictCard";
 import { TitleScopePicker } from "@/components/TitleScopePicker";
 import { SiteConfig } from "@/types/siteConfig";
-import { getEnableSuggestedQueries } from "@/utils/client/siteConfig";
+import { getCollapseFiltersInAdvancedDrawer, getEnableSuggestedQueries } from "@/utils/client/siteConfig";
 import { logEvent } from "@/utils/client/analytics";
 import { getChatUuid } from "@/utils/client/uuid";
 import { FirestoreIndexError, useFirestoreIndexError } from "@/components/FirestoreIndexError";
@@ -142,6 +142,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     typeof window !== "undefined" ? window.innerWidth < 768 : false
   );
   const [isFocused, setIsFocused] = useState(false);
+  const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
   const [reduceMotion, setReduceMotion] = useState<boolean>(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
     return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -360,6 +361,29 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
   // Get configuration options from siteConfig
   const showSuggestedQueries = getEnableSuggestedQueries(siteConfig) && shouldShowSuggestions;
+  const collapseFilters = getCollapseFiltersInAdvancedDrawer(siteConfig);
+
+  useEffect(() => {
+    if (!collapseFilters) {
+      setAdvancedFiltersOpen(false);
+    }
+  }, [collapseFilters]);
+
+  useEffect(() => {
+    if (!collapseFilters || !advancedFiltersOpen) return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setAdvancedFiltersOpen(false);
+      }
+    };
+    document.addEventListener("keydown", handleEscape);
+    return () => document.removeEventListener("keydown", handleEscape);
+  }, [collapseFilters, advancedFiltersOpen]);
+
+  const toggleAdvancedFilters = () => {
+    setAdvancedFiltersOpen((open) => !open);
+    logEvent(advancedFiltersOpen ? "close_advanced_filters" : "open_advanced_filters", "UI", "advanced_drawer_toggle");
+  };
 
   // Function to handle clicking on a suggested query
   const onQueryClick = (q: string) => {
@@ -510,17 +534,51 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               )}
 
               {/* Content Filters - media types, authors, libraries, extra sources */}
-              <FilterDropdown
-                siteConfig={siteConfig}
-                mediaTypes={mediaTypes}
-                handleMediaTypeChange={handleMediaTypeChange}
-                collection={collection}
-                handleCollectionChange={handleCollectionChange}
-                selectedLibraries={selectedLibraries}
-                handleLibraryChange={handleLibraryChange}
-                sourceCount={sourceCount}
-                setSourceCount={setSourceCount}
-              />
+              {collapseFilters ? (
+                <>
+                  <button
+                    type="button"
+                    data-testid="advanced-filters-toggle"
+                    aria-expanded={advancedFiltersOpen}
+                    aria-controls="advanced-filters-panel"
+                    onClick={toggleAdvancedFilters}
+                    className="flex items-center gap-1 px-2 py-1 text-sm text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    Advanced
+                    <span className="material-icons text-base" aria-hidden="true">
+                      {advancedFiltersOpen ? "expand_less" : "expand_more"}
+                    </span>
+                  </button>
+                  {advancedFiltersOpen ? (
+                    <div id="advanced-filters-panel" className="w-full" data-testid="advanced-filters-panel">
+                      <FilterDropdown
+                        siteConfig={siteConfig}
+                        mediaTypes={mediaTypes}
+                        handleMediaTypeChange={handleMediaTypeChange}
+                        collection={collection}
+                        handleCollectionChange={handleCollectionChange}
+                        selectedLibraries={selectedLibraries}
+                        handleLibraryChange={handleLibraryChange}
+                        sourceCount={sourceCount}
+                        setSourceCount={setSourceCount}
+                        variant="inline"
+                      />
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <FilterDropdown
+                  siteConfig={siteConfig}
+                  mediaTypes={mediaTypes}
+                  handleMediaTypeChange={handleMediaTypeChange}
+                  collection={collection}
+                  handleCollectionChange={handleCollectionChange}
+                  selectedLibraries={selectedLibraries}
+                  handleLibraryChange={handleLibraryChange}
+                  sourceCount={sourceCount}
+                  setSourceCount={setSourceCount}
+                />
+              )}
             </div>
           </div>
 

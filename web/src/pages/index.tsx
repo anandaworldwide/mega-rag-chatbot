@@ -44,6 +44,7 @@ import {
   getEnabledMediaTypes,
   getDefaultCollectionKey,
   getEnableFollowUpStreaming,
+  getEnableConversationStarring,
 } from "@/utils/client/siteConfig";
 import { Document } from "@langchain/core/documents";
 import { libraryEntryName } from "@/utils/libraryEntries";
@@ -345,8 +346,14 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     loadingRef.current = loading;
   }, [loading]);
 
+  const enableConversationStarring = getEnableConversationStarring(siteConfig);
+
   // Chat history hook for star/unstar functionality
-  const { starConversation, unstarConversation, conversations } = useChatHistory(20, !!siteConfig?.requireLogin);
+  const { starConversation, unstarConversation, conversations } = useChatHistory(
+    20,
+    !!siteConfig?.requireLogin,
+    enableConversationStarring
+  );
 
   // Track current conversation ID for follow-up messages
   const [currentConvId, setCurrentConvId] = useState<string | null>(null);
@@ -419,6 +426,8 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
   // Handler for star/unstar conversation
   const handleStarChange = useCallback(
     async (convId: string, newStarState: boolean) => {
+      if (!enableConversationStarring) return;
+
       const isFromSidebar = isStarChangeFromSidebarRef.current;
       isStarChangeFromSidebarRef.current = false; // Reset flag
 
@@ -445,7 +454,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         toast.error("Failed to update star status. Please try again.");
       }
     },
-    [starConversation, unstarConversation]
+    [enableConversationStarring, starConversation, unstarConversation]
   );
 
   // (Removed pushedConvIdRef – no longer needed now that we update URL via
@@ -1089,28 +1098,31 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     checkAdminStatus();
   }, [siteConfig?.requireLogin]);
 
-  const applyStreamModel = useCallback((model: string) => {
-    pendingStreamModelRef.current = model;
-    setMessageState((prevState) => {
-      const updatedMessages = [...prevState.messages];
-      const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
-      if (targetIndex < 0 || targetIndex >= updatedMessages.length) {
-        return prevState;
-      }
-      const targetMessage = updatedMessages[targetIndex];
-      if (targetMessage?.type !== "apiMessage") {
-        return prevState;
-      }
-      updatedMessages[targetIndex] = {
-        ...targetMessage,
-        model,
-      };
-      return {
-        ...prevState,
-        messages: updatedMessages,
-      };
-    });
-  }, [setMessageState]);
+  const applyStreamModel = useCallback(
+    (model: string) => {
+      pendingStreamModelRef.current = model;
+      setMessageState((prevState) => {
+        const updatedMessages = [...prevState.messages];
+        const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
+        if (targetIndex < 0 || targetIndex >= updatedMessages.length) {
+          return prevState;
+        }
+        const targetMessage = updatedMessages[targetIndex];
+        if (targetMessage?.type !== "apiMessage") {
+          return prevState;
+        }
+        updatedMessages[targetIndex] = {
+          ...targetMessage,
+          model,
+        };
+        return {
+          ...prevState,
+          messages: updatedMessages,
+        };
+      });
+    },
+    [setMessageState]
+  );
 
   const updateMessageState = useCallback(
     (newResponse: string, newSourceDocs: Document[] | null) => {
@@ -1785,11 +1797,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
 
           // Try to load categorized queries for current collection
           const { getCategorizedQueries } = await import("@/utils/client/collectionQueries");
-          const categorized = await getCategorizedQueries(
-            siteConfig.siteId,
-            collection,
-            siteConfig.collectionConfig
-          );
+          const categorized = await getCategorizedQueries(siteConfig.siteId, collection, siteConfig.collectionConfig);
           if (categorized && isMounted) {
             setCategorizedQueries(categorized);
           } else {
@@ -3106,6 +3114,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                 isStarChangeFromSidebarRef.current = true;
                 await handleStarChange(convId, isStarred);
               }}
+              enableConversationStarring={enableConversationStarring}
             />
           )}
 
@@ -3130,14 +3139,16 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                       <h2 className="min-w-0 flex-1 truncate text-sm font-medium text-gray-700">
                         {conversationTitle || "Untitled Conversation"}
                       </h2>
-                      <StarButton
-                        convId={currentConvId}
-                        isStarred={isCurrentConversationStarred}
-                        onStarChange={handleStarChange}
-                        size="sm"
-                        location="title_bar"
-                        className="flex-shrink-0"
-                      />
+                      {enableConversationStarring ? (
+                        <StarButton
+                          convId={currentConvId}
+                          isStarred={isCurrentConversationStarred}
+                          onStarChange={handleStarChange}
+                          size="sm"
+                          location="title_bar"
+                          className="flex-shrink-0"
+                        />
+                      ) : null}
                     </div>
                   ) : (
                     <h1 className="md:hidden text-lg font-semibold text-gray-900">Chat</h1>
@@ -3154,6 +3165,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                     title={conversationTitle}
                     isStarred={isCurrentConversationStarred}
                     onStarChange={handleStarChange}
+                    enableConversationStarring={enableConversationStarring}
                   />
                 </div>
               )}
@@ -3273,9 +3285,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                                 siteConfig={siteConfig}
                                 handleCopyLink={handleCopyLink}
                                 handleVote={handleVote}
-                                hideVoteButtons={
-                                  Boolean(message.docId) && answerFeedbackPromptDocId === message.docId
-                                }
+                                hideVoteButtons={Boolean(message.docId) && answerFeedbackPromptDocId === message.docId}
                                 lastMessageRef={lastMessageRef}
                                 voteError={voteError}
                                 allowAllAnswersPage={siteConfig?.allowAllAnswersPage ?? false}
@@ -3312,18 +3322,13 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                                       onDownvote={(docId) => handleVote(docId, false)}
                                       onDismiss={() => {
                                         dismissAnswerFeedbackPrompt();
-                                        logEvent(
-                                          "answer_feedback_prompt_dismissed",
-                                          "Engagement",
-                                          message.docId || ""
-                                        );
+                                        logEvent("answer_feedback_prompt_dismissed", "Engagement", message.docId || "");
                                       }}
                                     />
                                   ) : undefined
                                 }
                               />
                             </div>
-
                           </React.Fragment>
                         ))}
                         {/* Bottom spacer to allow scrolling past last content item */}
@@ -3414,7 +3419,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
           error={feedbackSubmitError} // Pass feedback-specific error
           isSubmitting={feedbackSubmitting}
         />
-
       </Layout>
     </SudoProvider>
   );

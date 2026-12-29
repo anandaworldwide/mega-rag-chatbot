@@ -18,6 +18,7 @@ jest.mock("@/components/SuggestedQueries", () =>
 // React imports after mocks
 import React from "react";
 import { render, fireEvent, screen, act } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { ChatInput } from "@/components/ChatInput";
 import { SiteConfig } from "@/types/siteConfig";
 
@@ -582,5 +583,81 @@ describe("ChatInput mobile follow-up auto-hide", () => {
     expect(scroller.style.paddingBottom).toBe("");
   });
   });
+  });
+
+  describe("advanced filter drawer", () => {
+    it("keeps the filter dropdown in the options row when collapse is off", () => {
+      render(
+        <ChatInput
+          {...defaultProps}
+          siteConfig={{ ...mockSiteConfig, collapseFiltersInAdvancedDrawer: false }}
+        />
+      );
+
+      expect(screen.getByRole("button", { name: /content filters/i })).toBeInTheDocument();
+      expect(screen.queryByTestId("advanced-filters-toggle")).not.toBeInTheDocument();
+    });
+
+    it("keeps the filter dropdown when collapse is omitted", () => {
+      render(<ChatInput {...defaultProps} />);
+
+      expect(screen.getByRole("button", { name: /content filters/i })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /advanced/i })).not.toBeInTheDocument();
+    });
+
+    it("shows a closed Advanced drawer instead of the filter dropdown when collapse is on", () => {
+      render(
+        <ChatInput
+          {...defaultProps}
+          siteConfig={{ ...mockSiteConfig, collapseFiltersInAdvancedDrawer: true }}
+        />
+      );
+
+      const toggle = screen.getByTestId("advanced-filters-toggle");
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(toggle).toHaveAttribute("aria-controls", "advanced-filters-panel");
+      expect(screen.queryByRole("button", { name: /content filters/i })).not.toBeInTheDocument();
+      expect(screen.queryByTestId("advanced-filters-panel")).not.toBeInTheDocument();
+      expect(screen.queryByText("Media Types")).not.toBeInTheDocument();
+    });
+
+    it("opens and closes the Advanced drawer from the button and Escape", async () => {
+      const user = userEvent.setup();
+      render(
+        <ChatInput
+          {...defaultProps}
+          siteConfig={{ ...mockSiteConfig, collapseFiltersInAdvancedDrawer: true }}
+        />
+      );
+
+      const toggle = screen.getByRole("button", { name: /advanced/i });
+      await user.click(toggle);
+
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByTestId("advanced-filters-panel")).toBeInTheDocument();
+      expect(screen.getByText("Media Types")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /content filters/i })).not.toBeInTheDocument();
+
+      await user.keyboard("{Escape}");
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByTestId("advanced-filters-panel")).not.toBeInTheDocument();
+    });
+
+    it("opens the Advanced drawer from the keyboard", async () => {
+      const user = userEvent.setup();
+      render(
+        <ChatInput
+          {...defaultProps}
+          siteConfig={{ ...mockSiteConfig, collapseFiltersInAdvancedDrawer: true }}
+        />
+      );
+
+      const toggle = screen.getByRole("button", { name: /advanced/i });
+      toggle.focus();
+      await user.keyboard("{Enter}");
+
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByTestId("advanced-filters-panel")).toBeInTheDocument();
+    });
   });
 });

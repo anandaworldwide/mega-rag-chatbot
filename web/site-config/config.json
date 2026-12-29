@@ -172,6 +172,8 @@
     "enableGeographicLocationCheck": true,
     "enableRetrievalTools": true,
     "enableFollowUpStreaming": true,
+    "enableConversationStarring": false,
+    "collapseFiltersInAdvancedDrawer": true,
     "feedbackIcon": "michael.jpeg",
     "redirectMappings": {
       "mg": {
