@@ -35,7 +35,6 @@ interface MessageItemProps {
   messageKey: string;
   voteError?: string | null;
   allowAllAnswersPage: boolean;
-  showSourcesBelow?: boolean;
   onSuggestionClick?: (suggestion: TypedSuggestion, position: number) => void;
   readOnly?: boolean; // New prop to disable interactive elements
   onEditQuestion?: (messageIndex: number, originalText: string) => void; // New prop for editing question
@@ -68,7 +67,6 @@ const MessageItem: React.FC<MessageItemProps> = ({
   handleVote,
   lastMessageRef,
   messageKey,
-  showSourcesBelow = false,
   onSuggestionClick,
   readOnly = false,
   onEditQuestion,
@@ -99,7 +97,7 @@ const MessageItem: React.FC<MessageItemProps> = ({
   const renderSources = () => {
     if (message.sourceDocs && message.sourceDocs.length > 0) {
       return (
-        <div className={showSourcesBelow ? "mt-2" : "mb-2"}>
+        <div className="mt-4">
           <SourcesList
             sources={message.sourceDocs}
             collectionName={collectionChanged && hasMultipleCollections ? message.collection : null}
@@ -257,7 +255,6 @@ const MessageItem: React.FC<MessageItemProps> = ({
         ) : (
           // AI messages: left-aligned with 85% width for detailed responses
           <div className="max-w-[85%]">
-            {!showSourcesBelow && renderSources()}
             {(() => {
               const trimmedStatus = message.message.trim();
               const isStatusLoadingMessage =
@@ -316,11 +313,10 @@ const MessageItem: React.FC<MessageItemProps> = ({
                 model: {message.model}
               </div>
             )}
-            {showSourcesBelow && renderSources()}
 
             {/* Action buttons for AI messages */}
             {message.type === "apiMessage" && index !== 0 && (!loading || !isLastMessage) && (
-              <div className="mt-2 flex items-center space-x-2">
+              <div className="mt-2 flex items-center space-x-2" data-testid="message-actions">
                 {/* Copy content button always shown when message is complete */}
                 <CopyButton
                   markdown={message.message}
@@ -398,6 +394,7 @@ const MessageItem: React.FC<MessageItemProps> = ({
                   loading={loading}
                 />
               )}
+            {renderSources()}
           </div>
         )}
       </div>
