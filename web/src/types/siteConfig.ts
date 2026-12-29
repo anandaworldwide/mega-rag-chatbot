@@ -1,4 +1,4 @@
-/** Default line next to the downvote comment field. Sites may override in config.json. */
+/** Default line next to the downvote comment field. Sites can override in config.json. */
 export const DEFAULT_DOWNVOTE_FEEDBACK_HINT = "Your comments help us fix search results.";
 
 export interface HeaderConfig {

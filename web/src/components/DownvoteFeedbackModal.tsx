@@ -9,7 +9,7 @@ interface DownvoteFeedbackModalProps {
   error?: string | null; // Optional error message prop
   /** True while the parent is awaiting the vote/feedback API (show disabled + Sending state). */
   isSubmitting?: boolean;
-  /** Short line next to the comment field. Site config may override the default. */
+  /** Short line next to the comment field. Site config can override the default. */
   commentHint?: string;
 }
 

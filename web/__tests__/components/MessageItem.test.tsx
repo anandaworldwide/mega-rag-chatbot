@@ -294,6 +294,22 @@ describe("MessageItem", () => {
     expect(screen.queryByRole("group", { name: "Answer feedback" })).not.toBeInTheDocument();
   });
 
+  it("calls the vote function when thumbs up is clicked", () => {
+    renderWithQueryClient(<MessageItem {...defaultProps} />);
+
+    fireEvent.click(screen.getByLabelText("Upvote this answer"));
+
+    expect(defaultProps.handleVote).toHaveBeenCalledWith("123", true);
+  });
+
+  it("calls the vote function when thumbs down is clicked", () => {
+    renderWithQueryClient(<MessageItem {...defaultProps} />);
+
+    fireEvent.click(screen.getByLabelText("Downvote (provide feedback)"));
+
+    expect(defaultProps.handleVote).toHaveBeenCalledWith("123", false);
+  });
+
   it("does not show a regenerate answer button", () => {
     renderWithQueryClient(<MessageItem {...defaultProps} />);
 
