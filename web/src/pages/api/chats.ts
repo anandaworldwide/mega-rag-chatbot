@@ -3,6 +3,7 @@ import type { NextApiRequest, NextApiResponse } from "next";
 import { db } from "@/services/firebase";
 import { getAnswersCollectionName } from "@/utils/server/firestoreUtils";
 import { firestoreQueryGet } from "@/utils/server/firestoreRetryUtils";
+import { chatQueryHasDocs, waitForChatDocument } from "@/utils/server/chatDocumentReady";
 import { createIndexErrorResponse } from "@/utils/server/firestoreIndexErrorHandler";
 import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
 import { createNetworkErrorResponse } from "@/utils/server/networkErrorUtils";
@@ -76,7 +77,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       ? `uuid: ${uuid}, convId: ${convId}, limit: ${limitNum}, startAfter: ${startAfter || "none"}`
       : `uuid: ${uuid}, limit: ${limitNum}, startAfter: ${startAfter || "none"}`;
 
-    const snapshot = await firestoreQueryGet(query, "user chats list", contextString);
+    const snapshot = convId
+      ? await waitForChatDocument(() => firestoreQueryGet(query, "user chats list", contextString), chatQueryHasDocs)
+      : await firestoreQueryGet(query, "user chats list", contextString);
 
     const chats = snapshot.docs.map((doc: any) => {
       const data = doc.data();
@@ -103,10 +106,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // MUST await to prevent Vercel from terminating before completion
     try {
       // Await with 3s timeout to prevent Vercel from killing the operation
-      await Promise.race([
-        updateUserActivity(uuid, "chats-api"),
-        new Promise((resolve) => setTimeout(resolve, 3000)),
-      ]);
+      await Promise.race([updateUserActivity(uuid, "chats-api"), new Promise((resolve) => setTimeout(resolve, 3000))]);
     } catch {
       // Silently handle errors - activity tracking is non-critical
     }

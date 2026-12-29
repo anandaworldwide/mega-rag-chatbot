@@ -23,6 +23,7 @@ import {
 import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
 import { createIndexErrorResponse } from "@/utils/server/firestoreIndexErrorHandler";
 import { randomUUID } from "crypto";
+import { chatSnapshotExists, waitForChatDocument } from "@/utils/server/chatDocumentReady";
 
 const FIRESTORE_BATCH_LIMIT = 500;
 
@@ -138,7 +139,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     // Fetch the source document to get convId
     const sourceDocRef = database.collection(collectionName).doc(docId);
-    const sourceDocSnapshot = await sourceDocRef.get();
+    const sourceDocSnapshot = await waitForChatDocument(() => sourceDocRef.get(), chatSnapshotExists);
 
     if (!sourceDocSnapshot.exists) {
       return res.status(404).json({ error: "Conversation not found" });

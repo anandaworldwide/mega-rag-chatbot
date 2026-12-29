@@ -32,6 +32,7 @@ import { logEvent } from "@/utils/client/analytics";
 import { recordSuggestionPillClick } from "@/utils/client/suggestionInteraction";
 import { getCollectionQueries } from "@/utils/client/collectionQueries";
 import { handleVote as handleVoteUtil } from "@/utils/client/voteHandler";
+import { markDocSaveFailed, markDocSaved, noteAllocatedDocId, runWhenDocSaved } from "@/utils/client/pendingDocActions";
 import { SiteConfig } from "@/types/siteConfig";
 import {
   getSiteName,
@@ -1016,28 +1017,31 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     checkAdminStatus();
   }, [siteConfig?.requireLogin]);
 
-  const applyStreamModel = useCallback((model: string) => {
-    pendingStreamModelRef.current = model;
-    setMessageState((prevState) => {
-      const updatedMessages = [...prevState.messages];
-      const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
-      if (targetIndex < 0 || targetIndex >= updatedMessages.length) {
-        return prevState;
-      }
-      const targetMessage = updatedMessages[targetIndex];
-      if (targetMessage?.type !== "apiMessage") {
-        return prevState;
-      }
-      updatedMessages[targetIndex] = {
-        ...targetMessage,
-        model,
-      };
-      return {
-        ...prevState,
-        messages: updatedMessages,
-      };
-    });
-  }, [setMessageState]);
+  const applyStreamModel = useCallback(
+    (model: string) => {
+      pendingStreamModelRef.current = model;
+      setMessageState((prevState) => {
+        const updatedMessages = [...prevState.messages];
+        const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
+        if (targetIndex < 0 || targetIndex >= updatedMessages.length) {
+          return prevState;
+        }
+        const targetMessage = updatedMessages[targetIndex];
+        if (targetMessage?.type !== "apiMessage") {
+          return prevState;
+        }
+        updatedMessages[targetIndex] = {
+          ...targetMessage,
+          model,
+        };
+        return {
+          ...prevState,
+          messages: updatedMessages,
+        };
+      });
+    },
+    [setMessageState]
+  );
 
   const updateMessageState = useCallback(
     (newResponse: string, newSourceDocs: Document[] | null) => {
@@ -1237,6 +1241,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       }
 
       if (data.docId) {
+        noteAllocatedDocId(data.docId);
         // Save the docId with the message immediately (buttons won't show until loading=false)
         setMessageState((prevState) => {
           const updatedMessages = [...prevState.messages];
@@ -1247,6 +1252,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
             updatedMessages[targetIndex] = {
               ...targetMessage,
               docId: data.docId,
+              saveFailed: false,
               ...(pendingStreamModelRef.current && { model: pendingStreamModelRef.current }),
             };
           } else {
@@ -1262,6 +1268,30 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         // Save the docId in a separate state variable for later reference
         // This ensures we have it even if the message object wasn't ready when it arrived
         rememberSavedDocId(data.docId);
+      }
+
+      if (data.saved && data.docId) {
+        markDocSaved(data.docId);
+      }
+
+      if (data.saveFailed) {
+        const failedId = data.docId || savedDocIdRef.current;
+        if (failedId) {
+          markDocSaveFailed(failedId);
+          setMessageState((prevState) => {
+            const updatedMessages = [...prevState.messages];
+            const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
+            const targetMessage = updatedMessages[targetIndex];
+            if (targetMessage?.type === "apiMessage") {
+              updatedMessages[targetIndex] = {
+                ...targetMessage,
+                saveFailed: true,
+              };
+            }
+            return { ...prevState, messages: updatedMessages };
+          });
+          toast.error("Could not save this answer. Vote and share are unavailable.");
+        }
       }
 
       // Handle convId separately from docId (convId comes earlier in the stream)
@@ -1682,11 +1712,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
 
           // Try to load categorized queries for current collection
           const { getCategorizedQueries } = await import("@/utils/client/collectionQueries");
-          const categorized = await getCategorizedQueries(
-            siteConfig.siteId,
-            collection,
-            siteConfig.collectionConfig
-          );
+          const categorized = await getCategorizedQueries(siteConfig.siteId, collection, siteConfig.collectionConfig);
           if (categorized && isMounted) {
             setCategorizedQueries(categorized);
           } else {
@@ -1788,60 +1814,74 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
 
     const currentVote = votes[docId] || 0; // Get current vote status
 
-    if (isUpvote) {
-      // Upvote logic: uses handleVoteUtil which handles toggling 1 <-> 0
-      if (currentVote === 1) {
-        // If already upvoted, clicking again should clear the vote (set to 0)
-        logEvent("clear_upvote", "Engagement", docId, 0);
-      }
-      handleVoteUtil(docId, isUpvote, votes, setVotes, setVoteError);
-    } else {
-      // Downvote logic:
-      if (currentVote === -1) {
+    const runVote = () => {
+      if (isUpvote) {
+        // Upvote logic: uses handleVoteUtil which handles toggling 1 <-> 0
+        if (currentVote === 1) {
+          // If already upvoted, clicking again should clear the vote (set to 0)
+          logEvent("clear_upvote", "Engagement", docId, 0);
+        }
+        handleVoteUtil(docId, isUpvote, votes, setVotes, setVoteError);
+      } else if (currentVote === -1) {
         // If already downvoted, clicking again should clear the vote (set to 0)
-        // Use handleVoteUtil, passing isUpvote=false correctly triggers the toggle logic 0 <-> -1
         handleVoteUtil(docId, isUpvote, votes, setVotes, setVoteError);
         logEvent("clear_downvote", "Engagement", docId);
       } else {
-        // If not currently downvoted (-1), open the feedback modal
         setCurrentFeedbackDocId(docId);
         setIsFeedbackModalOpen(true);
         logEvent("open_feedback_modal", "Engagement", docId);
       }
+    };
+
+    if (!runWhenDocSaved(docId, runVote)) {
+      setVoteError("Could not save this answer. Vote is unavailable.");
+      toast.error("Could not save this answer. Vote and share are unavailable.");
     }
   };
 
   // Function to submit feedback - NEW
   const submitFeedback = async (docId: string, reason: string, comment: string, shareIdentity: boolean) => {
     setFeedbackSubmitError(null); // Clear previous errors before trying
-    setFeedbackSubmitting(true);
-    try {
-      const response = await fetchWithAuth("/api/vote", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ docId, vote: -1, reason, comment, shareIdentity }),
-      });
+    const sendFeedback = async () => {
+      setFeedbackSubmitting(true);
+      try {
+        const response = await fetchWithAuth("/api/vote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ docId, vote: -1, reason, comment, shareIdentity }),
+        });
 
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || `Failed to submit feedback (${response.status})`);
+        if (!response.ok) {
+          const errorData = await response.json();
+          throw new Error(errorData.error || `Failed to submit feedback (${response.status})`);
+        }
+
+        // If successful:
+        setVotes((prev) => ({ ...prev, [docId]: -1 })); // Update UI to show downvote
+        setIsFeedbackModalOpen(false); // Close modal
+        setCurrentFeedbackDocId(null);
+        logEvent("submit_feedback", "Engagement", `${reason}:${shareIdentity ? "identified" : "anonymous"}`); // Log feedback event
+
+        // Show a success toast
+        toast.success("Feedback submitted. Thank you!");
+      } catch (error) {
+        console.error("Error submitting feedback:", error);
+        const errorMessage = error instanceof Error ? error.message : "An unknown error occurred.";
+        setFeedbackSubmitError(errorMessage); // Show error in the modal
+        // Keep the modal open for the user to see the error
+      } finally {
+        setFeedbackSubmitting(false);
       }
-
-      // If successful:
-      setVotes((prev) => ({ ...prev, [docId]: -1 })); // Update UI to show downvote
-      setIsFeedbackModalOpen(false); // Close modal
-      setCurrentFeedbackDocId(null);
-      logEvent("submit_feedback", "Engagement", `${reason}:${shareIdentity ? "identified" : "anonymous"}`); // Log feedback event
-
-      // Show a success toast
-      toast.success("Feedback submitted. Thank you!");
-    } catch (error) {
-      console.error("Error submitting feedback:", error);
-      const errorMessage = error instanceof Error ? error.message : "An unknown error occurred.";
-      setFeedbackSubmitError(errorMessage); // Show error in the modal
-      // Keep the modal open for the user to see the error
-    } finally {
+    };
+    setFeedbackSubmitting(true);
+    if (
+      !runWhenDocSaved(docId, () => {
+        void sendFeedback();
+      })
+    ) {
       setFeedbackSubmitting(false);
+      setFeedbackSubmitError("Could not save this answer. Feedback is unavailable.");
+      toast.error("Could not save this answer. Vote and share are unavailable.");
     }
   };
 
@@ -2067,17 +2107,39 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
             }
 
             if (data.docId) {
+              noteAllocatedDocId(data.docId);
               setMessageState((prevState) => {
                 const newMessages = [...prevState.messages];
                 newMessages[messageIndex] = {
                   ...newMessages[messageIndex],
                   docId: data.docId,
+                  saveFailed: false,
                 };
                 return {
                   ...prevState,
                   messages: newMessages,
                 };
               });
+            }
+
+            if (data.saved && data.docId) {
+              markDocSaved(data.docId);
+            }
+
+            if (data.saveFailed) {
+              const failedId = data.docId;
+              if (failedId) {
+                markDocSaveFailed(failedId);
+                setMessageState((prevState) => {
+                  const newMessages = [...prevState.messages];
+                  newMessages[messageIndex] = {
+                    ...newMessages[messageIndex],
+                    saveFailed: true,
+                  };
+                  return { ...prevState, messages: newMessages };
+                });
+                toast.error("Could not save this answer. Vote and share are unavailable.");
+              }
             }
 
             if (data.convId) {
@@ -2424,6 +2486,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
             }
 
             if (data.docId) {
+              noteAllocatedDocId(data.docId);
               setMessageState((prevState) => {
                 const updatedMessages = [...prevState.messages];
                 const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
@@ -2432,6 +2495,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                   updatedMessages[targetIndex] = {
                     ...targetMessage,
                     docId: data.docId,
+                    saveFailed: false,
                     ...(pendingStreamModelRef.current && { model: pendingStreamModelRef.current }),
                   };
                 }
@@ -2441,6 +2505,30 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                 };
               });
               rememberSavedDocId(data.docId);
+            }
+
+            if (data.saved && data.docId) {
+              markDocSaved(data.docId);
+            }
+
+            if (data.saveFailed) {
+              const failedId = data.docId;
+              if (failedId) {
+                markDocSaveFailed(failedId);
+                setMessageState((prevState) => {
+                  const updatedMessages = [...prevState.messages];
+                  const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
+                  const targetMessage = updatedMessages[targetIndex];
+                  if (targetMessage?.type === "apiMessage") {
+                    updatedMessages[targetIndex] = {
+                      ...targetMessage,
+                      saveFailed: true,
+                    };
+                  }
+                  return { ...prevState, messages: updatedMessages };
+                });
+                toast.error("Could not save this answer. Vote and share are unavailable.");
+              }
             }
 
             if (data.convId) {
@@ -2511,12 +2599,17 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
 
   // Function to handle copying answer links
   const handleCopyLink = (answerId: string) => {
-    const url = `${window.location.origin}/share/${answerId}`;
-    navigator.clipboard.writeText(url).then(() => {
-      setLinkCopied(answerId);
-      setTimeout(() => setLinkCopied(null), 2000);
-      logEvent("copy_link", "Engagement", `Answer ID: ${answerId}`);
-    });
+    const copy = () => {
+      const url = `${window.location.origin}/share/${answerId}`;
+      navigator.clipboard.writeText(url).then(() => {
+        setLinkCopied(answerId);
+        setTimeout(() => setLinkCopied(null), 2000);
+        logEvent("copy_link", "Engagement", `Answer ID: ${answerId}`);
+      });
+    };
+    if (!runWhenDocSaved(answerId, copy)) {
+      toast.error("Could not save this answer. Vote and share are unavailable.");
+    }
   };
 
   /**
@@ -3134,7 +3227,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                                 }
                               />
                             </div>
-
                           </React.Fragment>
                         ))}
                         {/* Bottom spacer to allow scrolling past last content item */}
@@ -3224,7 +3316,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
           isSubmitting={feedbackSubmitting}
           commentHint={siteConfig?.downvoteFeedbackHint}
         />
-
       </Layout>
     </SudoProvider>
   );

@@ -1,13 +1,18 @@
 /**
  * Run work after the client stream has closed.
- * Uses `waitUntil` from `@vercel/functions` so Vercel keeps the isolate alive.
+ * Uses `waitUntil` from `@vercel/functions` when a request context exists.
+ * Falls back to Next.js `after()` when waitUntil cannot register the promise.
+ * Title, metrics, and lock release go through this path.
  * Errors are logged and never change the already-sent response.
  */
 
+import { after } from "next/server";
 import { waitUntil } from "@vercel/functions";
 
 export type AfterResponseTask = () => Promise<void>;
 export type AfterResponseScheduler = (task: AfterResponseTask) => void;
+
+const VERCEL_REQUEST_CONTEXT = Symbol.for("@vercel/request-context");
 
 let schedulerOverride: AfterResponseScheduler | null = null;
 
@@ -15,9 +20,30 @@ export function setAfterResponseSchedulerForTests(scheduler: AfterResponseSchedu
   schedulerOverride = scheduler;
 }
 
-function runWithWaitUntil(work: Promise<unknown>): void {
+function getVercelWaitUntil(): ((promise: Promise<unknown>) => unknown) | undefined {
+  const holder = globalThis as unknown as Record<
+    symbol,
+    { get?: () => { waitUntil?: (promise: Promise<unknown>) => unknown } } | undefined
+  >;
+  const ctx = holder[VERCEL_REQUEST_CONTEXT]?.get?.() ?? {};
+  return typeof ctx.waitUntil === "function" ? ctx.waitUntil : undefined;
+}
+
+function runAfterResponse(work: Promise<unknown>): void {
+  if (getVercelWaitUntil()) {
+    try {
+      waitUntil(work);
+      return;
+    } catch {
+      // Fall through to Next.js after() when waitUntil throws.
+    }
+  }
+
   try {
-    waitUntil(work);
+    after(async () => {
+      await work;
+    });
+    return;
   } catch {
     void work;
   }
@@ -40,12 +66,12 @@ export function scheduleAfterResponse(task: AfterResponseTask): void {
     return;
   }
 
-  runWithWaitUntil(wrapped());
+  runAfterResponse(wrapped());
 }
 
 /**
  * Keep the serverless isolate alive until `work` settles.
- * Use this for the Firestore answer save so the function is not frozen first.
+ * Use this only for work that runs after the response has closed.
  */
 export function keepFunctionAlive(work: Promise<unknown>): void {
   if (schedulerOverride) {
@@ -59,5 +85,5 @@ export function keepFunctionAlive(work: Promise<unknown>): void {
     return;
   }
 
-  runWithWaitUntil(work);
+  runAfterResponse(work);
 }

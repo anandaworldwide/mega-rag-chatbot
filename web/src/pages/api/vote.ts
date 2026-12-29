@@ -14,7 +14,8 @@ import firebase from "firebase-admin";
 import { setCorsHeaders, handleCorsOptions } from "@/utils/server/corsMiddleware";
 import { loadSiteConfigSync } from "@/utils/server/loadSiteConfig";
 import { DownvoteFeedbackService } from "@/utils/server/downvoteFeedbackService";
-import { firestoreAdd, firestoreUpdate } from "@/utils/server/firestoreRetryUtils";
+import { firestoreAdd, firestoreGet, firestoreUpdate } from "@/utils/server/firestoreRetryUtils";
+import { chatSnapshotExists, waitForChatDocument } from "@/utils/server/chatDocumentReady";
 import { DownvoteFeedbackTriageService } from "@/utils/server/downvoteFeedbackTriageService";
 
 // Define a regex pattern for valid Firestore document IDs
@@ -96,6 +97,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
     const docRef = db.collection(getAnswersCollectionName()).doc(docId);
     let existingAnswerData: Record<string, any> | null = null;
+
+    const readySnap = await waitForChatDocument(
+      () => firestoreGet(docRef, "vote document get", `docId: ${docId}`),
+      chatSnapshotExists
+    );
+    if (!chatSnapshotExists(readySnap)) {
+      return res.status(404).json({ error: "Document not found" });
+    }
 
     // Use transaction to prevent race conditions when multiple vote changes arrive simultaneously
     await (db as NonNullable<typeof db>).runTransaction(async (tx) => {
@@ -182,6 +191,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     res.status(200).json({ message: "Vote and feedback recorded successfully" });
   } catch (error) {
     console.error("Error recording vote/feedback:", error);
+    if (error instanceof Error && error.message === "Document not found") {
+      return res.status(404).json({ error: "Document not found" });
+    }
     res.status(500).json({ error: "Failed to record vote/feedback" });
   }
 }

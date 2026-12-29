@@ -1,5 +1,20 @@
 /** @jest-environment node */
 
+jest.mock("next/server", () => ({
+  after: jest.fn((task: () => unknown) => {
+    const result = task();
+    if (result && typeof (result as Promise<unknown>).then === "function") {
+      (result as Promise<unknown>).catch(() => undefined);
+    }
+  }),
+}));
+
+jest.mock("@vercel/functions", () => ({
+  waitUntil: jest.fn(),
+}));
+
+import { after } from "next/server";
+import { waitUntil } from "@vercel/functions";
 import {
   keepFunctionAlive,
   scheduleAfterResponse,
@@ -78,5 +93,24 @@ describe("scheduleAfterResponse", () => {
     resolveSave!();
     await scheduled!();
     expect(order).toEqual(["done", "close", "save"]);
+  });
+
+  test("falls back to Next.js after() when waitUntil has no request context", async () => {
+    const afterMock = after as unknown as jest.Mock;
+    const waitUntilMock = waitUntil as unknown as jest.Mock;
+    afterMock.mockClear();
+    waitUntilMock.mockClear();
+
+    let completed = false;
+    scheduleAfterResponse(async () => {
+      completed = true;
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(waitUntilMock).not.toHaveBeenCalled();
+    expect(afterMock).toHaveBeenCalled();
+    expect(completed).toBe(true);
   });
 });

@@ -10,6 +10,7 @@ import type { NextApiRequest, NextApiResponse } from "next";
 import { db } from "@/services/firebase";
 import { getAnswersCollectionName } from "@/utils/server/firestoreUtils";
 import { firestoreGet, firestoreQueryGet } from "@/utils/server/firestoreRetryUtils";
+import { chatSnapshotExists, waitForChatDocument } from "@/utils/server/chatDocumentReady";
 import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
 
 const SHARE_TURN_LIMIT = 200;
@@ -124,13 +125,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (!db) {
     return res.status(500).json({ message: "Database connection not available" });
   }
+  const database = db;
 
   try {
     const collectionName = getAnswersCollectionName();
-    const docSnapshot = await firestoreGet(
-      db.collection(collectionName).doc(docId),
-      "share document get",
-      `docId: ${docId}`
+    const docSnapshot = await waitForChatDocument(
+      () => firestoreGet(database.collection(collectionName).doc(docId), "share document get", `docId: ${docId}`),
+      chatSnapshotExists
     );
 
     if (!docSnapshot?.exists) {

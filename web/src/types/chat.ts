@@ -7,6 +7,7 @@ export interface Message {
   sourceDocs?: Document[] | null;
   isStreaming?: boolean;
   docId?: string;
+  saveFailed?: boolean;
   collection?: string;
   suggestions?: TypedSuggestion[]; // Follow-up question suggestions (typed)
   /** Answer model id for admin debug display (e.g. gpt-4o / claude-fable-5) */

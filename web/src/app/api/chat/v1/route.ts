@@ -42,7 +42,7 @@
 // TODO: wrap this in apiMiddleware
 //
 import { NextRequest, NextResponse } from "next/server";
-import { keepFunctionAlive, scheduleAfterResponse } from "@/utils/server/afterResponse";
+import { scheduleAfterResponse } from "@/utils/server/afterResponse";
 import { startEarlyGeoIntent } from "@/utils/server/geoIntentCheck";
 import { isDraftingOrTranslationQuery } from "@/utils/server/draftingIntentDetector";
 import { canEmitModelOutput, type ChatSecurityStep } from "@/utils/server/chatSecurityGate";
@@ -310,13 +310,15 @@ async function validateAndPreprocessInput(
     return corsMiddleware.addCorsHeaders(response, req, siteConfig);
   }
   const sanitizedMetricsId = rawMetricsId;
-  const streamFollowUp =
-    typeof requestBody.streamFollowUp === "boolean" ? requestBody.streamFollowUp : undefined;
+  const streamFollowUp = typeof requestBody.streamFollowUp === "boolean" ? requestBody.streamFollowUp : undefined;
 
   const titleScope: unknown = requestBody.titleScope;
   if (titleScope !== undefined && titleScope !== null) {
     if (!siteConfig.enableTitleScopeSelection) {
-      const response = NextResponse.json({ error: "Title scope filtering is not enabled for this site" }, { status: 400 });
+      const response = NextResponse.json(
+        { error: "Title scope filtering is not enabled for this site" },
+        { status: 400 }
+      );
       return corsMiddleware.addCorsHeaders(response, req, siteConfig);
     }
 
@@ -366,7 +368,11 @@ async function validateAndPreprocessInput(
   const rawFilterExplicitness = requestBody.filterExplicitness;
   let filterExplicitness: ChatRequestBody["filterExplicitness"];
   if (rawFilterExplicitness !== undefined) {
-    if (typeof rawFilterExplicitness !== "object" || rawFilterExplicitness === null || Array.isArray(rawFilterExplicitness)) {
+    if (
+      typeof rawFilterExplicitness !== "object" ||
+      rawFilterExplicitness === null ||
+      Array.isArray(rawFilterExplicitness)
+    ) {
       const response = NextResponse.json({ error: "filterExplicitness must be an object" }, { status: 400 });
       return corsMiddleware.addCorsHeaders(response, req, siteConfig);
     }
@@ -1161,15 +1167,13 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
         timingMetrics.pineconeSetupComplete = Date.now();
 
         // --- Call the Encapsulated RAG Chain Function ---
-        const { retriever /*, documentPromise, resolveWithDocuments*/ } = await spans.measure(
-          "vectorStore",
-          () =>
-            setupVectorStoreAndRetriever(
-              index,
-              filter,
-              sendData, // Pass sendData for internal progress updates
-              sourceCount
-            )
+        const { retriever /*, documentPromise, resolveWithDocuments*/ } = await spans.measure("vectorStore", () =>
+          setupVectorStoreAndRetriever(
+            index,
+            filter,
+            sendData, // Pass sendData for internal progress updates
+            sourceCount
+          )
         );
         timingMetrics.vectorStoreSetupComplete = Date.now();
 
@@ -1208,12 +1212,12 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
           });
         }
 
-        // Keep the stream open until docId and suggestions are sent. Do not wait
-        // for first byte: tokens and done already went to the client.
-        // Allocate the Firestore id before the save so the client receives docId
-        // without waiting for the write.
+        // Keep the stream open until the save result is sent. Tokens and done
+        // already went to the client. Allocate the Firestore id first so vote
+        // and share buttons are live; send saved/saveFailed after the write.
         let savedDocIdForAfter: string | null = null;
         let suggestionsForPatch: TypedSuggestion[] = [];
+        let allocatedDocId: string | null = null;
         try {
           if (sanitizedInput.temporarySession) {
             const suggestions = await suggestionsPromise;
@@ -1221,7 +1225,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
               sendData({ suggestions });
             }
           } else {
-            const allocatedDocId = allocateAnswersDocumentId();
+            allocatedDocId = allocateAnswersDocumentId();
             const finalConversationId = conversationId || sanitizedInput.convId || uuidv4();
             const titleScopeForPersistence = buildTitleScopeForPersistence(
               resolvedTitleScope.selection,
@@ -1229,7 +1233,6 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
             );
             if (allocatedDocId) {
               sendData({ docId: allocatedDocId });
-              savedDocIdForAfter = allocatedDocId;
               timingMetrics.documentSaveStart = Date.now();
               documentSavePromise = saveOrUpdateDocument(
                 allocatedDocId,
@@ -1260,17 +1263,34 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
                   console.error("Document save failed:", saveError);
                   return null;
                 });
-              keepFunctionAlive(documentSavePromise);
             }
             const suggestions = await suggestionsPromise;
             suggestionsForPatch = suggestions;
             if (allocatedDocId && suggestions.length > 0) {
               sendData({ suggestions });
             }
+            if (documentSavePromise) {
+              const savedDocId = await documentSavePromise;
+              if (savedDocId) {
+                sendData({ saved: true, docId: savedDocId });
+                savedDocIdForAfter = savedDocId;
+              } else if (allocatedDocId) {
+                sendData({ saveFailed: true, docId: allocatedDocId });
+              }
+            }
           }
         } catch (saveError) {
           timingMetrics.documentSaveComplete = Date.now();
           console.error("Document save failed:", saveError);
+          if (!savedDocIdForAfter && allocatedDocId) {
+            const savedDocId = documentSavePromise ? await documentSavePromise : null;
+            if (savedDocId) {
+              sendData({ saved: true, docId: savedDocId });
+              savedDocIdForAfter = savedDocId;
+            } else {
+              sendData({ saveFailed: true, docId: allocatedDocId });
+            }
+          }
         }
 
         persistAfterClose = async () => {
@@ -1446,7 +1466,8 @@ async function logPerformanceMetrics(
       pineconeSetupMs;
 
     // Calculate what's unaccounted for in TTFB
-    const accountedTTFB = setupSpanMs + vectorStoreSetupMs + timings.chainExecution + timings.llmThinkTime + timings.tokenDelivery;
+    const accountedTTFB =
+      setupSpanMs + vectorStoreSetupMs + timings.chainExecution + timings.llmThinkTime + timings.tokenDelivery;
     const unaccountedTTFB = timings.ttfb - accountedTTFB;
 
     const ttfbPayload = buildTtfbMetricsPayload({

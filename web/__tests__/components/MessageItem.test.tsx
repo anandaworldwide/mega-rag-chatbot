@@ -336,6 +336,19 @@ describe("MessageItem", () => {
     expect(defaultProps.handleCopyLink).toHaveBeenCalledWith("123");
   });
 
+  it("hides vote, share, and copy-link when the save failed", () => {
+    const failedMessage: ExtendedAIMessage = {
+      ...aiMessage,
+      saveFailed: true,
+    };
+
+    renderWithQueryClient(<MessageItem {...defaultProps} message={failedMessage} />);
+
+    expect(screen.queryByLabelText("Upvote this answer")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Downvote (provide feedback)")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Copy link to clipboard")).not.toBeInTheDocument();
+  });
+
   it("renders answer, then follow-up pills, then sources", () => {
     const messageWithSuggestions: ExtendedAIMessage = {
       ...aiMessage,

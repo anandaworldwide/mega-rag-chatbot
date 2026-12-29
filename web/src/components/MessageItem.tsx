@@ -258,10 +258,8 @@ const MessageItem: React.FC<MessageItemProps> = ({
             {(() => {
               const trimmedStatus = message.message.trim();
               const isStatusLoadingMessage =
-                trimmedStatus === "Searching locations..." ||
-                trimmedStatus === "Gathering additional sources...";
-              const showStatusLoading =
-                loading && isLastMessage && (message.message === "" || isStatusLoadingMessage);
+                trimmedStatus === "Searching locations..." || trimmedStatus === "Gathering additional sources...";
+              const showStatusLoading = loading && isLastMessage && (message.message === "" || isStatusLoadingMessage);
 
               if (showStatusLoading) {
                 // Loading dots while waiting for first token or during tool-status placeholders
@@ -327,8 +325,8 @@ const MessageItem: React.FC<MessageItemProps> = ({
                   temporarySession={temporarySession}
                 />
 
-                {/* Link and vote buttons - always visible after loading, but disabled until docId available */}
-                {!temporarySession && (
+                {/* Link and vote buttons: live once docId arrives, hidden if the save failed */}
+                {!temporarySession && !message.saveFailed && (
                   <>
                     <button
                       onClick={() => message.docId && handleCopyLink(message.docId)}

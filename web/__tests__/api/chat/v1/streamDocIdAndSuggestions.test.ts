@@ -202,6 +202,24 @@ function buildStreamingRequest(body: Record<string, unknown>): NextRequest {
   return req;
 }
 
+function parseSseChunk(buffer: string): { events: Array<Record<string, unknown>>; rest: string } {
+  const lines = buffer.split("\n");
+  const rest = lines.pop() ?? "";
+  const events: Array<Record<string, unknown>> = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:")) {
+      continue;
+    }
+    try {
+      events.push(JSON.parse(trimmed.slice("data:".length).trim()));
+    } catch {
+      // Ignore non-JSON keepalive/comment frames.
+    }
+  }
+  return { events, rest };
+}
+
 async function collectSseObjects(response: Response): Promise<Array<Record<string, unknown>>> {
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
@@ -227,6 +245,53 @@ async function collectSseObjects(response: Response): Promise<Array<Record<strin
     }
   }
   return objects;
+}
+
+async function readSseUntil(
+  response: Response,
+  shouldStop: (events: Array<Record<string, unknown>>) => boolean
+): Promise<{
+  events: Array<Record<string, unknown>>;
+  reader: ReadableStreamDefaultReader<Uint8Array>;
+  buffer: string;
+}> {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const events: Array<Record<string, unknown>> = [];
+  while (!shouldStop(events)) {
+    const { done, value } = await reader.read();
+    if (value) {
+      buffer += decoder.decode(value, { stream: true });
+      const parsed = parseSseChunk(buffer);
+      buffer = parsed.rest;
+      events.push(...parsed.events);
+    }
+    if (done) {
+      break;
+    }
+  }
+  return { events, reader, buffer };
+}
+
+async function drainSseEvents(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  leftover = ""
+): Promise<Array<Record<string, unknown>>> {
+  const decoder = new TextDecoder();
+  let buffer = leftover;
+  const events: Array<Record<string, unknown>> = [];
+  let streamDone = false;
+  while (!streamDone) {
+    const { done, value } = await reader.read();
+    streamDone = done;
+    if (value) {
+      buffer += decoder.decode(value, { stream: true });
+    }
+  }
+  const parsed = parseSseChunk(buffer + "\n");
+  events.push(...parsed.events);
+  return events;
 }
 
 describe("client stream save events", () => {
@@ -291,6 +356,8 @@ describe("client stream save events", () => {
     expect(doneIndex).toBeGreaterThan(tokenIndex);
     expect(docIdIndex).toBeGreaterThan(doneIndex);
     expect(suggestionsIndex).toBeGreaterThan(docIdIndex);
+    const savedIndex = events.findIndex((event) => event.saved === true);
+    expect(savedIndex).toBeGreaterThan(suggestionsIndex);
   });
 
   test("flag-on twin: sends doc id and suggestions after done and before the stream closes", async () => {
@@ -355,6 +422,8 @@ describe("client stream save events", () => {
     expect(doneIndex).toBeGreaterThan(tokenIndex);
     expect(docIdIndex).toBeGreaterThan(doneIndex);
     expect(suggestionsIndex).toBeGreaterThan(docIdIndex);
+    const savedIndex = events.findIndex((event) => event.saved === true);
+    expect(savedIndex).toBeGreaterThan(suggestionsIndex);
     expect(replaceAfterToken).toBe(false);
     for (const event of events) {
       if (typeof event.token === "string") {
@@ -363,7 +432,7 @@ describe("client stream save events", () => {
     }
   });
 
-  test("closes the chat stream before a slow background save resolves", async () => {
+  test("sends done and early docId before save, then saved, then closes", async () => {
     mockFirestoreSet.mockClear();
     let resolveSave: ((value: unknown) => void) | undefined;
     const saveStarted = new Promise<void>((resolveStarted) => {
@@ -408,15 +477,24 @@ describe("client stream save events", () => {
         uuid: BODY_UUID,
       })
     );
-    const events = await collectSseObjects(response);
+    const { events, reader, buffer } = await readSseUntil(response, (seen) => {
+      const hasDone = seen.some((event) => event.done === true);
+      const hasEarlyDocId = seen.some((event) => event.docId === SAVED_DOC_ID && event.saved !== true);
+      const hasSuggestions = seen.some((event) => Array.isArray(event.suggestions));
+      return hasDone && hasEarlyDocId && hasSuggestions;
+    });
     await saveStarted;
 
-    expect(events.some((event) => event.docId === SAVED_DOC_ID)).toBe(true);
-    expect(events.some((event) => Array.isArray(event.suggestions))).toBe(true);
+    expect(events.some((event) => event.saved === true)).toBe(false);
+    expect(events.some((event) => event.saveFailed === true)).toBe(false);
     expect(resolveSave).toBeDefined();
 
     resolveSave!(undefined);
-    await Promise.resolve();
+    const rest = await drainSseEvents(reader, buffer);
+    const allEvents = [...events, ...rest];
+    const doneIndex = allEvents.findIndex((event) => event.done === true);
+    const savedIndex = allEvents.findIndex((event) => event.saved === true);
+    expect(savedIndex).toBeGreaterThan(doneIndex);
     expect(mockFirestoreSet).toHaveBeenCalled();
     const savedPayload = mockFirestoreSet.mock.calls[0][1] as Record<string, unknown>;
     expect(mockFirestoreSet.mock.calls[0][0]).toEqual(expect.objectContaining({ id: SAVED_DOC_ID }));
@@ -468,8 +546,11 @@ describe("client stream save events", () => {
           uuid: BODY_UUID,
         })
       );
-      await collectSseObjects(response);
+      const events = await collectSseObjects(response);
       await new Promise((resolve) => setImmediate(resolve));
+      expect(events.some((event) => event.docId === SAVED_DOC_ID && event.saved !== true)).toBe(true);
+      expect(events.some((event) => event.saveFailed === true)).toBe(true);
+      expect(events.some((event) => event.saved === true)).toBe(false);
       expect(errors.some((entry) => String((entry as unknown[])[0]).includes("Document save failed"))).toBe(true);
       expect(
         errors.some(

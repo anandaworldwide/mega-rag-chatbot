@@ -38,28 +38,31 @@ describe("chat pre-answer latency schedule", () => {
     await jest.runAllTimersAsync();
     await sequential;
 
-    let concurrentResponseMs = 0;
+    let timeToDoneMs = 0;
+    let timeToSavedMs = 0;
     const concurrent = (async () => {
       const started = Date.now();
       const geo = delay(GEO_INTENT_P50_MS);
       const pinecone = delay(PINECONE_SETUP_MS);
       const rephrase = delay(REPHRASE_MS);
       await Promise.all([geo, pinecone, rephrase]);
-      concurrentResponseMs = Date.now() - started;
+      timeToDoneMs = Date.now() - started;
       await delay(DOCUMENT_SAVE_P50_MS);
+      timeToSavedMs = Date.now() - started;
     })();
     await jest.runAllTimersAsync();
     await concurrent;
 
     expect(sequentialMs).toBe(PINECONE_SETUP_MS + REPHRASE_MS + GEO_INTENT_P50_MS + DOCUMENT_SAVE_P50_MS);
-    expect(concurrentResponseMs).toBe(Math.max(GEO_INTENT_P50_MS, PINECONE_SETUP_MS, REPHRASE_MS));
-    expect(sequentialMs - concurrentResponseMs).toBe(DOCUMENT_SAVE_P50_MS + PINECONE_SETUP_MS + REPHRASE_MS);
+    expect(timeToDoneMs).toBe(Math.max(GEO_INTENT_P50_MS, PINECONE_SETUP_MS, REPHRASE_MS));
+    expect(timeToSavedMs).toBe(timeToDoneMs + DOCUMENT_SAVE_P50_MS);
+    expect(sequentialMs - timeToDoneMs).toBe(DOCUMENT_SAVE_P50_MS + PINECONE_SETUP_MS + REPHRASE_MS);
     console.log(
       "mocked pre-answer wall time",
       JSON.stringify({
         sequentialMs,
-        concurrentResponseMs,
-        savedMs: sequentialMs - concurrentResponseMs,
+        timeToDoneMs,
+        timeToSavedMs,
         documentSaveP50Ms: DOCUMENT_SAVE_P50_MS,
         geoIntentP50Ms: GEO_INTENT_P50_MS,
       })
