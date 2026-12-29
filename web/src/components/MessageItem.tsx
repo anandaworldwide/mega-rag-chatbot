@@ -99,7 +99,7 @@ const MessageItem: React.FC<MessageItemProps> = ({
   const renderSources = () => {
     if (message.sourceDocs && message.sourceDocs.length > 0) {
       return (
-        <div className={showSourcesBelow ? "mt-2" : "mb-2"}>
+        <div className={showSourcesBelow ? "mt-4" : "mb-2"}>
           <SourcesList
             sources={message.sourceDocs}
             collectionName={collectionChanged && hasMultipleCollections ? message.collection : null}
@@ -316,11 +316,10 @@ const MessageItem: React.FC<MessageItemProps> = ({
                 model: {message.model}
               </div>
             )}
-            {showSourcesBelow && renderSources()}
 
             {/* Action buttons for AI messages */}
             {message.type === "apiMessage" && index !== 0 && (!loading || !isLastMessage) && (
-              <div className="mt-2 flex items-center space-x-2">
+              <div className="mt-2 flex items-center space-x-2" data-testid="message-actions">
                 {/* Copy content button always shown when message is complete */}
                 <CopyButton
                   markdown={message.message}
@@ -398,6 +397,7 @@ const MessageItem: React.FC<MessageItemProps> = ({
                   loading={loading}
                 />
               )}
+            {showSourcesBelow && renderSources()}
           </div>
         )}
       </div>

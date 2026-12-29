@@ -24,6 +24,7 @@ import {
   getEnableAutoAuthorScope,
   getDefaultCollectionKey,
   getEnableFollowUpStreaming,
+  getShowSourcesBelowAnswer,
   getEnableConversationStarring,
   getCollapseFiltersInAdvancedDrawer,
   getHasContentFilters,
@@ -96,6 +97,7 @@ describe("siteConfig utils", () => {
       expect(getEnableAutoAuthorScope(null)).toBe(false);
       expect(getDefaultCollectionKey(null)).toBe("whole_library");
       expect(getEnableFollowUpStreaming(null)).toBe(false);
+      expect(getShowSourcesBelowAnswer(null)).toBe(false);
       expect(getEnableConversationStarring(null)).toBe(true);
       expect(getCollapseFiltersInAdvancedDrawer(null)).toBe(false);
       expect(getHasContentFilters(null)).toBe(false);
@@ -174,6 +176,15 @@ describe("siteConfig utils", () => {
       expect(getEnableFollowUpStreaming({ ...mockSiteConfig, enableFollowUpStreaming: false })).toBe(false);
       expect(getEnableFollowUpStreaming({ ...mockSiteConfig, enableFollowUpStreaming: undefined })).toBe(false);
       expect(getEnableFollowUpStreaming(mockSiteConfig)).toBe(false);
+    });
+  });
+
+  describe("sources below answer flag", () => {
+    it("returns true only when showSourcesBelowAnswer is true", () => {
+      expect(getShowSourcesBelowAnswer({ ...mockSiteConfig, showSourcesBelowAnswer: true })).toBe(true);
+      expect(getShowSourcesBelowAnswer({ ...mockSiteConfig, showSourcesBelowAnswer: false })).toBe(false);
+      expect(getShowSourcesBelowAnswer({ ...mockSiteConfig, showSourcesBelowAnswer: undefined })).toBe(false);
+      expect(getShowSourcesBelowAnswer(mockSiteConfig)).toBe(false);
     });
   });
 

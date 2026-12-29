@@ -44,6 +44,7 @@ import {
   getDefaultCollectionKey,
   getEnableFollowUpStreaming,
   getEnableConversationStarring,
+  getShowSourcesBelowAnswer,
 } from "@/utils/client/siteConfig";
 import { Document } from "@langchain/core/documents";
 import { libraryEntryName } from "@/utils/libraryEntries";
@@ -3217,6 +3218,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                                 lastMessageRef={lastMessageRef}
                                 voteError={voteError}
                                 allowAllAnswersPage={siteConfig?.allowAllAnswersPage ?? false}
+                                showSourcesBelow={getShowSourcesBelowAnswer(siteConfig)}
                                 onSuggestionClick={handleSuggestionClick}
                                 onEditQuestion={handleEditQuestion}
                                 isEditing={editingMessageIndex === index}

@@ -64,7 +64,7 @@ const SuggestionPills: React.FC<SuggestionPillsProps> = ({ suggestions, onSugges
   };
 
   return (
-    <div className="mt-4 space-y-3">
+    <div className="mt-4 space-y-3" data-testid="suggestion-pills">
       {/* Deeper suggestions lane */}
       {deeperSuggestions.length > 0 && (
         <div>

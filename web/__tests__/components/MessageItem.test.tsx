@@ -82,6 +82,7 @@ jest.mock("@/components/CopyButton", () => {
 // Mock logEvent to prevent analytics during tests
 jest.mock("@/utils/client/analytics", () => ({
   logEvent: jest.fn(),
+  logSuggestionPillLaneShown: jest.fn(),
 }));
 
 // Mock the next/router
@@ -327,29 +328,54 @@ describe("MessageItem", () => {
   });
 
   it("displays sources above message content when showSourcesBelow is false", () => {
-    const { container } = renderWithQueryClient(<MessageItem {...defaultProps} showSourcesBelow={false} />);
+    renderWithQueryClient(<MessageItem {...defaultProps} showSourcesBelow={false} />);
 
-    // Check that sources are rendered before message content in the DOM
-    const sourcesDiv = screen.getByTestId("sources-list").parentElement;
-    const markdownDiv = container.querySelector(".markdownanswer");
+    const sources = screen.getByTestId("sources-list");
+    const answer = screen.getByTestId("react-markdown");
 
-    if (sourcesDiv && markdownDiv) {
-      // Compare the DOM positions
-      expect(sourcesDiv.compareDocumentPosition(markdownDiv)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    }
+    expect(sources.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
   });
 
   it("displays sources below message content when showSourcesBelow is true", () => {
-    const { container } = renderWithQueryClient(<MessageItem {...defaultProps} showSourcesBelow={true} />);
+    renderWithQueryClient(<MessageItem {...defaultProps} showSourcesBelow={true} />);
 
-    // Check that sources are rendered after message content in the DOM
-    const sourcesDiv = screen.getByTestId("sources-list").parentElement;
-    const markdownDiv = container.querySelector(".markdownanswer");
+    const sources = screen.getByTestId("sources-list");
+    const answer = screen.getByTestId("react-markdown");
 
-    if (sourcesDiv && markdownDiv) {
-      // Compare the DOM positions
-      expect(sourcesDiv.compareDocumentPosition(markdownDiv)).toBe(Node.DOCUMENT_POSITION_PRECEDING);
-    }
+    expect(answer.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+  });
+
+  it("places follow-up pills before sources when showSourcesBelow is true", () => {
+    const messageWithSuggestions: ExtendedAIMessage = {
+      ...aiMessage,
+      suggestions: [
+        { id: "s1", text: "How do I practice this?", type: "deeper" },
+        { id: "s2", text: "What else is related?", type: "broader" },
+      ],
+    };
+
+    renderWithQueryClient(
+      <MessageItem {...defaultProps} message={messageWithSuggestions} showSourcesBelow={true} />
+    );
+
+    const answer = screen.getByTestId("react-markdown");
+    const actions = screen.getByTestId("message-actions");
+    const pills = screen.getByTestId("suggestion-pills");
+    const sources = screen.getByTestId("sources-list");
+
+    expect(answer.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+    expect(actions.compareDocumentPosition(pills) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+    expect(pills.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
   });
 
   it("converts GETHUMAN links to Ananda contact page links for ananda-public site", () => {

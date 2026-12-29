@@ -116,6 +116,13 @@ export interface SiteConfig {
    */
   enableFollowUpStreaming?: boolean;
   /**
+   * Optional. Default is false when omitted.
+   * When true, sources render after the answer and follow-up pills.
+   * When false, sources render above the answer.
+   * Site config only. No environment variable.
+   */
+  showSourcesBelowAnswer?: boolean;
+  /**
    * Optional. Default is true when omitted.
    * When false, the client hides star UI and does not call starring endpoints.
    * Site config only. No environment variable.

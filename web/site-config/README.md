@@ -38,6 +38,9 @@ settings.
 - `enableFollowUpStreaming`: Optional boolean. Default is false. When true, the web client and the
   embed widget send `streamFollowUp: true` on `/api/chat/v1`. The server then streams the follow-up
   answer. This flag lives in site config only. It has no environment variable.
+- `showSourcesBelowAnswer`: Optional boolean. Default is false. When true, the chat and shared-answer
+  views render sources after the answer and follow-up pills. When false, sources stay above the
+  answer. This flag lives in site config only. It has no environment variable.
 - `enableConversationStarring`: Optional boolean. Default is true. When false, the web client hides
   star controls and does not call starring endpoints. This flag lives in site config only. It has no
   environment variable.
