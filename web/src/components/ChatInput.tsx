@@ -47,22 +47,46 @@ import {
 /** Small gap so the panel does not sit flush against the footer or viewport edge. */
 export const ADVANCED_PANEL_OBSTACLE_GAP_PX = 8;
 
-function getVisibleFooterTop(): number | null {
-  if (typeof document === "undefined") return null;
-  const footer = document.querySelector("footer");
-  if (!footer) return null;
-  const style = window.getComputedStyle(footer);
+function visibleBlockRect(el: Element | null): DOMRect | null {
+  if (!el) return null;
+  const style = window.getComputedStyle(el);
   if (style.display === "none" || style.visibility === "hidden") return null;
-  const rect = footer.getBoundingClientRect();
+  const rect = el.getBoundingClientRect();
   if (rect.height <= 0) return null;
-  return rect.top;
+  return rect;
 }
 
-/** Available height from the panel top down to the visible footer, or the viewport if none. */
-export function availableAdvancedPanelMaxHeight(panelTop: number): number {
-  const footerTop = getVisibleFooterTop();
-  const obstacleTop = footerTop ?? window.innerHeight;
-  return Math.max(0, Math.floor(obstacleTop - panelTop - ADVANCED_PANEL_OBSTACLE_GAP_PX));
+function getVisibleFooterTop(): number | null {
+  if (typeof document === "undefined") return null;
+  return visibleBlockRect(document.querySelector("footer"))?.top ?? null;
+}
+
+function getVisibleHeaderBottom(): number {
+  if (typeof document === "undefined") return 0;
+  return visibleBlockRect(document.querySelector("header"))?.bottom ?? 0;
+}
+
+export type AdvancedPanelOverlayChrome = {
+  chromePx: number;
+  headerBottom: number;
+};
+
+/**
+ * Height the open Advanced panel may occupy without crossing the footer
+ * (or the viewport when the footer is hidden). Overlay follow-up bars
+ * (mobile) grow upward, so subtract the composer chrome and stay below
+ * the header. In-flow bars (desktop) use the panel's current top.
+ */
+export function availableAdvancedPanelMaxHeight(
+  panelTop: number,
+  overlay?: AdvancedPanelOverlayChrome
+): number {
+  const obstacleTop = getVisibleFooterTop() ?? window.innerHeight;
+  if (overlay) {
+    const ceiling = Math.max(0, overlay.headerBottom);
+    return Math.max(0, Math.floor(obstacleTop - ceiling - overlay.chromePx - ADVANCED_PANEL_OBSTACLE_GAP_PX));
+  }
+  return Math.max(0, Math.floor(obstacleTop - Math.max(0, panelTop) - ADVANCED_PANEL_OBSTACLE_GAP_PX));
 }
 
 // Define the props interface for the ChatInput component
@@ -415,6 +439,19 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     const updateMaxHeight = () => {
       const panel = advancedPanelRef.current;
       if (!panel) return;
+      const bar = panel.closest("[data-testid='follow-up-bar']") as HTMLElement | null;
+      const barPosition = bar ? window.getComputedStyle(bar).position : "";
+      const overlay = Boolean(bar && (barPosition === "absolute" || barPosition === "fixed"));
+      if (overlay && bar) {
+        const chromePx = Math.max(0, bar.getBoundingClientRect().height - panel.getBoundingClientRect().height);
+        setAdvancedPanelMaxHeight(
+          availableAdvancedPanelMaxHeight(panel.getBoundingClientRect().top, {
+            chromePx,
+            headerBottom: getVisibleHeaderBottom(),
+          })
+        );
+        return;
+      }
       setAdvancedPanelMaxHeight(availableAdvancedPanelMaxHeight(panel.getBoundingClientRect().top));
     };
 

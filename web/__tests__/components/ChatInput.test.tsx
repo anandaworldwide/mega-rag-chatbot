@@ -746,6 +746,15 @@ describe("ChatInput mobile follow-up auto-hide", () => {
       expect(availableAdvancedPanelMaxHeight(100)).toBe(
         Math.max(0, Math.floor(window.innerHeight - 100 - ADVANCED_PANEL_OBSTACLE_GAP_PX))
       );
+      expect(availableAdvancedPanelMaxHeight(-20)).toBe(
+        Math.max(0, Math.floor(window.innerHeight - ADVANCED_PANEL_OBSTACLE_GAP_PX))
+      );
+    });
+
+    it("keeps an overlay Advanced panel below the header and above the viewport", () => {
+      expect(availableAdvancedPanelMaxHeight(-49, { chromePx: 140, headerBottom: 56 })).toBe(
+        Math.max(0, Math.floor(window.innerHeight - 56 - 140 - ADVANCED_PANEL_OBSTACLE_GAP_PX))
+      );
     });
 
     it("hides the Advanced button when the site has no filter options", () => {
