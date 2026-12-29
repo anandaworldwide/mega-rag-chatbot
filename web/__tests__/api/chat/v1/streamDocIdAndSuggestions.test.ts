@@ -10,7 +10,8 @@ jest.mock("firebase-admin", () => {
   const firestore = () => ({
     collection: jest.fn(() => ({
       add: jest.fn().mockResolvedValue({ id: "test-id-mocked-inline" }),
-      doc: jest.fn(() => ({
+      doc: jest.fn((docId?: string) => ({
+        id: docId || "saved-answer-doc-1",
         set: jest.fn().mockResolvedValue(undefined),
         get: jest.fn().mockResolvedValue({ exists: false, data: () => undefined }),
         update: jest.fn().mockResolvedValue(undefined),
@@ -35,7 +36,8 @@ jest.mock("@/services/firebase", () => ({
   db: {
     collection: jest.fn(() => ({
       add: jest.fn().mockResolvedValue({ id: "test-id-mocked-inline" }),
-      doc: jest.fn(() => ({
+      doc: jest.fn((docId?: string) => ({
+        id: docId || "saved-answer-doc-1",
         set: jest.fn().mockResolvedValue(undefined),
         get: jest.fn().mockResolvedValue({ exists: false, data: () => undefined }),
         update: jest.fn().mockResolvedValue(undefined),
@@ -89,10 +91,11 @@ jest.mock("@/utils/server/firestoreUtils", () => ({
 }));
 
 const mockFirestoreAdd = jest.fn();
+const mockFirestoreSet = jest.fn().mockResolvedValue(undefined);
 
 jest.mock("@/utils/server/firestoreRetryUtils", () => ({
   firestoreAdd: (...args: unknown[]) => mockFirestoreAdd(...args),
-  firestoreSet: jest.fn().mockResolvedValue(undefined),
+  firestoreSet: (...args: unknown[]) => mockFirestoreSet(...args),
   firestoreUpdate: jest.fn().mockResolvedValue(undefined),
   firestoreQueryGet: jest.fn().mockResolvedValue({ empty: true, docs: [] }),
   firestoreGet: jest.fn(),
@@ -228,10 +231,10 @@ async function collectSseObjects(response: Response): Promise<Array<Record<strin
 
 describe("client stream save events", () => {
   test("sends doc id and suggestions after done and before the stream closes", async () => {
-    mockFirestoreAdd.mockImplementationOnce(
+    mockFirestoreSet.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          setTimeout(() => resolve({ id: SAVED_DOC_ID }), 20);
+          setTimeout(() => resolve(undefined), 20);
         })
     );
 
@@ -291,10 +294,10 @@ describe("client stream save events", () => {
   });
 
   test("flag-on twin: sends doc id and suggestions after done and before the stream closes", async () => {
-    mockFirestoreAdd.mockImplementationOnce(
+    mockFirestoreSet.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          setTimeout(() => resolve({ id: SAVED_DOC_ID }), 20);
+          setTimeout(() => resolve(undefined), 20);
         })
     );
 
@@ -357,6 +360,125 @@ describe("client stream save events", () => {
       if (typeof event.token === "string") {
         expect(event.token).not.toMatch(/search_more_sources|get_adjacent_chunks|<tool_call/);
       }
+    }
+  });
+
+  test("closes the chat stream before a slow background save resolves", async () => {
+    mockFirestoreSet.mockClear();
+    let resolveSave: ((value: unknown) => void) | undefined;
+    const saveStarted = new Promise<void>((resolveStarted) => {
+      mockFirestoreSet.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStarted();
+            resolveSave = resolve;
+          })
+      );
+    });
+
+    (makeChainModule.setupAndExecuteLanguageModelChain as jest.Mock).mockImplementationOnce(
+      async (
+        _retriever: unknown,
+        _question: unknown,
+        _history: unknown,
+        sendData: (data: Record<string, unknown>) => void
+      ) => {
+        sendData({ token: "Last token" });
+        sendData({ done: true });
+        return {
+          fullResponse: "Last token",
+          finalDocs: [],
+          restatedQuestion: "What is mindfulness in practice?",
+          suggestionsPromise: Promise.resolve([SUGGESTION]),
+          model: "gpt-4",
+          temperature: 0.3,
+          isLocationQuery: false,
+        };
+      }
+    );
+
+    const response = await POST(
+      buildStreamingRequest({
+        question: "What is mindfulness?",
+        collection: "master_swami",
+        history: [],
+        temporarySession: false,
+        mediaTypes: { text: true },
+        sourceCount: 3,
+        uuid: BODY_UUID,
+      })
+    );
+    const events = await collectSseObjects(response);
+    await saveStarted;
+
+    expect(events.some((event) => event.docId === SAVED_DOC_ID)).toBe(true);
+    expect(events.some((event) => Array.isArray(event.suggestions))).toBe(true);
+    expect(resolveSave).toBeDefined();
+
+    resolveSave!(undefined);
+    await Promise.resolve();
+    expect(mockFirestoreSet).toHaveBeenCalled();
+    const savedPayload = mockFirestoreSet.mock.calls[0][1] as Record<string, unknown>;
+    expect(mockFirestoreSet.mock.calls[0][0]).toEqual(expect.objectContaining({ id: SAVED_DOC_ID }));
+    expect(savedPayload.question).toBe("What is mindfulness?");
+    expect(savedPayload.answer).toBe("Last token");
+    expect(typeof savedPayload.uuid).toBe("string");
+    expect(savedPayload.uuid).toBeTruthy();
+  });
+
+  test("logs a failed background save with the same error detail", async () => {
+    mockFirestoreSet.mockClear();
+    const errors: unknown[] = [];
+    const originalError = console.error;
+    console.error = (...args: unknown[]) => {
+      errors.push(args);
+    };
+
+    mockFirestoreSet.mockRejectedValueOnce(new Error("write failed"));
+    (makeChainModule.setupAndExecuteLanguageModelChain as jest.Mock).mockImplementationOnce(
+      async (
+        _retriever: unknown,
+        _question: unknown,
+        _history: unknown,
+        sendData: (data: Record<string, unknown>) => void
+      ) => {
+        sendData({ token: "Last token" });
+        sendData({ done: true });
+        return {
+          fullResponse: "Last token",
+          finalDocs: [],
+          restatedQuestion: "What is mindfulness in practice?",
+          suggestionsPromise: Promise.resolve([]),
+          model: "gpt-4",
+          temperature: 0.3,
+          isLocationQuery: false,
+        };
+      }
+    );
+
+    try {
+      const response = await POST(
+        buildStreamingRequest({
+          question: "What is mindfulness?",
+          collection: "master_swami",
+          history: [],
+          temporarySession: false,
+          mediaTypes: { text: true },
+          sourceCount: 3,
+          uuid: BODY_UUID,
+        })
+      );
+      await collectSseObjects(response);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(errors.some((entry) => String((entry as unknown[])[0]).includes("Document save failed"))).toBe(true);
+      expect(
+        errors.some(
+          (entry) =>
+            (entry as unknown[])[1] instanceof Error && ((entry as unknown[])[1] as Error).message === "write failed"
+        )
+      ).toBe(true);
+    } finally {
+      console.error = originalError;
     }
   });
 });

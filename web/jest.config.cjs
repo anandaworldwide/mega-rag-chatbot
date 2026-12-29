@@ -35,6 +35,7 @@ const customJestConfig = {
     "^react-markdown$": "<rootDir>/__mocks__/react-markdown.js",
     "^remark-gfm$": "<rootDir>/__mocks__/remark-gfm.js",
     "^next/server$": "<rootDir>/__mocks__/next/server.js",
+    "^@vercel/functions$": "<rootDir>/__mocks__/vercel-functions.js",
     "^next/(.*)$": "<rootDir>/../node_modules/next/$1",
     "^uuid$": "<rootDir>/__mocks__/uuid.js",
     // Map marked to its UMD build. next/jest does not transform marked's ESM
@@ -82,7 +83,10 @@ const serverConfig = {
   testTimeout: 30000,
   forceExit: true,
   detectOpenHandles: true,
-  moduleNameMapper: sharedModuleNameMapper,
+  moduleNameMapper: {
+    ...sharedModuleNameMapper,
+    "^@vercel/functions$": "<rootDir>/__mocks__/vercel-functions.js",
+  },
   transform: sharedTransform,
   collectCoverageFrom: coverageCollectFrom,
   coverageDirectory: "coverage/server",

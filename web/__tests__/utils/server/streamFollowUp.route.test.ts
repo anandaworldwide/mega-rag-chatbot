@@ -221,7 +221,12 @@ describe("streamFollowUp protocol route", () => {
     const events = await consumeSse(response);
     expect(events.some((event) => event.replace === true)).toBe(false);
     expect(chainOptions(mockMakechain.mock.calls[0]).streamFollowUp).toBeUndefined();
-    expect(mockMakechain.mock.calls[0].at(-1)).toEqual({ streamFollowUp: undefined });
+    expect(mockMakechain.mock.calls[0].at(-1)).toEqual(
+      expect.objectContaining({
+        streamFollowUp: undefined,
+        pendingGeoIntent: expect.any(Promise),
+      })
+    );
   });
 
   test("route passes streamFollowUp and keeps the security order auth, rate limit, access", async () => {
@@ -233,7 +238,12 @@ describe("streamFollowUp protocol route", () => {
     expect(withFlag.status).toBe(200);
     const flaggedEvents = await consumeSse(withFlag);
     expect(mockMakechain).toHaveBeenCalled();
-    expect(mockMakechain.mock.calls[0].at(-1)).toEqual({ streamFollowUp: true });
+    expect(mockMakechain.mock.calls[0].at(-1)).toEqual(
+      expect.objectContaining({
+        streamFollowUp: true,
+        pendingGeoIntent: expect.any(Promise),
+      })
+    );
     expect(flaggedEvents.some((event) => event.replace === true)).toBe(false);
 
     mockMakechain.mockClear();

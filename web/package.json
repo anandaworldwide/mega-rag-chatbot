@@ -46,6 +46,7 @@
     "@pinecone-database/pinecone": "^5.1.2",
     "@tailwindcss/typography": "0.5.14",
     "@tanstack/react-query": "^5.90.2",
+    "@vercel/functions": "^4.0.8",
     "commander": "^14.0.3",
     "cookies": "^0.9.1",
     "cors": "^2.8.5",

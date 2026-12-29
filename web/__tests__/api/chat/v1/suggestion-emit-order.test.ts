@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 describe("chat suggestion emit ordering contract", () => {
-  it("waits for both save and suggestions before emitting pills", async () => {
+  it("emits pills when suggestions are ready without waiting for save", async () => {
     const events: string[] = [];
 
     const savePromise = new Promise<string | null>((resolve) => {
@@ -18,12 +18,13 @@ describe("chat suggestion emit ordering contract", () => {
       }, 5);
     });
 
-    const [savedDocId, suggestions] = await Promise.all([savePromise, suggestionsPromise]);
-
-    if (savedDocId && suggestions.length > 0) {
+    const allocatedDocId = "doc-1";
+    const suggestions = await suggestionsPromise;
+    if (allocatedDocId && suggestions.length > 0) {
       events.push("emit-suggestions");
     }
+    await savePromise;
 
-    expect(events).toEqual(["suggestions-ready", "save-complete", "emit-suggestions"]);
+    expect(events).toEqual(["suggestions-ready", "emit-suggestions", "save-complete"]);
   });
 });

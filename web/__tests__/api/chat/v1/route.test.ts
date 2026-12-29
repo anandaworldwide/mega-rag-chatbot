@@ -94,7 +94,8 @@ jest.mock("firebase-admin", () => {
     collection: jest.fn((/* collectionName */) => ({
       // Inlined and simplified
       add: jest.fn().mockResolvedValue({ id: "test-id-mocked-inline" }),
-      doc: jest.fn((/* docId */) => ({
+      doc: jest.fn((docId?: string) => ({
+        id: docId || "saved-doc-1",
         set: jest.fn().mockResolvedValue(undefined),
         get: jest.fn().mockResolvedValue({ exists: false, data: () => undefined }),
         update: jest.fn().mockResolvedValue(undefined),
@@ -124,7 +125,8 @@ jest.mock("@/services/firebase", () => ({
     collection: jest.fn((/* collectionName */) => ({
       // Inlined and simplified
       add: jest.fn().mockResolvedValue({ id: "test-id-mocked-inline" }),
-      doc: jest.fn((/* docId */) => ({
+      doc: jest.fn((docId?: string) => ({
+        id: docId || "saved-doc-1",
         set: jest.fn().mockResolvedValue(undefined),
         get: jest.fn().mockResolvedValue({ exists: false, data: () => undefined }),
         update: jest.fn().mockResolvedValue(undefined),
@@ -230,10 +232,11 @@ jest.mock("@/utils/server/firestoreUtils", () => ({
 }));
 
 const mockFirestoreAdd = jest.fn().mockResolvedValue({ id: "saved-doc-1" });
+const mockFirestoreSet = jest.fn().mockResolvedValue(undefined);
 
 jest.mock("@/utils/server/firestoreRetryUtils", () => ({
   firestoreAdd: (...args: unknown[]) => mockFirestoreAdd(...args),
-  firestoreSet: jest.fn().mockResolvedValue(undefined),
+  firestoreSet: (...args: unknown[]) => mockFirestoreSet(...args),
   firestoreUpdate: jest.fn().mockResolvedValue(undefined),
   firestoreQueryGet: jest.fn().mockResolvedValue({ empty: true, docs: [] }),
   firestoreGet: jest.fn(),
@@ -1374,7 +1377,7 @@ describe("Retry Mechanism", () => {
     }
 
     test("keeps done before persist and still sends doc id before close", async () => {
-      mockFirestoreAdd.mockResolvedValueOnce({ id: "saved-doc-1" });
+      mockFirestoreSet.mockResolvedValueOnce(undefined);
       mockChainWithSuggestions([{ id: "s1", text: "Go deeper?", type: "deeper" }]);
 
       const response = await POST(buildStreamingRequest(STREAM_BODY));
@@ -1390,11 +1393,11 @@ describe("Retry Mechanism", () => {
       expect(doneIndex).toBeGreaterThan(tokenIndex);
       expect(docIdIndex).toBeGreaterThan(doneIndex);
       expect(suggestionsIndex).toBeGreaterThan(docIdIndex);
-      expect(mockFirestoreAdd).toHaveBeenCalled();
+      expect(mockFirestoreSet).toHaveBeenCalled();
     });
 
-    test("does not emit suggestions when the document save fails", async () => {
-      mockFirestoreAdd.mockRejectedValueOnce(new Error("firestore add failed"));
+    test("still emits docId and suggestions when the background save fails", async () => {
+      mockFirestoreSet.mockRejectedValueOnce(new Error("firestore add failed"));
       mockChainWithSuggestions([{ id: "s1", text: "Go deeper?", type: "deeper" }]);
 
       const response = await POST(buildStreamingRequest(STREAM_BODY));
@@ -1402,8 +1405,8 @@ describe("Retry Mechanism", () => {
 
       const events = await collectSseObjects(response);
 
-      expect(events.some((e) => "docId" in e)).toBe(false);
-      expect(events.some((e) => "suggestions" in e)).toBe(false);
+      expect(events.some((e) => e.docId === "saved-doc-1")).toBe(true);
+      expect(events.some((e) => "suggestions" in e)).toBe(true);
     });
 
     /**
@@ -1412,7 +1415,7 @@ describe("Retry Mechanism", () => {
      * status frames contribute nothing to totalCharacters.
      */
     test("status events do not start TTFB or count toward streamed tokens", async () => {
-      mockFirestoreAdd.mockResolvedValueOnce({ id: "saved-doc-geo" });
+      mockFirestoreSet.mockResolvedValueOnce(undefined);
       (makeChainModule.setupAndExecuteLanguageModelChain as jest.Mock).mockImplementationOnce(
         async (
           _retriever: unknown,
@@ -1485,7 +1488,7 @@ describe("Retry Mechanism", () => {
       });
       (generateTitle as jest.Mock).mockReturnValueOnce(hangingTitle);
 
-      mockFirestoreAdd.mockResolvedValueOnce({ id: "saved-doc-title-latency" });
+      mockFirestoreSet.mockResolvedValueOnce(undefined);
       (makeChainModule.setupAndExecuteLanguageModelChain as jest.Mock).mockImplementationOnce(
         async (
           _retriever: unknown,
@@ -1517,14 +1520,14 @@ describe("Retry Mechanism", () => {
 
       const { events, reader } = await readSseUntil(response, (seen) => {
         const hasDone = seen.some((event) => event.done === true);
-        const hasDocId = seen.some((event) => event.docId === "saved-doc-title-latency");
+        const hasDocId = seen.some((event) => event.docId === "saved-doc-1");
         const hasSuggestions = seen.some((event) => Array.isArray(event.suggestions) && event.suggestions.length > 0);
         return hasDone && hasDocId && hasSuggestions;
       });
 
       const tokenIndex = events.findIndex((event) => event.token === "Answer token");
       const doneIndex = events.findIndex((event) => event.done === true);
-      const docIdIndex = events.findIndex((event) => event.docId === "saved-doc-title-latency");
+      const docIdIndex = events.findIndex((event) => event.docId === "saved-doc-1");
       const suggestionsIndex = events.findIndex(
         (event) => Array.isArray(event.suggestions) && event.suggestions.length > 0
       );
