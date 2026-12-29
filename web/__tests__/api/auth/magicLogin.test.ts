@@ -86,6 +86,9 @@ jest.mock("firebase-admin", () => ({
     Timestamp: {
       now: jest.fn(() => ({ seconds: 1, nanoseconds: 0 })),
     },
+    FieldValue: {
+      delete: jest.fn(() => "__DELETE_LOGIN_TOKEN__"),
+    },
   },
 }));
 
@@ -101,10 +104,16 @@ describe("/api/auth/magicLogin", () => {
     process.env.SECURE_TOKEN = "test-secret";
   });
 
-  it("returns 405 for non-POST requests", async () => {
-    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({ method: "GET" });
+  it("returns 405 for GET and does not consume the token", async () => {
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "GET",
+      query: { token: "login-token", email: "user@example.com" },
+      body: { token: "login-token", email: "user@example.com" },
+    });
     await handler(req, res);
     expect(res.statusCode).toBe(405);
+    expect(mockFirestoreGet).not.toHaveBeenCalled();
+    expect(bcrypt.compare).not.toHaveBeenCalled();
   });
 
   it("returns 403 when email is blacklisted", async () => {
@@ -159,7 +168,7 @@ describe("/api/auth/magicLogin", () => {
     });
     await handler(req, res);
     expect(res.statusCode).toBe(400);
-    expect(res._getJSONData().error).toBe("Missing token or email");
+    expect(res._getJSONData()).toEqual({ error: "Missing token or email", errorCode: "MISSING_PARAMS" });
   });
 
   it("returns 404 when user not found", async () => {
@@ -201,7 +210,24 @@ describe("/api/auth/magicLogin", () => {
     });
     await handler(req, res);
     expect(res.statusCode).toBe(400);
-    expect(res._getJSONData().error).toBe("Link expired");
+    expect(res._getJSONData()).toEqual({ error: "Link expired", errorCode: "EXPIRED" });
+  });
+
+  it("returns 400 USED when the token was already consumed", async () => {
+    mockFirestoreGet.mockResolvedValueOnce({
+      exists: true,
+      data: () => ({
+        inviteStatus: "accepted",
+        loginTokenExpiresAt: { toMillis: () => Date.now() + 3600000 },
+      }),
+    } as any);
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "POST",
+      body: { token: "token", email: "user@example.com" },
+    });
+    await handler(req, res);
+    expect(res.statusCode).toBe(400);
+    expect(res._getJSONData()).toEqual({ error: "Link already used", errorCode: "USED" });
   });
 
   it("returns 400 when token is invalid", async () => {
@@ -221,7 +247,7 @@ describe("/api/auth/magicLogin", () => {
     });
     await handler(req, res);
     expect(res.statusCode).toBe(400);
-    expect(res._getJSONData().error).toBe("Invalid token");
+    expect(res._getJSONData()).toEqual({ error: "Link already used", errorCode: "USED" });
   });
 
   it("returns 200 on successful magic login", async () => {
@@ -246,6 +272,52 @@ describe("/api/auth/magicLogin", () => {
     expect(res.statusCode).toBe(200);
     expect(res._getJSONData()).toEqual({ message: "ok" });
     expect(setCookieMock).toHaveBeenCalledWith("authToken", "mock-jwt-token", expect.any(Object));
+    expect(setCookieMock).toHaveBeenCalledWith("uuid", expect.any(String), expect.any(Object));
+    expect(setCookieMock).toHaveBeenCalledWith("hasSession", "1", expect.any(Object));
+  });
+
+  it("consumes the login token only on POST success", async () => {
+    const { db } = jest.requireMock("@/services/firebase") as {
+      db: { runTransaction: jest.Mock };
+    };
+    const txSet = jest.fn();
+    db.runTransaction.mockImplementationOnce(async (fn: (tx: unknown) => Promise<void>) => {
+      const tx = {
+        get: jest.fn().mockResolvedValue({
+          exists: true,
+          data: () => ({ uuid: ACCOUNT_UUID }),
+        }),
+        set: txSet,
+      };
+      await fn(tx);
+    });
+    mockFirestoreGet.mockResolvedValueOnce({
+      exists: true,
+      data: () => ({
+        inviteStatus: "accepted",
+        loginTokenExpiresAt: { toMillis: () => Date.now() + 3600000 },
+        loginTokenHash: "hash",
+        role: "user",
+        uuid: ACCOUNT_UUID,
+      }),
+    } as any);
+    jest.mocked(bcrypt.compare).mockResolvedValueOnce(true as never);
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "POST",
+      body: { token: "valid-token", email: "user@example.com" },
+    });
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(txSet).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        loginTokenHash: "__DELETE_LOGIN_TOKEN__",
+        loginTokenExpiresAt: "__DELETE_LOGIN_TOKEN__",
+      }),
+      { merge: true }
+    );
   });
 
   describe("visitor uuid adoption for new accounts", () => {
