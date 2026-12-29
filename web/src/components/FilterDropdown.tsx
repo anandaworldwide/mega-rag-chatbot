@@ -37,8 +37,6 @@ interface FilterDropdownProps {
   variant?: "dropdown" | "inline";
 }
 
-export const INLINE_FILTER_PANEL_MAX_HEIGHT_CLASS = "max-h-[calc(100dvh-14rem)]";
-
 export function areContentFiltersModified(
   siteConfig: SiteConfig | null,
   mediaTypes: { text: boolean; audio: boolean; youtube: boolean },
@@ -371,7 +369,7 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
       data-testid={isInline ? "inline-filter-panel" : undefined}
       className={
         isInline
-          ? `bg-white border border-gray-200 rounded-xl ${INLINE_FILTER_PANEL_MAX_HEIGHT_CLASS} overflow-y-auto`
+          ? "bg-white border border-gray-200 rounded-xl"
           : "fixed bg-white border border-gray-200 rounded-xl shadow-lg z-[90] max-h-[calc(100vh-8rem)] overflow-y-auto transition-opacity duration-75"
       }
       style={

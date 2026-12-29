@@ -25,11 +25,7 @@ import DOMPurify from "dompurify";
 import validator from "validator";
 import styles from "@/styles/Home.module.css";
 import SuggestedQueries from "@/components/SuggestedQueries";
-import {
-  FilterDropdown,
-  areContentFiltersModified,
-  INLINE_FILTER_PANEL_MAX_HEIGHT_CLASS,
-} from "@/components/FilterDropdown";
+import { FilterDropdown, areContentFiltersModified } from "@/components/FilterDropdown";
 import { FilterConflictCard } from "@/components/FilterConflictCard";
 import { TitleScopePicker } from "@/components/TitleScopePicker";
 import { SiteConfig } from "@/types/siteConfig";
@@ -47,6 +43,27 @@ import {
   TitleScopeSelection,
   TitleScopeSuggestion,
 } from "@/types/titleScope";
+
+/** Small gap so the panel does not sit flush against the footer or viewport edge. */
+export const ADVANCED_PANEL_OBSTACLE_GAP_PX = 8;
+
+function getVisibleFooterTop(): number | null {
+  if (typeof document === "undefined") return null;
+  const footer = document.querySelector("footer");
+  if (!footer) return null;
+  const style = window.getComputedStyle(footer);
+  if (style.display === "none" || style.visibility === "hidden") return null;
+  const rect = footer.getBoundingClientRect();
+  if (rect.height <= 0) return null;
+  return rect.top;
+}
+
+/** Available height from the panel top down to the visible footer, or the viewport if none. */
+export function availableAdvancedPanelMaxHeight(panelTop: number): number {
+  const footerTop = getVisibleFooterTop();
+  const obstacleTop = footerTop ?? window.innerHeight;
+  return Math.max(0, Math.floor(obstacleTop - panelTop - ADVANCED_PANEL_OBSTACLE_GAP_PX));
+}
 
 // Define the props interface for the ChatInput component
 interface ChatInputProps {
@@ -151,7 +168,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   );
   const [isFocused, setIsFocused] = useState(false);
   const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
+  const [advancedPanelMaxHeight, setAdvancedPanelMaxHeight] = useState<number | null>(null);
   const advancedToggleRef = useRef<HTMLButtonElement>(null);
+  const advancedPanelRef = useRef<HTMLDivElement>(null);
   const [reduceMotion, setReduceMotion] = useState<boolean>(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
     return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -387,18 +406,34 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     }
   }, [showAdvancedDrawer]);
 
-  useEffect(() => {
-    if (!showAdvancedDrawer || !advancedFiltersOpen) return;
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setAdvancedFiltersOpen(false);
-        advancedToggleRef.current?.focus();
-      }
+  useLayoutEffect(() => {
+    if (!showAdvancedDrawer || !advancedFiltersOpen) {
+      setAdvancedPanelMaxHeight(null);
+      return;
+    }
+
+    const updateMaxHeight = () => {
+      const panel = advancedPanelRef.current;
+      if (!panel) return;
+      setAdvancedPanelMaxHeight(availableAdvancedPanelMaxHeight(panel.getBoundingClientRect().top));
     };
-    document.addEventListener("keydown", handleEscape);
-    return () => document.removeEventListener("keydown", handleEscape);
+
+    updateMaxHeight();
+    window.addEventListener("resize", updateMaxHeight);
+    window.visualViewport?.addEventListener("resize", updateMaxHeight);
+    return () => {
+      window.removeEventListener("resize", updateMaxHeight);
+      window.visualViewport?.removeEventListener("resize", updateMaxHeight);
+    };
   }, [showAdvancedDrawer, advancedFiltersOpen]);
+
+  const handleAdvancedKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key !== "Escape" || !advancedFiltersOpen) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setAdvancedFiltersOpen(false);
+    advancedToggleRef.current?.focus();
+  };
 
   const toggleAdvancedFilters = () => {
     setAdvancedFiltersOpen((open) => !open);
@@ -564,6 +599,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     aria-controls="advanced-filters-panel"
                     aria-label={filtersModified ? "Advanced, filters differ from defaults" : "Advanced"}
                     onClick={toggleAdvancedFilters}
+                    onKeyDown={handleAdvancedKeyDown}
                     className="relative flex items-center gap-1 px-2 py-1 text-sm text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   >
                     Advanced
@@ -580,9 +616,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   </button>
                   {advancedFiltersOpen ? (
                     <div
+                      ref={advancedPanelRef}
                       id="advanced-filters-panel"
-                      className={`w-full ${INLINE_FILTER_PANEL_MAX_HEIGHT_CLASS} overflow-y-auto`}
+                      className="w-full overflow-y-auto"
+                      style={
+                        advancedPanelMaxHeight != null ? { maxHeight: `${advancedPanelMaxHeight}px` } : undefined
+                      }
                       data-testid="advanced-filters-panel"
+                      onKeyDown={handleAdvancedKeyDown}
                     >
                       <FilterDropdown
                         siteConfig={siteConfig}

@@ -19,7 +19,11 @@ jest.mock("@/components/SuggestedQueries", () =>
 import React from "react";
 import { render, fireEvent, screen, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { ChatInput } from "@/components/ChatInput";
+import {
+  ChatInput,
+  ADVANCED_PANEL_OBSTACLE_GAP_PX,
+  availableAdvancedPanelMaxHeight,
+} from "@/components/ChatInput";
 import { SiteConfig } from "@/types/siteConfig";
 
 describe("ChatInput", () => {
@@ -644,7 +648,7 @@ describe("ChatInput mobile follow-up auto-hide", () => {
       expect(toggle).toHaveFocus();
     });
 
-    it("returns focus to the Advanced button when Escape closes the panel", async () => {
+    it("returns focus to the Advanced button when Escape is pressed on a filter control", async () => {
       const user = userEvent.setup();
       render(
         <ChatInput
@@ -655,15 +659,16 @@ describe("ChatInput mobile follow-up auto-hide", () => {
 
       const toggle = screen.getByTestId("advanced-filters-toggle");
       await user.click(toggle);
-      const panel = screen.getByTestId("advanced-filters-panel");
-      panel.focus();
+      const writings = screen.getByRole("checkbox", { name: /writings/i });
+      writings.focus();
+      expect(writings).toHaveFocus();
       await user.keyboard("{Escape}");
 
       expect(toggle).toHaveFocus();
       expect(toggle).toHaveAttribute("aria-expanded", "false");
     });
 
-    it("gives the open Advanced panel a viewport-relative max height and internal scroll", async () => {
+    it("does not move focus to Advanced when Escape is pressed in an outside control", async () => {
       const user = userEvent.setup();
       render(
         <ChatInput
@@ -672,13 +677,75 @@ describe("ChatInput mobile follow-up auto-hide", () => {
         />
       );
 
-      await user.click(screen.getByTestId("advanced-filters-toggle"));
-      const wrapper = screen.getByTestId("advanced-filters-panel");
-      const panel = screen.getByTestId("inline-filter-panel");
-      expect(wrapper).toHaveClass("max-h-[calc(100dvh-14rem)]");
-      expect(wrapper).toHaveClass("overflow-y-auto");
-      expect(panel).toHaveClass("max-h-[calc(100dvh-14rem)]");
-      expect(panel).toHaveClass("overflow-y-auto");
+      const toggle = screen.getByTestId("advanced-filters-toggle");
+      await user.click(toggle);
+      const textarea = screen.getByLabelText("Chat message");
+      textarea.focus();
+      await user.keyboard("{Escape}");
+
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      expect(textarea).toHaveFocus();
+      expect(toggle).not.toHaveFocus();
+    });
+
+    it("caps the open Advanced panel to the space above the footer", async () => {
+      const user = userEvent.setup();
+      const originalRect = Element.prototype.getBoundingClientRect;
+      Element.prototype.getBoundingClientRect = function mockRect() {
+        const el = this as HTMLElement;
+        if (el.dataset?.testid === "advanced-filters-panel") {
+          return {
+            top: 200,
+            bottom: 400,
+            left: 0,
+            right: 300,
+            width: 300,
+            height: 200,
+            x: 0,
+            y: 200,
+            toJSON: () => ({}),
+          };
+        }
+        if (el.tagName === "FOOTER") {
+          return {
+            top: 650,
+            bottom: 700,
+            left: 0,
+            right: 1280,
+            width: 1280,
+            height: 50,
+            x: 0,
+            y: 650,
+            toJSON: () => ({}),
+          };
+        }
+        return originalRect.call(this);
+      };
+
+      try {
+        render(
+          <>
+            <ChatInput
+              {...defaultProps}
+              siteConfig={{ ...mockSiteConfig, collapseFiltersInAdvancedDrawer: true }}
+            />
+            <footer>Site footer</footer>
+          </>
+        );
+
+        await user.click(screen.getByTestId("advanced-filters-toggle"));
+        const wrapper = screen.getByTestId("advanced-filters-panel");
+        expect(wrapper).toHaveClass("overflow-y-auto");
+        expect(wrapper).toHaveStyle({ maxHeight: `${650 - 200 - ADVANCED_PANEL_OBSTACLE_GAP_PX}px` });
+      } finally {
+        Element.prototype.getBoundingClientRect = originalRect;
+      }
+    });
+
+    it("uses the viewport height when no footer is visible", () => {
+      expect(availableAdvancedPanelMaxHeight(100)).toBe(
+        Math.max(0, Math.floor(window.innerHeight - 100 - ADVANCED_PANEL_OBSTACLE_GAP_PX))
+      );
     });
 
     it("hides the Advanced button when the site has no filter options", () => {
