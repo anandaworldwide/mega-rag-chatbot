@@ -105,6 +105,20 @@
       ]
     },
     {
+      "collectionGroup": "dev_chatLogs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "convId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "timestamp",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "dev_admin_audit",
       "queryScope": "COLLECTION",
       "fields": [

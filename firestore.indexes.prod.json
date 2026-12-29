@@ -87,6 +87,20 @@
       ]
     },
     {
+      "collectionGroup": "prod_chatLogs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "convId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "timestamp",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "prod_admin_audit",
       "queryScope": "COLLECTION",
       "fields": [
