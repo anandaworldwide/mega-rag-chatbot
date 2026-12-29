@@ -62,13 +62,13 @@ describe("library retrieval planning", () => {
       "Crystal Clarity",
       { name: "Ananda Family Wiki" },
     ]);
-    expect(lucaSourceCount).toBe(4);
+    expect(lucaSourceCount).toBe(8);
 
     const plan = planLibraryRetrieval(lucaLibraries, lucaSourceCount);
     expect(plan).toEqual({
       mode: "unweighted",
       libraryNames: LUCA_LIBRARY_NAMES,
-      sourceCount: 4,
+      sourceCount: 8,
     });
 
     const filter = buildLibraryFilter(plan.mode === "unweighted" ? plan.libraryNames : [], undefined);
@@ -112,7 +112,7 @@ describe("library retrieval planning", () => {
       throw new Error("expected unweighted plan");
     }
     expect(visitorPlan.libraryNames).toEqual(LUCA_LIBRARY_NAMES);
-    expect(visitorPlan.sourceCount).toBe(4);
+    expect(visitorPlan.sourceCount).toBe(8);
   });
 
   test("a library that uses accessEmailsEnv stays limited to its listed emails during retrieval", () => {
@@ -134,8 +134,8 @@ describe("library retrieval planning", () => {
 
     expect(listedPlan.libraryNames).toEqual([...LUCA_LIBRARY_NAMES, "Private Notes"]);
     expect(visitorPlan.libraryNames).toEqual(LUCA_LIBRARY_NAMES);
-    expect(listedPlan.sourceCount).toBe(4);
-    expect(visitorPlan.sourceCount).toBe(4);
+    expect(listedPlan.sourceCount).toBe(8);
+    expect(visitorPlan.sourceCount).toBe(8);
   });
 
   test("a wiki object without weight does not trip the auto-author-scope weighted-library warning", () => {
