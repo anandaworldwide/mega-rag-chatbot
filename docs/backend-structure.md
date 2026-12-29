@@ -323,13 +323,17 @@ API endpoints are defined in `pages/api/` and `app/api/`. Most endpoints are pro
   - **Schedule:** 15:00 UTC on 1 January, 1 April, 1 July, and 1 October (`vercel.json`). Morning Pacific time.
   - **Logic:** Sends only when `SITE_ID` is `ananda`. Other deployments that share this cron return without emailing.
 - **`GET|POST /api/cron/nagPendingAccessRequests`** (`pages/api/cron/nagPendingAccessRequests.ts`)
-  - **Purpose:** Reminds admins about access requests still pending after three days, then every three days until
-    handled.
+  - **Purpose:** Reminds admins about pending access requests on a fixed schedule, then stops.
   - **Auth:** Requires Cron Secret or JWT authentication (hybrid auth).
   - **Schedule:** Daily at 1:20 PM UTC (configured in `vercel.json`).
   - **Logic:** On login-required sites, queries `*_admin_approval_requests` for `status == pending` with
-    `createdAt` at least three days old. Sends a NAG email when `lastNaggedAt` is missing or at least three days old,
-    then updates `lastNaggedAt` / `nagCount` on the request document.
+    `createdAt` at least `accessRequestReminders.firstDelayHours` old (default 24 hours). Reminder 1 goes to the
+    assigned admin. Reminder 2 (default 72 hours after the request) goes to the assigned admin and copies site
+    superusers. If the assigned admin is no longer an approver, reminder 2 goes to superusers only. The job claims
+    reminder N on the request document, sends the email, then writes `nagCount` / `lastNaggedAt`. A failed send
+    releases the claim so the next run can retry. A failed success write retries a few times. The claim lease is
+    longer than the daily cron so a later run does not resend. Existing `nagCount` is reminder history. After
+    `maxCount` (default 2) the job stops.
 
 **Middleware:**
 

@@ -74,6 +74,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const siteId = siteConfig?.siteId || process.env.SITE_ID || "default";
     const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "https://ananda.org";
 
+    if (!siteConfig?.enableOnboardingEmails || !siteConfig?.requireLogin) {
+      console.log(
+        `📊 Skipping onboarding emails for site ${siteId} (enableOnboardingEmails: ${siteConfig?.enableOnboardingEmails}, requireLogin: ${siteConfig?.requireLogin})`
+      );
+      return res.status(200).json({
+        message: `Site ${siteId} does not have onboarding emails enabled or does not require login`,
+        processed: 0,
+        sent: 0,
+        errors: 0,
+      });
+    }
+
     // Query users who:
     // 1. Have accepted invitations (are active users)
     // 2. Haven't completed onboarding (including users where field is missing)

@@ -184,6 +184,19 @@ describe("emailTemplates", () => {
       expect(params.Message.Body.Text?.Data).toContain("Test message content");
     });
 
+    it("adds CC addresses and skips duplicates of the To address", () => {
+      const params = createEmailParams(
+        "from@example.com",
+        "to@example.com",
+        "Test Subject",
+        { message: "Test message content" },
+        ["cc@example.com", "to@example.com", "cc@example.com"]
+      );
+
+      expect(params.Destination.ToAddresses).toEqual(["to@example.com"]);
+      expect(params.Destination.CcAddresses).toEqual(["cc@example.com"]);
+    });
+
     it("escapes apostrophes and HTML in the HTML body", () => {
       const params = createEmailParams("from@example.com", "to@example.com", "Test Subject", {
         greeting: "Hi O'Brien,",

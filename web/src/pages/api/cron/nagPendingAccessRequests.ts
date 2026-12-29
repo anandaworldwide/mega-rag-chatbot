@@ -1,6 +1,7 @@
 /**
- * Cron: NAG admins about pending access requests older than 3 days.
- * Re-sends a reminder every 3 days until the request is approved or denied.
+ * Cron: remind admins about pending access requests.
+ * Reminder 1 after firstDelayHours (default 24h). Reminder 2 after secondDelayHours
+ * (default 72h) with superuser CC. Then stop (maxCount, default 2).
  */
 
 import type { NextApiRequest, NextApiResponse } from "next";
@@ -15,9 +16,14 @@ import { daysSince } from "@/utils/server/dateUtils";
 import { getSafeErrorMessage } from "@/utils/server/errorSanitization";
 import { analyzeFirestoreError, notifyOpsOfIndexError } from "@/utils/server/firestoreIndexErrorHandler";
 import {
-  NAG_INTERVAL_DAYS,
+  claimAccessRequestReminder,
+  getDueReminderNumber,
+  PENDING_NAG_SUCCESS_WRITE_ATTEMPTS,
+  reminderReleaseFields,
+  reminderSuccessFields,
+  resolveAccessRequestReminderConfig,
+  resolveAccessRequestReminderRecipients,
   sendPendingAccessRequestNagEmail,
-  shouldNagPendingAccessRequest,
 } from "@/utils/server/pendingAccessRequestNagUtils";
 
 interface PendingApprovalRequest {
@@ -30,6 +36,8 @@ interface PendingApprovalRequest {
   createdAt?: firebase.firestore.Timestamp;
   lastNaggedAt?: firebase.firestore.Timestamp;
   nagCount?: number;
+  pendingNagReminder?: number;
+  pendingNagClaimedAt?: firebase.firestore.Timestamp;
   referenceNote?: string;
   knowsAdmin?: boolean;
   nearestCenter?: string;
@@ -55,6 +63,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
     const siteConfig = await loadSiteConfig();
     const siteId = siteConfig?.siteId || process.env.SITE_ID || "default";
+    const reminderConfig = resolveAccessRequestReminderConfig(siteConfig);
 
     // Access requests only exist on login-required sites
     if (!siteConfig?.requireLogin) {
@@ -70,10 +79,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     const envPrefix = isDevelopment() ? "dev" : "prod";
     const collectionName = `${envPrefix}_admin_approval_requests`;
-    const cutoffMs = Date.now() - NAG_INTERVAL_DAYS * 24 * 60 * 60 * 1000;
+    const cutoffMs = Date.now() - reminderConfig.firstDelayHours * 60 * 60 * 1000;
     const cutoffTimestamp = firebase.firestore.Timestamp.fromMillis(cutoffMs);
 
-    // Pending requests created at least NAG_INTERVAL_DAYS ago
     const pendingQuery = db
       .collection(collectionName)
       .where("status", "==", "pending")
@@ -90,7 +98,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     let skipped = 0;
     let errors = 0;
     const errorsList: string[] = [];
-    const sentList: { requestId: string; adminEmail: string; daysPending: number }[] = [];
+    const sentList: { requestId: string; adminEmail: string; daysPending: number; reminderNumber: number }[] = [];
 
     for (const doc of snapshot.docs) {
       processed++;
@@ -98,7 +106,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       const requestId = data.requestId || doc.id;
 
       try {
-        if (!shouldNagPendingAccessRequest(data.createdAt, data.lastNaggedAt)) {
+        const reminderNumber = getDueReminderNumber({
+          createdAt: data.createdAt,
+          nagCount: data.nagCount,
+          pendingNagReminder: data.pendingNagReminder,
+          pendingNagClaimedAt: data.pendingNagClaimedAt,
+          config: reminderConfig,
+        });
+        if (reminderNumber === null) {
           skipped++;
           continue;
         }
@@ -109,35 +124,75 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           continue;
         }
 
+        const recipients = await resolveAccessRequestReminderRecipients({
+          reminderNumber,
+          adminEmail: data.adminEmail,
+        });
+        if (recipients.toEmails.length === 0) {
+          skipped++;
+          errorsList.push(`${requestId}: no reminder recipients`);
+          continue;
+        }
+
+        const claim = await claimAccessRequestReminder(doc.ref, reminderNumber, reminderConfig);
+        if (!claim.claimed) {
+          skipped++;
+          continue;
+        }
+
         const daysPending = daysSince(data.createdAt);
 
-        await sendPendingAccessRequestNagEmail({
-          requesterEmail: data.requesterEmail,
-          requesterName: data.requesterName || data.requesterEmail,
-          adminEmail: data.adminEmail,
-          adminName: data.adminName || data.adminEmail,
-          requestId,
-          daysPending,
-          referenceNote: data.referenceNote,
-          knowsAdmin: data.knowsAdmin,
-          nearestCenter: data.nearestCenter,
-          connectionHistory: data.connectionHistory,
-        });
+        try {
+          await sendPendingAccessRequestNagEmail({
+            requesterEmail: data.requesterEmail,
+            requesterName: data.requesterName || data.requesterEmail,
+            adminEmail: data.adminEmail,
+            adminName: data.adminName || data.adminEmail,
+            requestId,
+            daysPending,
+            reminderNumber,
+            toEmails: recipients.toEmails,
+            ccEmails: recipients.ccEmails,
+            adminIsApprover: recipients.adminIsApprover,
+            referenceNote: data.referenceNote,
+            knowsAdmin: data.knowsAdmin,
+            nearestCenter: data.nearestCenter,
+            connectionHistory: data.connectionHistory,
+          });
+        } catch (sendError) {
+          await firestoreSet(
+            doc.ref,
+            reminderReleaseFields(),
+            { merge: true },
+            "release pending access request reminder claim after send failure"
+          );
+          throw sendError;
+        }
 
-        const now = firebase.firestore.Timestamp.now();
-        await firestoreSet(
-          doc.ref,
-          {
-            lastNaggedAt: now,
-            nagCount: (typeof data.nagCount === "number" ? data.nagCount : 0) + 1,
-          },
-          { merge: true },
-          "update lastNaggedAt after pending access request nag"
-        );
+        for (let attempt = 1; attempt <= PENDING_NAG_SUCCESS_WRITE_ATTEMPTS; attempt++) {
+          try {
+            await firestoreSet(
+              doc.ref,
+              reminderSuccessFields(reminderNumber),
+              { merge: true },
+              "record pending access request reminder after send"
+            );
+            break;
+          } catch (writeError) {
+            if (attempt >= PENDING_NAG_SUCCESS_WRITE_ATTEMPTS) {
+              throw writeError;
+            }
+            console.warn(
+              `Retry ${attempt}/${PENDING_NAG_SUCCESS_WRITE_ATTEMPTS} recording reminder ${reminderNumber} for ${requestId}`
+            );
+          }
+        }
 
         sent++;
-        sentList.push({ requestId, adminEmail: data.adminEmail, daysPending });
-        console.log(`✅ Nagged admin ${data.adminEmail} for pending request ${requestId} (${daysPending} days)`);
+        sentList.push({ requestId, adminEmail: data.adminEmail, daysPending, reminderNumber });
+        console.log(
+          `✅ Reminder ${reminderNumber} for pending request ${requestId} to ${recipients.toEmails.join(", ")} (${daysPending} days)`
+        );
       } catch (error: any) {
         errors++;
         const message = error?.message || "Unknown error";

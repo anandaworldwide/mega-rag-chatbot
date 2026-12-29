@@ -149,6 +149,16 @@ export interface SiteConfig {
     };
   };
   adminAccessGuidelines?: string; // Site-specific guidelines for who can access the chatbot (shown in admin panel)
+  /**
+   * Reminder schedule for pending access-request emails.
+   * Site config only. No environment variable.
+   * Defaults: firstDelayHours 24, secondDelayHours 72, maxCount 2.
+   */
+  accessRequestReminders?: {
+    firstDelayHours?: number;
+    secondDelayHours?: number;
+    maxCount?: number;
+  };
   enableNpsSurveyEmail?: boolean; // Whether to send NPS survey emails to users (requires requireLogin: true)
   enableOnboardingEmails?: boolean; // Whether to send onboarding drip emails (requires requireLogin: true)
   enableReengagementEmails?: boolean; // Whether to send re-engagement emails (requires requireLogin: true)

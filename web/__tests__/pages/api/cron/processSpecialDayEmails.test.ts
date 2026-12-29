@@ -153,6 +153,7 @@ describe("/api/cron/processSpecialDayEmails", () => {
       siteId: "ananda",
       name: "Ananda",
       requireLogin: true,
+      enableSpecialDayEmails: true,
     } as any);
 
     mockLoadSpecialDayTemplate.mockResolvedValue({
@@ -198,6 +199,28 @@ describe("/api/cron/processSpecialDayEmails", () => {
     const data = JSON.parse(res._getData());
     expect(data.message).toContain("does not require login");
     expect(mockFirestoreQueryGet).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing when enableSpecialDayEmails is false", async () => {
+    mockLoadSiteConfig.mockResolvedValue({
+      siteId: "test-site",
+      name: "Test Site",
+      requireLogin: true,
+      enableSpecialDayEmails: false,
+    } as any);
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "GET",
+    });
+
+    await handler(req, res);
+
+    expect(res._getStatusCode()).toBe(200);
+    const data = JSON.parse(res._getData());
+    expect(data.processed).toBe(0);
+    expect(data.sent).toBe(0);
+    expect(mockFirestoreQueryGet).not.toHaveBeenCalled();
+    expect(mockSendSpecialDayEmail).not.toHaveBeenCalled();
   });
 
   it("should return early when no special days match today", async () => {
@@ -326,7 +349,7 @@ describe("/api/cron/processSpecialDayEmails", () => {
     expect(mockSendSpecialDayEmail).not.toHaveBeenCalled();
   });
 
-  it("should send email to eligible users", async () => {
+  it("sends when enableSpecialDayEmails is true", async () => {
     const mockUser = {
       id: "user1@example.com",
       firstName: "John",
