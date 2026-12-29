@@ -14,7 +14,7 @@
  *    - library - For filtering by library
  *    - collection - For filtering by collection
  *    - limit - For limiting the number of results
- *    - sourceCount - For controlling the number of sources to return
+ *    - sourceCount - Accepted from old clients and ignored; the server uses defaultNumSources
  *    - model - For specifying the language model to use
  * 7. Chat History - Tests processing of chat history in the request.
  * 8. Streaming - Verifies SSE streaming responses.

@@ -31,8 +31,6 @@ interface FilterDropdownProps {
   handleCollectionChange: (newCollection: string) => void;
   selectedLibraries: string[];
   handleLibraryChange: (library: string) => void;
-  sourceCount: number;
-  setSourceCount: (count: number) => void;
   /** Render filter controls in place instead of a floating dropdown. */
   variant?: "dropdown" | "inline";
 }
@@ -41,8 +39,7 @@ export function areContentFiltersModified(
   siteConfig: SiteConfig | null,
   mediaTypes: { text: boolean; audio: boolean; youtube: boolean },
   collection: string,
-  selectedLibraries: string[],
-  sourceCount: number
+  selectedLibraries: string[]
 ): boolean {
   const showMediaTypeSelection = getEnableMediaTypeSelection(siteConfig);
   const showAuthorSelection = getEnableAuthorSelection(siteConfig);
@@ -52,7 +49,6 @@ export function areContentFiltersModified(
     return nameA.toLowerCase().localeCompare(nameB.toLowerCase());
   });
   const showLibrarySelection = availableLibraries.length > 1;
-  const showSourceCountSelector = siteConfig?.showSourceCountSelector ?? false;
 
   const siteEnabledMediaTypes = getEnabledMediaTypes(siteConfig);
   const defaultMediaTypes = {
@@ -93,10 +89,8 @@ export function areContentFiltersModified(
     showLibrarySelection &&
     (selectedLibraries.length !== defaultLibraries.length ||
       !selectedLibraries.every((lib) => defaultLibraries.includes(lib)));
-  const defaultSourceCount = siteConfig?.defaultNumSources || 4;
-  const sourceCountChanged = showSourceCountSelector && sourceCount !== defaultSourceCount;
 
-  return mediaTypesChanged || collectionChanged || librariesChanged || sourceCountChanged;
+  return mediaTypesChanged || collectionChanged || librariesChanged;
 }
 
 export const FilterDropdown: React.FC<FilterDropdownProps> = ({
@@ -107,8 +101,6 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
   handleCollectionChange,
   selectedLibraries = [],
   handleLibraryChange,
-  sourceCount,
-  setSourceCount,
   variant = "dropdown",
 }) => {
   const [isOpen, setIsOpen] = useState(false);
@@ -135,16 +127,12 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
   });
   const showLibrarySelection = availableLibraries.length > 1;
 
-  // Check if extra sources option should be shown
-  const showSourceCountSelector = siteConfig?.showSourceCountSelector ?? false;
-
   // Check if any filter options are available
-  const hasAnyFilters =
-    showMediaTypeSelection || showAuthorSelection || showLibrarySelection || showSourceCountSelector;
+  const hasAnyFilters = showMediaTypeSelection || showAuthorSelection || showLibrarySelection;
 
   const isModified = useMemo(
-    () => areContentFiltersModified(siteConfig, mediaTypes, collection, selectedLibraries, sourceCount),
-    [siteConfig, mediaTypes, collection, selectedLibraries, sourceCount]
+    () => areContentFiltersModified(siteConfig, mediaTypes, collection, selectedLibraries),
+    [siteConfig, mediaTypes, collection, selectedLibraries]
   );
 
   // Helper function to format large numbers
@@ -302,15 +290,6 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
     }
   };
 
-  const handleSourceCountToggle = (checked: boolean) => {
-    const defaultSources = siteConfig?.defaultNumSources || 4;
-    const extraSources = 10;
-    const newSourceCount = checked ? extraSources : defaultSources;
-
-    setSourceCount(newSourceCount);
-    logEvent("toggle_extra_sources", "Settings", checked ? "enabled" : "disabled");
-  };
-
   const handleResetOptions = () => {
     const siteEnabledMediaTypes = getEnabledMediaTypes(siteConfig);
     const defaultMediaTypes = {
@@ -346,11 +325,6 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
       localStorage.removeItem("selectedLibraries");
     }
 
-    // Reset source count
-    const defaultSourceCount = siteConfig?.defaultNumSources || 4;
-    if (showSourceCountSelector && sourceCount !== defaultSourceCount) {
-      handleSourceCountToggle(false);
-    }
     localStorage.removeItem("useExtraSources");
 
     logEvent("reset_filter_options", "Settings", "reset_to_defaults");
@@ -515,24 +489,6 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
           </div>
         )}
 
-        {/* Extra Sources Option */}
-        {showSourceCountSelector && (
-          <div>
-            <h4 className="text-sm font-medium text-gray-900 mb-2">Response Depth</h4>
-            <label className="flex items-start">
-              <input
-                type="checkbox"
-                checked={sourceCount === 10}
-                onChange={(e) => handleSourceCountToggle(e.target.checked)}
-                className="mr-2 mt-0.5 h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-              />
-              <span className="text-sm text-gray-700">
-                Use 10 sources instead of 4 for more comprehensive responses
-              </span>
-            </label>
-          </div>
-        )}
-
         {/* Reset Button */}
         {isModified && (
           <div className="pt-3 mt-3 border-t border-gray-200">
@@ -662,17 +618,6 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
                     <p className="text-sm text-gray-600">
                       Choose which content collections to search. You can select one or more libraries to narrow your
                       search to specific sources. At least one library must remain selected.
-                    </p>
-                  </div>
-                )}
-
-                {showSourceCountSelector && (
-                  <div>
-                    <h4 className="font-medium mb-1">Use Extra Sources</h4>
-                    <p className="text-sm text-gray-600">
-                      Enable to use more sources (10 instead of {siteConfig?.defaultNumSources || 4}) for potentially
-                      more comprehensive responses. Relevant text passages are retrieved based on similarity to your
-                      query and used as context for generating answers.
                     </p>
                   </div>
                 )}

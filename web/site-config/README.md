@@ -44,6 +44,9 @@ settings.
 - `collapseFiltersInAdvancedDrawer`: Optional boolean. Default is false. When true, content filter
   controls sit in an Advanced drawer that starts closed. This flag lives in site config only. It has
   no environment variable.
+- `defaultNumSources`: Optional integer. Default is 4 when omitted. The chat API uses this count for
+  every question. A client `sourceCount` field is ignored. This flag lives in site config only. It
+  has no environment variable.
 - `enableSuggestedQueries`: Boolean to enable/disable suggested queries
 - `enableMediaTypeSelection`: Boolean to enable/disable media type selection
 - `enableAuthorSelection`: Boolean to enable/disable author selection

@@ -60,6 +60,12 @@ describe("web chat request body helper", () => {
     const flagCalls = INDEX_SOURCE.match(/streamFollowUpOptionFromSiteFlag\(getEnableFollowUpStreaming\(siteConfig\)\)/g) || [];
     expect(flagCalls.length).toBe(3);
   });
+
+  test("index chat requests omit client sourceCount so the server uses the default", () => {
+    expect(INDEX_SOURCE).not.toMatch(/sourceCount:/);
+    expect(INDEX_SOURCE).not.toMatch(/sourceCountRef/);
+    expect(INDEX_SOURCE).not.toMatch(/setSourceCount/);
+  });
 });
 
 describe("web chat site-config streamFollowUp wiring", () => {

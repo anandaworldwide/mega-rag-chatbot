@@ -189,6 +189,7 @@ interface ChatRequestBody {
   mediaTypes?: Partial<MediaTypes>;
   selectedLibraries?: string[]; // selected content libraries to search
   titleScope?: TitleScopeSelection;
+  /** Ignored. Old clients still send this. The server uses defaultNumSources. */
   sourceCount?: number;
   siteId?: string;
   uuid: string; // required client UUID (persisted regardless of auth)
@@ -898,7 +899,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
     );
   }
 
-  const sourceCount = sanitizedInput.sourceCount || 4;
+  const sourceCount = siteConfig.defaultNumSources || 4;
   const clientIP = getClientIp(req);
   const clientRequestId = sanitizedInput.clientRequestId;
   const metricsId = sanitizedInput.metricsId;

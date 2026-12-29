@@ -58,7 +58,6 @@ describe("API Route: /api/manifest.json", () => {
     allowTemporarySessions: true,
     allowAllAnswersPage: true,
     queriesPerUserPerDay: 200,
-    showSourceCountSelector: true,
     showSourceContent: true,
     showVoting: true,
     includedLibraries: ["Ananda Library"],

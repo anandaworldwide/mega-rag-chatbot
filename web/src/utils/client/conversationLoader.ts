@@ -31,7 +31,6 @@ export interface LoadedConversation {
     collection?: string | null;
     mediaTypes?: { text?: boolean; audio?: boolean; youtube?: boolean } | null;
     selectedLibraries?: string[] | null;
-    sourceCount?: number | null;
     titleScope?: TitleScopeSelection | null;
   };
 }
@@ -179,7 +178,6 @@ export async function loadConversationByConvId(
           collection: lastChat.collection,
           mediaTypes: lastChat.mediaTypes || null,
           selectedLibraries: lastChat.selectedLibraries || null,
-          sourceCount: lastChat.sourceCount || null,
           titleScope: lastChat.titleScope || null,
         }
       : undefined;

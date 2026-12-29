@@ -117,8 +117,6 @@ interface ChatInputProps {
   setIsNearBottom: React.Dispatch<React.SetStateAction<boolean>>;
   isLoadingQueries: boolean;
   showTemporarySessionOptions?: boolean;
-  sourceCount: number;
-  setSourceCount: (count: number) => void;
   selectedTitleScope: TitleScopeSelection | null;
   setSelectedTitleScope: (scope: TitleScopeSelection | null) => void;
   titleScopeSuggestions?: TitleScopeSuggestion[];
@@ -165,8 +163,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   setIsNearBottom,
   isLoadingQueries,
   onTemporarySessionChange,
-  sourceCount,
-  setSourceCount,
   selectedTitleScope,
   setSelectedTitleScope,
   titleScopeSuggestions = [],
@@ -416,13 +412,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const collapseFilters = getCollapseFiltersInAdvancedDrawer(siteConfig);
   const hasContentFilters = getHasContentFilters(siteConfig);
   const showAdvancedDrawer = collapseFilters && hasContentFilters;
-  const filtersModified = areContentFiltersModified(
-    siteConfig,
-    mediaTypes,
-    collection,
-    selectedLibraries,
-    sourceCount
-  );
+  const filtersModified = areContentFiltersModified(siteConfig, mediaTypes, collection, selectedLibraries);
 
   useEffect(() => {
     if (!showAdvancedDrawer) {
@@ -625,7 +615,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 />
               )}
 
-              {/* Content Filters - media types, authors, libraries, extra sources */}
+              {/* Content Filters - media types, authors, libraries */}
               {showAdvancedDrawer ? (
                 <>
                   <button
@@ -670,8 +660,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         handleCollectionChange={handleCollectionChange}
                         selectedLibraries={selectedLibraries}
                         handleLibraryChange={handleLibraryChange}
-                        sourceCount={sourceCount}
-                        setSourceCount={setSourceCount}
                         variant="inline"
                       />
                     </div>
@@ -686,8 +674,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   handleCollectionChange={handleCollectionChange}
                   selectedLibraries={selectedLibraries}
                   handleLibraryChange={handleLibraryChange}
-                  sourceCount={sourceCount}
-                  setSourceCount={setSourceCount}
                 />
               )}
             </div>

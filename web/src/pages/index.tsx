@@ -223,7 +223,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     () => (siteConfig?.includedLibraries || []).map(libraryEntryName),
     [siteConfig?.includedLibraries]
   );
-  const defaultSourceCount = siteConfig?.defaultNumSources || 4;
   const selectedTitleScopeRef = useRef<TitleScopeSelection | null>(selectedTitleScope);
   useEffect(() => {
     selectedTitleScopeRef.current = selectedTitleScope;
@@ -531,12 +530,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       return newSelection;
     });
   };
-  const [sourceCount, _setSourceCount] = useState<number>(siteConfig?.defaultNumSources || 4);
-  const sourceCountRef = useRef<number>(siteConfig?.defaultNumSources || 4); // Ref mirror for immediate access in async contexts
-  const setSourceCount = (count: number) => {
-    sourceCountRef.current = count;
-    _setSourceCount(count);
-  };
   const clearLegacyFilterStorage = useCallback(() => {
     if (typeof window === "undefined") {
       return;
@@ -551,16 +544,14 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     setCollectionChanged(false);
     setMediaTypes(defaultMediaTypes);
     setSelectedLibraries(defaultLibraries);
-    setSourceCount(defaultSourceCount);
     handleTitleScopeChange(null);
     setPendingConflictRetry(false);
-  }, [defaultCollection, defaultLibraries, defaultMediaTypes, defaultSourceCount, handleTitleScopeChange]);
+  }, [defaultCollection, defaultLibraries, defaultMediaTypes, handleTitleScopeChange]);
   const restoreConversationFilters = useCallback(
     (filters?: {
       collection?: string | null;
       mediaTypes?: { text?: boolean; audio?: boolean; youtube?: boolean } | null;
       selectedLibraries?: string[] | null;
-      sourceCount?: number | null;
       titleScope?: TitleScopeSelection | null;
     }) => {
       const collectionsConfig = getCollectionsConfig(siteConfig);
@@ -573,18 +564,15 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       };
       const restoredLibraries =
         filters?.selectedLibraries?.filter((library) => defaultLibraries.includes(library)) || defaultLibraries;
-      const restoredSourceCount =
-        typeof filters?.sourceCount === "number" && filters.sourceCount > 0 ? filters.sourceCount : defaultSourceCount;
 
       setCollection(restoredCollection);
       setCollectionChanged(restoredCollection !== defaultCollection);
       setMediaTypes(restoredMediaTypes);
       setSelectedLibraries(restoredLibraries.length > 0 ? restoredLibraries : defaultLibraries);
-      setSourceCount(restoredSourceCount);
       handleTitleScopeChange(filters?.titleScope || null);
       setPendingConflictRetry(false);
     },
-    [defaultCollection, defaultLibraries, defaultMediaTypes, defaultSourceCount, handleTitleScopeChange, siteConfig]
+    [defaultCollection, defaultLibraries, defaultMediaTypes, handleTitleScopeChange, siteConfig]
   );
 
   // Helper function to load conversation content without URL updates
@@ -1491,7 +1479,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     [
       updateMessageState,
       applyStreamModel,
-      sourceCount,
       setLoading,
       setError,
       setErrorType,
@@ -1625,7 +1612,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
               selectedLibraries: selectedLibrariesRef.current,
               titleScope: requestTitleScope,
               filterExplicitness: buildFilterExplicitnessPayloadFn(),
-              sourceCount: sourceCountRef.current,
               uuid: getChatUuid(),
               convId: currentConvIdRef.current, // Pass current conversation ID for follow-ups
               metricsId: ttfbSession.metricsId,
@@ -1967,7 +1953,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                     ? selectedTitleScopeRef.current
                     : undefined,
                 filterExplicitness: buildFilterExplicitnessPayloadFn(),
-                sourceCount: apiMessage.sourceDocs?.length || sourceCountRef.current,
                 temporarySession: temporarySession,
                 uuid: getChatUuid(),
                 convId: currentConvIdRef.current,
@@ -2368,7 +2353,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                     ? selectedTitleScopeRef.current
                     : undefined,
                 filterExplicitness: buildFilterExplicitnessPayloadFn(),
-                sourceCount: sourceCountRef.current,
                 uuid: getChatUuid(),
                 convId: currentConvIdRef.current,
                 metricsId: ttfbSession.metricsId,
@@ -2775,7 +2759,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       setCollectionChanged(false);
       setMediaTypes(defaultMediaTypes);
       setSelectedLibraries(defaultLibraries);
-      setSourceCount(defaultSourceCount);
       handleTitleScopeChange(null);
       setPendingConflictRetry(false);
     }
@@ -2787,7 +2770,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     defaultCollection,
     defaultLibraries,
     defaultMediaTypes,
-    defaultSourceCount,
     isLoadingQueries,
     loading,
     messageState.history.length,
@@ -3153,8 +3135,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                           isNearBottom={isNearBottom}
                           setIsNearBottom={setIsNearBottom}
                           isLoadingQueries={isLoadingQueries}
-                          sourceCount={sourceCount}
-                          setSourceCount={setSourceCount}
                           selectedTitleScope={selectedTitleScope}
                           setSelectedTitleScope={handleTitleScopeChange}
                           titleScopeSuggestions={titleScopeSuggestions}
@@ -3298,8 +3278,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                         isNearBottom={isNearBottom}
                         setIsNearBottom={setIsNearBottom}
                         isLoadingQueries={isLoadingQueries}
-                        sourceCount={sourceCount}
-                        setSourceCount={setSourceCount}
                         selectedTitleScope={selectedTitleScope}
                         setSelectedTitleScope={handleTitleScopeChange}
                         titleScopeSuggestions={titleScopeSuggestions}
