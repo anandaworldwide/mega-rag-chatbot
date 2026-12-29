@@ -6,14 +6,14 @@ import { useAudioPlayer } from "@/hooks/useAudioPlayer";
 import { useAudioContext } from "@/contexts/AudioContext";
 import { logEvent } from "@/utils/client/analytics";
 import { getCachedSecureAudioUrl } from "@/utils/client/getSecureAudioUrl";
-import { generateSourceDeepLink, generateSourceId } from "@/utils/client/sourceUtils";
+import { generateSourceDeepLink, generateSourceId, getCitationSourceHref } from "@/utils/client/sourceUtils";
 import { Document } from "@langchain/core/documents";
 import { DocMetadata } from "@/types/DocMetadata";
 import {
   beginAudioUrlFetchAttempt,
   completeAudioUrlFetchAttempt,
+  forEachAudioUrlFetchUiHandler,
   getAudioUrlFetchGuardState,
-  getAudioUrlFetchUiHandler,
   getRetryAfterMs,
   registerAudioUrlFetchUiHandler,
   scheduleAudioUrlFetchRetry,
@@ -33,18 +33,6 @@ function getUrlErrorMessage(error: unknown): string {
     return "Unable to load audio";
   }
   return message;
-}
-
-function getCitationSourceHref(sourceDoc?: Document<DocMetadata>): string | null {
-  if (!sourceDoc) {
-    return null;
-  }
-  const raw = sourceDoc.metadata.source || sourceDoc.metadata.url;
-  if (!raw || typeof raw !== "string") {
-    return null;
-  }
-  const trimmed = raw.trim();
-  return trimmed || null;
 }
 
 interface AudioPlayerProps {
@@ -158,13 +146,12 @@ export function AudioPlayer({
       return;
     }
 
-    const ui = getAudioUrlFetchUiHandler(audioId);
-    ui?.onLoading(true);
+    forEachAudioUrlFetchUiHandler(audioId, (ui) => ui.onLoading(true));
 
     try {
       const url = await getCachedSecureAudioUrl(src, library, docId);
       completeAudioUrlFetchAttempt(audioId, null, getUrlErrorMessage);
-      getAudioUrlFetchUiHandler(audioId)?.onSuccess(url);
+      forEachAudioUrlFetchUiHandler(audioId, (ui) => ui.onSuccess(url));
       logEvent("audio_url_fetch_success", "Engagement", audioId);
     } catch (error) {
       const result = completeAudioUrlFetchAttempt(audioId, error, getUrlErrorMessage);
@@ -172,12 +159,14 @@ export function AudioPlayer({
         if (result.errorCode === "429") {
           startRateLimitCoolDown(getRetryAfterMs(error) ?? RATE_LIMIT_COOLDOWN_MS);
         }
-        getAudioUrlFetchUiHandler(audioId)?.onFailure({
-          message: result.message,
-          errorCode: result.errorCode,
-          isFinal: false,
-          shouldLog: false,
-        });
+        forEachAudioUrlFetchUiHandler(audioId, (ui) =>
+          ui.onFailure({
+            message: result.message,
+            errorCode: result.errorCode,
+            isFinal: false,
+            shouldLog: false,
+          })
+        );
         scheduleAudioUrlFetchRetry(audioId, result.delayMs, () => {
           void fetchSecureAudioUrl();
         });
@@ -187,12 +176,14 @@ export function AudioPlayer({
         if (result.errorCode === "429") {
           startRateLimitCoolDown(getRetryAfterMs(error) ?? RATE_LIMIT_COOLDOWN_MS);
         }
-        getAudioUrlFetchUiHandler(audioId)?.onFailure({
-          message: result.message,
-          errorCode: result.errorCode,
-          isFinal: true,
-          shouldLog: result.shouldLog,
-        });
+        forEachAudioUrlFetchUiHandler(audioId, (ui) =>
+          ui.onFailure({
+            message: result.message,
+            errorCode: result.errorCode,
+            isFinal: true,
+            shouldLog: result.shouldLog,
+          })
+        );
         if (result.shouldLog) {
           logEvent("audio_url_fetch_error", "Error", audioId, undefined, {
             error_code: result.errorCode,
@@ -201,7 +192,7 @@ export function AudioPlayer({
         console.error("Failed to fetch secure audio URL:", error);
       }
     } finally {
-      getAudioUrlFetchUiHandler(audioId)?.onLoading(false);
+      forEachAudioUrlFetchUiHandler(audioId, (ui) => ui.onLoading(false));
     }
   }, [src, library, docId, audioId, startRateLimitCoolDown]);
 
@@ -410,7 +401,7 @@ export function AudioPlayer({
       {error && <div className="text-red-500 mb-1 text-sm px-2">{error}</div>}
       {audioError && <div className="text-red-500 mb-1 text-sm px-2">{audioError}</div>}
       {urlError && (
-        <div className="text-red-500 mb-1 text-sm px-2">
+        <div className="text-red-500 mb-1 text-sm px-2" role="alert">
           Audio access error: {urlError}
           {sourceHref ? (
             <>

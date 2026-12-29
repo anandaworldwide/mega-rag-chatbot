@@ -1,5 +1,6 @@
 import { getToken } from "./tokenManager";
 import { getOrCreateUUID } from "./uuid";
+import { clampRetryAfterMs, registerAudioUrlAuthReset } from "./audioUrlFetchGuard";
 
 interface AudioUrlResponse {
   signedUrl: string;
@@ -87,8 +88,8 @@ export async function getSecureAudioUrl(filename: string, library?: string, docI
           let retryAfterMs: number | undefined;
           if (retryAfterHeader) {
             const seconds = Number(retryAfterHeader);
-            if (Number.isFinite(seconds) && seconds >= 0) {
-              retryAfterMs = seconds * 1000;
+            if (Number.isFinite(seconds)) {
+              retryAfterMs = clampRetryAfterMs(seconds * 1000);
             }
           }
           throw createAudioUrlRequestError("Too many requests, wait a moment", 429, retryAfterMs);
@@ -174,3 +175,5 @@ export async function getCachedSecureAudioUrl(filename: string, library?: string
 export function clearAudioUrlCache(): void {
   audioUrlCache.clear();
 }
+
+registerAudioUrlAuthReset(clearAudioUrlCache);

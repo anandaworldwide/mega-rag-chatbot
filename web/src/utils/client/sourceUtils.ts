@@ -6,6 +6,55 @@
 import { Document } from "@langchain/core/documents";
 import { DocMetadata } from "@/types/DocMetadata";
 
+const UNSAFE_HREF_SCHEMES = ["javascript:", "data:", "vbscript:", "file:", "blob:"];
+
+/**
+ * Allow only http: and https: hrefs. Prefix a missing protocol with https://
+ * (same as SourcesList). Reject javascript:, data:, and relative paths.
+ */
+export function toSafeHttpHref(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (UNSAFE_HREF_SCHEMES.some((scheme) => lower.startsWith(scheme))) {
+    return null;
+  }
+  if (trimmed.startsWith("//") || trimmed.startsWith("/") || trimmed.startsWith("\\") || trimmed.startsWith(".")) {
+    return null;
+  }
+
+  let candidate = trimmed;
+  if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+    candidate = `https://${trimmed}`;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (!parsed.hostname) {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+export function getCitationSourceHref(sourceDoc?: Document<DocMetadata>): string | null {
+  if (!sourceDoc) {
+    return null;
+  }
+  return toSafeHttpHref(sourceDoc.metadata.source || sourceDoc.metadata.url);
+}
+
 /**
  * Generates a stable, unique identifier for a source document
  * This ID is used in URL hash fragments for deep linking

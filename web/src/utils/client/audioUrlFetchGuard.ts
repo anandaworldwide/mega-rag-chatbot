@@ -3,6 +3,9 @@ export type AudioUrlErrorCode = "401" | "404" | "429" | "network" | "other";
 export const MAX_AUDIO_URL_FETCH_ATTEMPTS = 3;
 export const AUDIO_URL_FETCH_RETRY_DELAYS_MS = [500, 1500] as const;
 export const AUDIO_URL_FETCH_429_FALLBACK_MS = 10 * 1000;
+export const AUDIO_URL_FETCH_RETRY_AFTER_MAX_MS = 60 * 1000;
+export const MAX_AUDIO_URL_FETCH_GUARD_ENTRIES = 200;
+const PERMANENT_AUDIO_URL_STATUSES = new Set([401, 403, 404]);
 
 export type AudioUrlFetchGuardSnapshot = {
   failedAttempts: number;
@@ -39,7 +42,19 @@ export type AudioUrlFetchAttemptResult =
       shouldLog: boolean;
     };
 
+type AudioUrlFetchUiHandler = {
+  onSuccess: (url: string) => void;
+  onFailure: (payload: {
+    message: string;
+    errorCode: AudioUrlErrorCode;
+    isFinal: boolean;
+    shouldLog: boolean;
+  }) => void;
+  onLoading: (loading: boolean) => void;
+};
+
 const stateByAudioId = new Map<string, GuardState>();
+const uiHandlers = new Map<string, Set<AudioUrlFetchUiHandler>>();
 
 function createState(): GuardState {
   return {
@@ -53,12 +68,43 @@ function createState(): GuardState {
   };
 }
 
+function canEvictGuard(audioId: string, state: GuardState): boolean {
+  if (state.inFlight || state.retryTimer !== null) {
+    return false;
+  }
+  const subscribers = uiHandlers.get(audioId);
+  return !subscribers || subscribers.size === 0;
+}
+
+function evictStaleGuards(): void {
+  if (stateByAudioId.size <= MAX_AUDIO_URL_FETCH_GUARD_ENTRIES) {
+    return;
+  }
+  for (const [id, state] of stateByAudioId) {
+    if (stateByAudioId.size <= MAX_AUDIO_URL_FETCH_GUARD_ENTRIES) {
+      return;
+    }
+    if (!canEvictGuard(id, state)) {
+      continue;
+    }
+    stateByAudioId.delete(id);
+  }
+}
+
+function rememberState(audioId: string, state: GuardState): void {
+  if (stateByAudioId.has(audioId)) {
+    stateByAudioId.delete(audioId);
+  }
+  stateByAudioId.set(audioId, state);
+  evictStaleGuards();
+}
+
 function getOrCreateState(audioId: string): GuardState {
   let state = stateByAudioId.get(audioId);
   if (!state) {
     state = createState();
-    stateByAudioId.set(audioId, state);
   }
+  rememberState(audioId, state);
   return state;
 }
 
@@ -75,13 +121,57 @@ export function getAudioUrlFetchGuardState(audioId: string): AudioUrlFetchGuardS
   };
 }
 
+function cancelRetryTimer(state: GuardState): void {
+  if (state.retryTimer !== null) {
+    clearTimeout(state.retryTimer);
+    state.retryTimer = null;
+  }
+}
+
 export function clearAudioUrlFetchGuard(): void {
   for (const state of stateByAudioId.values()) {
-    if (state.retryTimer !== null) {
-      clearTimeout(state.retryTimer);
-    }
+    cancelRetryTimer(state);
   }
   stateByAudioId.clear();
+  uiHandlers.clear();
+}
+
+let extraAuthReset: (() => void) | null = null;
+
+export function registerAudioUrlAuthReset(fn: () => void): void {
+  extraAuthReset = fn;
+}
+
+export function resetAudioUrlStateOnAuthChange(): void {
+  clearAudioUrlFetchGuard();
+  extraAuthReset?.();
+}
+
+/**
+ * Retry key unique per audio file. Audio ingestion stores library + filename,
+ * not file_hash. The signed-URL API uses those same fields (audioS3Key + library).
+ * Missing identity fields fall back to the source URL. Return null to skip a shared cap.
+ */
+export function buildAudioUrlFetchKey(input: {
+  library?: string | null;
+  filename?: string | null;
+  source?: string | null;
+  url?: string | null;
+}): string | null {
+  const filename = typeof input.filename === "string" ? input.filename.trim() : "";
+  const library = typeof input.library === "string" ? input.library.trim() : "";
+  if (filename) {
+    return `audio:${library || "default"}:${filename}`;
+  }
+  const source = typeof input.source === "string" ? input.source.trim() : "";
+  if (source) {
+    return `audio:source:${source}`;
+  }
+  const url = typeof input.url === "string" ? input.url.trim() : "";
+  if (url) {
+    return `audio:source:${url}`;
+  }
+  return null;
 }
 
 function getErrorStatus(error: unknown): number | undefined {
@@ -94,11 +184,18 @@ function getErrorStatus(error: unknown): number | undefined {
   return undefined;
 }
 
+export function clampRetryAfterMs(value: number): number {
+  if (!Number.isFinite(value) || value < 0) {
+    return 0;
+  }
+  return Math.min(Math.floor(value), AUDIO_URL_FETCH_RETRY_AFTER_MAX_MS);
+}
+
 export function getRetryAfterMs(error: unknown): number | null {
   if (error && typeof error === "object" && "retryAfterMs" in error) {
     const value = (error as { retryAfterMs?: unknown }).retryAfterMs;
-    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-      return value;
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return clampRetryAfterMs(value);
     }
   }
   return null;
@@ -132,6 +229,11 @@ export function mapAudioUrlErrorCode(error: unknown): AudioUrlErrorCode {
   return "other";
 }
 
+export function isPermanentAudioUrlFailure(error: unknown): boolean {
+  const status = getErrorStatus(error);
+  return status !== undefined && PERMANENT_AUDIO_URL_STATUSES.has(status);
+}
+
 export function getAudioUrlFetchRetryDelayMs(failedAttemptsAfterThis: number, error: unknown): number {
   const delayIndex = Math.max(0, failedAttemptsAfterThis - 1);
   const backoff =
@@ -163,6 +265,15 @@ export function beginAudioUrlFetchAttempt(audioId: string): boolean {
   return true;
 }
 
+function markFinalFailure(state: GuardState, message: string, errorCode: AudioUrlErrorCode): AudioUrlFetchAttemptResult {
+  state.exhausted = true;
+  state.lastErrorMessage = message;
+  state.errorCode = errorCode;
+  const shouldLog = !state.errorLogged;
+  state.errorLogged = true;
+  return { outcome: "final", message, errorCode, shouldLog };
+}
+
 export function completeAudioUrlFetchAttempt(
   audioId: string,
   error: unknown | null,
@@ -172,10 +283,7 @@ export function completeAudioUrlFetchAttempt(
   state.inFlight = false;
 
   if (error === null) {
-    if (state.retryTimer !== null) {
-      clearTimeout(state.retryTimer);
-      state.retryTimer = null;
-    }
+    cancelRetryTimer(state);
     state.failedAttempts = 0;
     state.exhausted = false;
     state.errorLogged = false;
@@ -190,54 +298,77 @@ export function completeAudioUrlFetchAttempt(
   state.lastErrorMessage = message;
   state.errorCode = errorCode;
 
-  if (state.failedAttempts < MAX_AUDIO_URL_FETCH_ATTEMPTS) {
-    return {
-      outcome: "retry",
-      delayMs: getAudioUrlFetchRetryDelayMs(state.failedAttempts, error),
-      message,
-      errorCode,
-    };
+  if (isPermanentAudioUrlFailure(error) || state.failedAttempts >= MAX_AUDIO_URL_FETCH_ATTEMPTS) {
+    return markFinalFailure(state, message, errorCode);
   }
 
-  state.exhausted = true;
-  const shouldLog = !state.errorLogged;
-  state.errorLogged = true;
-  return { outcome: "final", message, errorCode, shouldLog };
+  return {
+    outcome: "retry",
+    delayMs: getAudioUrlFetchRetryDelayMs(state.failedAttempts, error),
+    message,
+    errorCode,
+  };
 }
 
 export function scheduleAudioUrlFetchRetry(audioId: string, delayMs: number, onRetry: () => void): void {
   const state = getOrCreateState(audioId);
-  if (state.retryTimer !== null) {
-    clearTimeout(state.retryTimer);
-  }
+  cancelRetryTimer(state);
+  const waitMs = clampRetryAfterMs(delayMs);
   state.retryTimer = setTimeout(() => {
     state.retryTimer = null;
     onRetry();
-  }, delayMs);
+  }, waitMs);
 }
 
-type AudioUrlFetchUiHandler = {
-  onSuccess: (url: string) => void;
-  onFailure: (payload: {
-    message: string;
-    errorCode: AudioUrlErrorCode;
-    isFinal: boolean;
-    shouldLog: boolean;
-  }) => void;
-  onLoading: (loading: boolean) => void;
-};
-
-const uiHandlers = new Map<string, AudioUrlFetchUiHandler>();
+export function cancelAudioUrlFetchRetry(audioId: string): void {
+  const state = stateByAudioId.get(audioId);
+  if (!state) {
+    return;
+  }
+  cancelRetryTimer(state);
+}
 
 export function registerAudioUrlFetchUiHandler(audioId: string, handler: AudioUrlFetchUiHandler): () => void {
-  uiHandlers.set(audioId, handler);
+  let handlers = uiHandlers.get(audioId);
+  if (!handlers) {
+    handlers = new Set();
+    uiHandlers.set(audioId, handlers);
+  }
+  handlers.add(handler);
   return () => {
-    if (uiHandlers.get(audioId) === handler) {
+    const current = uiHandlers.get(audioId);
+    if (!current) {
+      return;
+    }
+    current.delete(handler);
+    if (current.size === 0) {
       uiHandlers.delete(audioId);
+      cancelAudioUrlFetchRetry(audioId);
     }
   };
 }
 
-export function getAudioUrlFetchUiHandler(audioId: string): AudioUrlFetchUiHandler | undefined {
-  return uiHandlers.get(audioId);
+export function forEachAudioUrlFetchUiHandler(
+  audioId: string,
+  fn: (handler: AudioUrlFetchUiHandler) => void
+): void {
+  const handlers = uiHandlers.get(audioId);
+  if (!handlers) {
+    return;
+  }
+  for (const handler of [...handlers]) {
+    fn(handler);
+  }
+}
+
+export function getAudioUrlFetchUiHandlerCount(audioId: string): number {
+  return uiHandlers.get(audioId)?.size ?? 0;
+}
+
+export function getAudioUrlFetchGuardEntryCount(): number {
+  return stateByAudioId.size;
+}
+
+export function hasAudioUrlFetchGuard(audioId: string): boolean {
+  return stateByAudioId.has(audioId);
 }

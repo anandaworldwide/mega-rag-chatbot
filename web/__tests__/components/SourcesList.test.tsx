@@ -33,8 +33,8 @@ jest.mock("@/utils/client/analytics", () => ({
 
 jest.mock("@/components/AudioPlayer", () => {
   return {
-    AudioPlayer: jest.fn().mockImplementation(({ src, startTime }) => (
-      <div data-testid="audio-player">
+    AudioPlayer: jest.fn().mockImplementation(({ src, startTime, audioId }) => (
+      <div data-testid="audio-player" data-audio-id={audioId}>
         Audio: {src} | Start: {startTime}s
       </div>
     )),
@@ -355,6 +355,64 @@ describe("SourcesList", () => {
 
     // Just verify the event was logged since JSDOM doesn't fully simulate details/summary behavior
     expect(analyticsModule.logEvent).toHaveBeenCalledWith("expand_all_sources", "UI", "accordion");
+  });
+
+  it("gives distinct retry keys to distinct files when file_hash is missing", () => {
+    const first: Document<DocMetadata> = {
+      pageContent: "one",
+      metadata: {
+        title: "Talk A",
+        type: "audio",
+        library: "treasures",
+        filename: "talk-a.mp3",
+      },
+    };
+    const second: Document<DocMetadata> = {
+      pageContent: "two",
+      metadata: {
+        title: "Talk B",
+        type: "audio",
+        library: "treasures",
+        filename: "talk-b.mp3",
+      },
+    };
+
+    render(<SourcesList sources={[first, second]} />);
+    fireEvent.click(screen.getByText("(expand all)"));
+
+    const players = screen.getAllByTestId("audio-player");
+    expect(players).toHaveLength(2);
+    expect(players[0]).toHaveAttribute("data-audio-id", "audio:treasures:talk-a.mp3");
+    expect(players[1]).toHaveAttribute("data-audio-id", "audio:treasures:talk-b.mp3");
+  });
+
+  it("shares a retry key for two citations of the same file", () => {
+    const first: Document<DocMetadata> = {
+      pageContent: "chunk one",
+      metadata: {
+        title: "Talk A",
+        type: "audio",
+        library: "treasures",
+        filename: "talk-a.mp3",
+      },
+    };
+    const second: Document<DocMetadata> = {
+      pageContent: "chunk two",
+      metadata: {
+        title: "Talk A later",
+        type: "audio",
+        library: "treasures",
+        filename: "talk-a.mp3",
+      },
+    };
+
+    render(<SourcesList sources={[first, second]} />);
+    fireEvent.click(screen.getByText("(expand all)"));
+
+    const players = screen.getAllByTestId("audio-player");
+    expect(players).toHaveLength(2);
+    expect(players[0].getAttribute("data-audio-id")).toBe(players[1].getAttribute("data-audio-id"));
+    expect(players[0]).toHaveAttribute("data-audio-id", "audio:treasures:talk-a.mp3");
   });
 
   it('collapses all sources when "Collapse all" is clicked', () => {

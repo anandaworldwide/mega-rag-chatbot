@@ -96,7 +96,7 @@ describe("AudioPlayer URL fetch retry", () => {
     clearAudioUrlFetchGuard();
   });
 
-  it("calls fetch once after a 404 and does not fetch again on later ticks", async () => {
+  it("does not retry after a 404", async () => {
     const fetchMock = jest.fn().mockResolvedValue(mockFetchResponse(404, { message: "Audio file not found" }));
     global.fetch = fetchMock as unknown as typeof fetch;
 
@@ -104,13 +104,46 @@ describe("AudioPlayer URL fetch retry", () => {
     try {
       await flushTicks();
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(screen.getByText(/Audio file not found/)).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent(/Audio file not found/);
+      await flushMs(4000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(errorEventCalls()).toHaveLength(1);
     } finally {
       view.unmount();
     }
   });
 
-  it("calls fetch once after a 429 and does not fetch again on later ticks", async () => {
+  it("does not retry after a 401", async () => {
+    const fetchMock = jest.fn().mockResolvedValue(mockFetchResponse(401, { message: "Authentication required" }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const view = renderPlayer("audio-no-retry-401");
+    try {
+      await flushTicks();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await flushMs(4000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("does not retry after a 403", async () => {
+    const fetchMock = jest.fn().mockResolvedValue(mockFetchResponse(403, { message: "Access denied" }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const view = renderPlayer("audio-no-retry-403");
+    try {
+      await flushTicks();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await flushMs(4000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("shows a 429 error and does not fetch again before the retry delay", async () => {
     const fetchMock = jest.fn().mockResolvedValue(mockFetchResponse(429, { error: "Too many requests" }));
     global.fetch = fetchMock as unknown as typeof fetch;
 
@@ -205,7 +238,7 @@ describe("AudioPlayer URL fetch retry", () => {
       await flushMs(4000);
       expect(fetchMock).toHaveBeenCalledTimes(3);
       expect(errorEventCalls()).toHaveLength(1);
-      expect(screen.getByText(/Audio access error/)).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent(/Audio access error/);
     } finally {
       second.unmount();
     }
@@ -226,6 +259,52 @@ describe("AudioPlayer URL fetch retry", () => {
       expect(errorEventCalls()).toEqual([
         ["audio_url_fetch_error", "Error", `audio-code-${status}`, undefined, { error_code: errorCode }],
       ]);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("does not send an analytics event before the final failure", async () => {
+    const fetchMock = jest.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const view = renderPlayer("audio-no-early-event");
+    try {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(errorEventCalls()).toHaveLength(0);
+
+      await flushMs(600);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(errorEventCalls()).toHaveLength(0);
+
+      await flushMs(4000);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(errorEventCalls()).toHaveLength(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("delivers the final failure to every mounted player for the same key", async () => {
+    const fetchMock = jest.fn().mockResolvedValue(mockFetchResponse(401, { message: "Authentication required" }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const view = render(
+      <>
+        <AudioPlayer src="missing-talk.mp3" startTime={0} audioId="audio-shared-key" library="treasures" />
+        <AudioPlayer src="missing-talk.mp3" startTime={10} audioId="audio-shared-key" library="treasures" />
+      </>
+    );
+    try {
+      await flushTicks();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(screen.getAllByRole("alert")).toHaveLength(2);
+      expect(screen.getAllByRole("alert")[0]).toHaveTextContent(/Authentication required/);
+      expect(screen.getAllByRole("alert")[1]).toHaveTextContent(/Authentication required/);
     } finally {
       view.unmount();
     }
@@ -279,7 +358,31 @@ describe("AudioPlayer URL fetch retry", () => {
       await flushMs(4000);
       const link = screen.getByRole("link", { name: "Open source" });
       expect(link).toHaveAttribute("href", "https://example.com/original-talk");
-      expect(screen.getByText(/Audio access error/)).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent(/Audio access error/);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("does not render a source link for an unsafe href", async () => {
+    const fetchMock = jest.fn().mockResolvedValue(mockFetchResponse(401, { message: "Authentication required" }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+    const sourceDoc: Document<DocMetadata> = {
+      pageContent: "",
+      metadata: {
+        title: "Talk",
+        type: "audio",
+        library: "treasures",
+        filename: "missing-talk.mp3",
+        source: "javascript:alert(1)",
+      },
+    };
+
+    const view = renderPlayer("audio-unsafe-link", { sourceDoc });
+    try {
+      await flushTicks();
+      expect(screen.getByRole("alert")).toHaveTextContent(/Audio access error/);
+      expect(screen.queryByRole("link", { name: "Open source" })).not.toBeInTheDocument();
     } finally {
       view.unmount();
     }
@@ -292,7 +395,7 @@ describe("AudioPlayer URL fetch retry", () => {
     const view = renderPlayer("audio-link-none");
     try {
       await flushMs(4000);
-      expect(screen.getByText(/Audio access error/)).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent(/Audio access error/);
       expect(screen.queryByRole("link", { name: "Open source" })).not.toBeInTheDocument();
     } finally {
       view.unmount();

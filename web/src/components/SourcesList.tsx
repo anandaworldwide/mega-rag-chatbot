@@ -31,7 +31,8 @@ import { DocMetadata } from "@/types/DocMetadata";
 import { SiteConfig } from "@/types/siteConfig";
 import { getOrCreateUUID } from "@/utils/client/uuid";
 import { getToken } from "@/utils/client/tokenManager";
-import { generateSourceId, generateSourceDeepLink } from "@/utils/client/sourceUtils";
+import { generateSourceId, generateSourceDeepLink, toSafeHttpHref } from "@/utils/client/sourceUtils";
+import { buildAudioUrlFetchKey } from "@/utils/client/audioUrlFetchGuard";
 import { transformYouTubeUrl } from "@/utils/client/youtubeUtils";
 import { formatRetrievalScore, getRetrievalScore } from "@/utils/client/retrievalScoreUtils";
 import { TitleScopeSelection } from "@/types/titleScope";
@@ -241,10 +242,16 @@ const SourcesList: React.FC<SourcesListProps> = ({
   const renderAudioPlayer = useCallback(
     (doc: Document<DocMetadata>, index: number, isExpanded: boolean) => {
       if (doc.metadata.type === "audio" && doc.metadata.filename) {
-        // Include docId in key to ensure fresh AudioPlayer instances per conversation
-        // This prevents state persistence (playback position, loading state, etc.) across conversations
-        const audioId = `audio_${doc.metadata.file_hash}_${index}`;
-        const uniqueKey = docId ? `${audioId}_${docId}` : audioId;
+        // Retry key is library + filename (audio ingestion does not write file_hash).
+        // React key still includes index so two citations of the same file stay distinct.
+        const fetchKey = buildAudioUrlFetchKey({
+          library: doc.metadata.library,
+          filename: doc.metadata.filename,
+          source: doc.metadata.source,
+          url: doc.metadata.url,
+        });
+        const audioId = fetchKey ?? `audio:instance:${docId ?? "local"}:${index}`;
+        const uniqueKey = `${audioId}:${index}:${docId ?? "local"}`;
         return (
           <div className="pt-1 pb-2">
             <AudioPlayer
@@ -425,10 +432,9 @@ const SourcesList: React.FC<SourcesListProps> = ({
       }
       logEvent("click_source", "UI", source);
 
-      // Ensure the URL has a protocol to prevent relative path issues
-      let fullUrl = source;
-      if (source && !source.startsWith("http://") && !source.startsWith("https://")) {
-        fullUrl = `https://${source}`;
+      const fullUrl = toSafeHttpHref(source);
+      if (!fullUrl) {
+        return;
       }
 
       window.open(fullUrl, "_blank", "noopener,noreferrer"); // Open link manually

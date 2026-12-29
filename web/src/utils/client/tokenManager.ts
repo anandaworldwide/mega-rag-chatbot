@@ -5,6 +5,7 @@ import {
   syncUuidFromSignedCookie,
   VISITOR_TOKEN_HEADER,
 } from "@/utils/client/uuid";
+import { resetAudioUrlStateOnAuthChange } from "@/utils/client/audioUrlFetchGuard";
 
 /**
  * Token Manager
@@ -36,6 +37,19 @@ interface TokenData {
 
 // We keep the token in memory to avoid exposing it in localStorage
 let tokenData: TokenData | null = null;
+
+function isAuthenticatedToken(token: string | null | undefined): boolean {
+  return !!token && !isPlaceholderToken(token);
+}
+
+function assignTokenData(next: TokenData | null): void {
+  const prevAuth = isAuthenticatedToken(tokenData?.token);
+  tokenData = next;
+  const nextAuth = isAuthenticatedToken(next?.token);
+  if (next === null || prevAuth !== nextAuth) {
+    resetAudioUrlStateOnAuthChange();
+  }
+}
 // Dedupe concurrent token fetches across the app
 let inflightFetchPromise: Promise<string | null> | null = null;
 
@@ -164,7 +178,7 @@ async function fetchNewToken(): Promise<string | null> {
         (window.location.pathname === "/login" || (window.location.pathname === "/magic-login" && !hasAnyAuthCookie()))
       ) {
         console.log("No authentication on login page - this is expected");
-        tokenData = null;
+        assignTokenData(null);
         return null;
       }
 
@@ -173,7 +187,7 @@ async function fetchNewToken(): Promise<string | null> {
         // Public share/answer pages stay reachable; do not cache a fake token.
         if (isPublicShareOrAnswerPath(path)) {
           console.log("Public page 401 for web-token – no token available");
-          tokenData = null;
+          assignTokenData(null);
           return null;
         }
 
@@ -213,10 +227,10 @@ async function fetchNewToken(): Promise<string | null> {
     }
 
     // Store token with expiration time
-    tokenData = {
+    assignTokenData({
       token,
       expiresAt: parseJwtExpiration(token),
-    };
+    });
     syncUuidFromTokenPayload(token);
     syncUuidFromSignedCookie();
 
@@ -231,7 +245,7 @@ async function fetchNewToken(): Promise<string | null> {
     // After magic login succeeds we have cookies, so a real fetch is required.
     if (window.location.pathname === "/login" || (window.location.pathname === "/magic-login" && !hasAnyAuthCookie())) {
       console.log("Token fetch failed on login page, no token available");
-      tokenData = null;
+      assignTokenData(null);
       return null;
     }
 
@@ -260,7 +274,7 @@ export async function initializeTokenManager(): Promise<string | null> {
   if (!tokenData && hasAuthCookies) {
     console.log("Browser session restoration detected - forcing fresh token fetch");
     // Clear any stale state
-    tokenData = null;
+    assignTokenData(null);
     inflightFetchPromise = null;
   }
 
@@ -404,7 +418,7 @@ async function isSessionRevokedResponse(response: Response): Promise<boolean> {
 }
 
 async function handleSessionRevoked(): Promise<Response> {
-  tokenData = null;
+  assignTokenData(null);
   try {
     await fetch("/api/logout", { method: "POST", credentials: "include" });
   } catch {
@@ -445,7 +459,7 @@ async function fetchWithRetry(url: string, options?: RequestInit, retryCount = 0
       console.log(`Auth failed on attempt ${retryCount + 1}, refreshing token...`);
 
       // Force token refresh by invalidating the current one
-      tokenData = null;
+      assignTokenData(null);
 
       // Retry with a new token
       return fetchWithRetry(url, options, retryCount + 1);
