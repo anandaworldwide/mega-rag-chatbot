@@ -162,7 +162,6 @@
       "links": []
     },
     "queriesPerUserPerDay": 200,
-    "enableAnswerFeedbackPrompt": true,
     "showSourceCountSelector": true,
     "enableWhatsNew": true,
     "enableApplySuggestions": true,

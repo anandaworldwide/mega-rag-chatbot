@@ -98,7 +98,7 @@ function fingerprint(config: SiteConfig) {
     enableGeoAwareness: config.enableGeoAwareness === true,
     enableGeographicLocationCheck: config.enableGeographicLocationCheck === true,
     enableRetrievalTools: config.enableRetrievalTools === true,
-    enableAnswerFeedbackPrompt: config.enableAnswerFeedbackPrompt === true,
+    downvoteFeedbackHint: config.downvoteFeedbackHint ?? "",
     hideSources: config.hideSources === true,
     modelName: config.modelName ?? null,
     queriesPerUserPerDay: config.queriesPerUserPerDay,
