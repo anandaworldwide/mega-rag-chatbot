@@ -197,6 +197,11 @@
         }
       }
     },
+    "accessRequestReminders": {
+      "firstDelayHours": 24,
+      "secondDelayHours": 72,
+      "maxCount": 2
+    },
     "happyPathCheck": {
       "enabled": true,
       "requesterName": "Automated Test Luca Happy Path Check",
@@ -341,6 +346,11 @@
           "required": true
         }
       }
+    },
+    "accessRequestReminders": {
+      "firstDelayHours": 24,
+      "secondDelayHours": 72,
+      "maxCount": 2
     }
   },
   "crystal": {
@@ -414,6 +424,11 @@
     "requireLogin": true,
     "allowTemporarySessions": true,
     "allowAllAnswersPage": true,
+    "accessRequestReminders": {
+      "firstDelayHours": 24,
+      "secondDelayHours": 72,
+      "maxCount": 2
+    },
     "header": {
       "logo": "photo-logo.png",
       "navItems": [{ "label": "Home", "path": "/" }]

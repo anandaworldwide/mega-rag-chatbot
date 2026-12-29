@@ -52,12 +52,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const siteId = siteConfig?.siteId || process.env.SITE_ID || "default";
     const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "https://ananda.org";
 
-    // Only process login-required sites (they have user accounts)
-    // Use the requireLogin flag from site config instead of hardcoded site IDs
-    if (!siteConfig?.requireLogin) {
-      console.log(`📊 Skipping re-engagement emails for site ${siteId} (requireLogin is false in config)`);
+    if (!siteConfig?.enableReengagementEmails || !siteConfig?.requireLogin) {
+      console.log(
+        `📊 Skipping re-engagement emails for site ${siteId} (enableReengagementEmails: ${siteConfig?.enableReengagementEmails}, requireLogin: ${siteConfig?.requireLogin})`
+      );
       return res.status(200).json({
-        message: `Site ${siteId} does not require login - skipping re-engagement emails`,
+        message: `Site ${siteId} does not have re-engagement emails enabled or does not require login`,
         processed: 0,
         sent: 0,
         errors: 0,

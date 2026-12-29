@@ -70,6 +70,32 @@ export function daysSince(
 }
 
 /**
+ * Calculates elapsed hours since a given timestamp (fractional).
+ *
+ * @param timestamp - Firestore Timestamp, Date, or null/undefined
+ * @param referenceTime - Optional reference time (defaults to now), useful for testing
+ * @returns Hours since the timestamp, or 0 if timestamp is invalid
+ */
+export function hoursSince(
+  timestamp: firebase.firestore.Timestamp | Date | null | undefined,
+  referenceTime?: number
+): number {
+  const timestampMs = getTimestampMillis(timestamp);
+  if (timestampMs === null) {
+    return 0;
+  }
+
+  const now = referenceTime ?? Date.now();
+  const diffMs = now - timestampMs;
+
+  if (diffMs < 0) {
+    return 0;
+  }
+
+  return diffMs / (1000 * 60 * 60);
+}
+
+/**
  * Checks if a timestamp falls within a specific day range (inclusive)
  *
  * @param timestamp - Firestore Timestamp, Date, or null/undefined

@@ -102,6 +102,11 @@ When `enableAutoAuthorScope` is enabled:
   Pinecone author names plus explicit `author_mappings.json` variants. It does not auto-derive first names or surnames.
   Manual `authorAliases` in config still override generated tokens. The index refreshes weekly via GitHub Actions
   (`.github/workflows/library-stats.yml` running `bin/vector_db_stats.py --site ananda --env prod --write-firestore`).
+- `accessRequestReminders`: Optional reminder schedule for pending access-request emails. Site config only.
+  No environment variable. `firstDelayHours` is the wait before reminder 1 (default 24). `secondDelayHours`
+  is the wait before reminder 2 (default 72). `maxCount` is the cap on reminders (default 2). Reminder 1
+  goes to the assigned admin. Reminder 2 goes to the assigned admin and copies site superusers. After
+  `maxCount` the job stops. Login-required sites inherit the defaults when this object is absent.
 - `accessControl`: Optional site-specific access hierarchy. When enabled, `levels` defines numeric access values,
   `defaultLevel` defines public/default access, `superuserLevel` defines the highest local role level, and
   `salesforceOnlyLevels` can reserve levels for Salesforce-derived access.

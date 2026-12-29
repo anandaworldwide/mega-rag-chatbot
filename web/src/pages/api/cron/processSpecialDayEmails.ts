@@ -54,11 +54,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const siteId = siteConfig?.siteId || process.env.SITE_ID || "default";
     const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "https://ananda.org";
 
-    // Only process login-required sites (they have user accounts)
-    if (!siteConfig?.requireLogin) {
-      console.log(`📊 Skipping special day emails for site ${siteId} (requireLogin is false in config)`);
+    if (!siteConfig?.enableSpecialDayEmails || !siteConfig?.requireLogin) {
+      console.log(
+        `📊 Skipping special day emails for site ${siteId} (enableSpecialDayEmails: ${siteConfig?.enableSpecialDayEmails}, requireLogin: ${siteConfig?.requireLogin})`
+      );
       return res.status(200).json({
-        message: `Site ${siteId} does not require login - skipping special day emails`,
+        message: `Site ${siteId} does not have special day emails enabled or does not require login`,
         processed: 0,
         sent: 0,
         errors: 0,
