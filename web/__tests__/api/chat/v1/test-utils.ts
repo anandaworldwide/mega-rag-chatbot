@@ -66,12 +66,6 @@ export const mockSiteConfig: SiteConfig = {
 export const mockFirebase = {
   collection: jest.fn().mockReturnValue({
     add: jest.fn().mockResolvedValue({ id: 'test-id' }),
-    doc: jest.fn((docId?: string) => ({
-      id: docId || 'test-id',
-      set: jest.fn().mockResolvedValue(undefined),
-      get: jest.fn().mockResolvedValue({ exists: false, data: () => undefined }),
-      update: jest.fn().mockResolvedValue(undefined),
-    })),
   }),
 };
 

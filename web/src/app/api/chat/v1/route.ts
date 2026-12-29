@@ -42,9 +42,7 @@
 // TODO: wrap this in apiMiddleware
 //
 import { NextRequest, NextResponse } from "next/server";
-import { keepFunctionAlive, scheduleAfterResponse } from "@/utils/server/afterResponse";
-import { startEarlyGeoIntent } from "@/utils/server/geoIntentCheck";
-import { isDraftingOrTranslationQuery } from "@/utils/server/draftingIntentDetector";
+import { scheduleAfterResponse } from "@/utils/server/afterResponse";
 import { canEmitModelOutput, type ChatSecurityStep } from "@/utils/server/chatSecurityGate";
 import { resolveSitePromptCacheKey } from "@/utils/server/sitePromptCacheKey";
 import { Document } from "@langchain/core/documents";
@@ -593,35 +591,42 @@ async function saveOrUpdateDocument(
   try {
     const answerRef = db.collection(getAnswersCollectionName());
     if (docId) {
-      await firestoreSet(
-        answerRef.doc(docId),
-        dataToSave,
-        { merge: true },
-        "chat document creation",
-        `question: ${sanitizeForLogging(displayQuestion, 50)}`
-      );
-      return docId;
+      // Update existing document
+      try {
+        await firestoreSet(
+          answerRef.doc(docId),
+          dataToSave,
+          { merge: true },
+          "chat document update",
+          `docId: ${docId}, question: ${sanitizeForLogging(displayQuestion, 50)}`
+        );
+        return docId;
+      } catch (_updateError) {
+        // Fall through to creation as a fallback
+        docId = null; // Force creation path below
+      }
     }
 
-    const newDocRef = await firestoreAdd(
-      answerRef,
-      dataToSave,
-      "chat document creation",
-      `question: ${sanitizeForLogging(displayQuestion, 50)}`
-    );
-    return newDocRef.id;
-  } catch (error) {
-    console.error("Document save failed:", error);
-    return null;
-  }
-}
+    if (!docId) {
+      // Create new document if docId was not provided or creation failed initially
+      try {
+        const newDocRef = await firestoreAdd(
+          answerRef,
+          dataToSave,
+          "chat document creation",
+          `question: ${sanitizeForLogging(displayQuestion, 50)}`
+        );
+        return newDocRef.id;
+      } catch (_createError) {
+        return null;
+      }
+    }
 
-function allocateAnswersDocumentId(): string | null {
-  if (!db) {
+    // This should never be reached, but just in case
+    return docId || null;
+  } catch (_error) {
     return null;
   }
-  const docRef = db.collection(getAnswersCollectionName()).doc();
-  return typeof docRef.id === "string" && docRef.id ? docRef.id : null;
 }
 
 function sanitizeSuggestionsForFirestore(suggestions: TypedSuggestion[]): Record<string, unknown>[] {
@@ -980,7 +985,6 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
       let titleGenerationPromise: Promise<string | null> | undefined;
       let requestStatus: "success" | "error" = "success";
       let persistAfterClose: (() => Promise<void>) | null = null;
-      let documentSavePromise: Promise<string | null> | null = null;
 
       const sendData = (data: StreamingResponseData) => {
         if (!isControllerClosed) {
@@ -1079,14 +1083,6 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
           controller.close();
           return;
         }
-        const pendingGeoIntent = startEarlyGeoIntent({
-          question: sanitizedInput.question,
-          siteId: siteConfig.siteId || process.env.SITE_ID || "unknown",
-          siteConfig,
-          isDraftingQuery: isDraftingOrTranslationQuery(sanitizedInput.question),
-          geoToolsAvailable: Boolean(siteConfig.enableGeoAwareness),
-          timingMetrics: timingMetrics as unknown as Record<string, unknown>,
-        });
         const resolvedTitleScope = await spans.measure("titleScope", async () => {
           const selection = await resolveTitleScopeSelection(siteConfig.siteId, sanitizedInput.titleScope);
           if (siteConfig.enableTitleScopeSelection && selection) {
@@ -1196,7 +1192,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
               resolvedTitleScope.selection?.displayTitle,
               effectiveAccess.level,
               promptCacheKey,
-              { streamFollowUp: sanitizedInput.streamFollowUp, pendingGeoIntent }
+              { streamFollowUp: sanitizedInput.streamFollowUp }
             )
           );
         // --- End of Encapsulated Call ---
@@ -1210,10 +1206,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
 
         // Keep the stream open until docId and suggestions are sent. Do not wait
         // for first byte: tokens and done already went to the client.
-        // Allocate the Firestore id before the save so the client receives docId
-        // without waiting for the write.
         let savedDocIdForAfter: string | null = null;
-        let suggestionsForPatch: TypedSuggestion[] = [];
         try {
           if (sanitizedInput.temporarySession) {
             const suggestions = await suggestionsPromise;
@@ -1221,52 +1214,46 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
               sendData({ suggestions });
             }
           } else {
-            const allocatedDocId = allocateAnswersDocumentId();
+            timingMetrics.documentSaveStart = Date.now();
             const finalConversationId = conversationId || sanitizedInput.convId || uuidv4();
             const titleScopeForPersistence = buildTitleScopeForPersistence(
               resolvedTitleScope.selection,
               sanitizedInput.titleScope
             );
-            if (allocatedDocId) {
-              sendData({ docId: allocatedDocId });
-              savedDocIdForAfter = allocatedDocId;
-              timingMetrics.documentSaveStart = Date.now();
-              documentSavePromise = saveOrUpdateDocument(
-                allocatedDocId,
-                displayQuestion,
-                fullResponse,
-                finalDocs,
-                sanitizedInput.collection || "whole_library",
-                sanitizedInput.mediaTypes,
-                sanitizedInput.selectedLibraries,
-                sourceCount,
-                titleScopeForPersistence,
-                sanitizedInput.history || [],
-                clientIP,
-                restatedQuestion,
-                persistUuid,
-                finalConversationId,
-                undefined,
-                model,
-                temperature,
-                isLocationQuery
-              )
-                .then((savedDocId) => {
-                  timingMetrics.documentSaveComplete = Date.now();
-                  return savedDocId;
-                })
-                .catch((saveError) => {
-                  timingMetrics.documentSaveComplete = Date.now();
-                  console.error("Document save failed:", saveError);
-                  return null;
-                });
-              keepFunctionAlive(documentSavePromise);
-            }
-            const suggestions = await suggestionsPromise;
-            suggestionsForPatch = suggestions;
-            if (allocatedDocId && suggestions.length > 0) {
+            const savePromise = saveOrUpdateDocument(
+              null,
+              displayQuestion,
+              fullResponse,
+              finalDocs,
+              sanitizedInput.collection || "whole_library",
+              sanitizedInput.mediaTypes,
+              sanitizedInput.selectedLibraries,
+              sourceCount,
+              titleScopeForPersistence,
+              sanitizedInput.history || [],
+              clientIP,
+              restatedQuestion,
+              persistUuid,
+              finalConversationId,
+              undefined,
+              model,
+              temperature,
+              isLocationQuery
+            ).then((savedDocId) => {
+              if (savedDocId) {
+                sendData({ docId: savedDocId });
+              }
+              return savedDocId;
+            });
+            const [savedDocId, suggestions] = await Promise.all([savePromise, suggestionsPromise]);
+            savedDocIdForAfter = savedDocId;
+            if (savedDocId && suggestions.length > 0) {
               sendData({ suggestions });
+              void patchDocumentSuggestions(savedDocId, suggestions).catch((patchError) => {
+                console.error("Failed to patch suggestions onto saved document:", patchError);
+              });
             }
+            timingMetrics.documentSaveComplete = Date.now();
           }
         } catch (saveError) {
           timingMetrics.documentSaveComplete = Date.now();
@@ -1274,21 +1261,10 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
         }
 
         persistAfterClose = async () => {
-          let savedDocId = savedDocIdForAfter;
-          if (documentSavePromise) {
-            savedDocId = await documentSavePromise;
-          }
-          if (!savedDocId) {
+          if (!savedDocIdForAfter) {
             return;
           }
           try {
-            if (suggestionsForPatch.length > 0) {
-              try {
-                await patchDocumentSuggestions(savedDocId, suggestionsForPatch);
-              } catch (patchError) {
-                console.error("Failed to patch suggestions onto saved document:", patchError);
-              }
-            }
             if (persistUuid) {
               try {
                 await Promise.race([
@@ -1308,16 +1284,16 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
               try {
                 const generatedTitle = await titleGenerationPromise;
                 if (generatedTitle && db) {
-                  const docRef = db.collection(getAnswersCollectionName()).doc(savedDocId);
+                  const docRef = db.collection(getAnswersCollectionName()).doc(savedDocIdForAfter);
                   await firestoreUpdate(
                     docRef,
                     { title: generatedTitle },
                     "title generation update",
-                    `docId: ${savedDocId}, title: ${generatedTitle}`
+                    `docId: ${savedDocIdForAfter}, title: ${generatedTitle}`
                   );
                 }
               } catch (titleUpdateError) {
-                console.error(`After-response title update failed for ${savedDocId}:`, titleUpdateError);
+                console.error(`After-response title update failed for ${savedDocIdForAfter}:`, titleUpdateError);
               }
             }
           } catch (afterError) {

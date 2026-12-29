@@ -1,10 +1,6 @@
 /** @jest-environment node */
 
-import {
-  keepFunctionAlive,
-  scheduleAfterResponse,
-  setAfterResponseSchedulerForTests,
-} from "@/utils/server/afterResponse";
+import { scheduleAfterResponse, setAfterResponseSchedulerForTests } from "@/utils/server/afterResponse";
 
 describe("scheduleAfterResponse", () => {
   afterEach(() => {
@@ -52,31 +48,5 @@ describe("scheduleAfterResponse", () => {
     } finally {
       console.error = originalError;
     }
-  });
-
-  test("keepFunctionAlive registers work without blocking the caller", async () => {
-    const order: string[] = [];
-    let scheduled: (() => Promise<void>) | null = null;
-    setAfterResponseSchedulerForTests((task) => {
-      scheduled = task;
-    });
-
-    let resolveSave: (() => void) | undefined;
-    const save = new Promise<void>((resolve) => {
-      resolveSave = resolve;
-    });
-    save.then(() => {
-      order.push("save");
-    });
-
-    order.push("done");
-    keepFunctionAlive(save);
-    order.push("close");
-
-    expect(order).toEqual(["done", "close"]);
-    expect(scheduled).toBeTruthy();
-    resolveSave!();
-    await scheduled!();
-    expect(order).toEqual(["done", "close", "save"]);
   });
 });

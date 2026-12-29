@@ -20,12 +20,6 @@ jest.mock("@/services/firebase", () => ({
   db: {
     collection: jest.fn().mockReturnValue({
       add: jest.fn().mockResolvedValue({ id: "test-id" }),
-      doc: jest.fn((docId?: string) => ({
-        id: docId || "test-id",
-        set: jest.fn().mockResolvedValue(undefined),
-        get: jest.fn().mockResolvedValue({ exists: false, data: () => undefined }),
-        update: jest.fn().mockResolvedValue(undefined),
-      })),
     }),
   },
 }));

@@ -12,8 +12,7 @@ jest.mock("firebase-admin", () => {
   const firestore = () => ({
     collection: jest.fn(() => ({
       add: jest.fn().mockResolvedValue({ id: "mock-id" }),
-      doc: jest.fn((docId?: string) => ({
-        id: docId || "mock-id",
+      doc: jest.fn(() => ({
         set: jest.fn().mockResolvedValue(undefined),
         get: jest.fn().mockResolvedValue({ exists: false, data: () => undefined }),
         update: jest.fn().mockResolvedValue(undefined),
@@ -36,8 +35,7 @@ jest.mock("@/services/firebase", () => ({
   db: {
     collection: jest.fn(() => ({
       add: jest.fn().mockResolvedValue({ id: "mock-id" }),
-      doc: jest.fn((docId?: string) => ({
-        id: docId || "mock-id",
+      doc: jest.fn(() => ({
         set: jest.fn().mockResolvedValue(undefined),
         get: jest.fn().mockResolvedValue({ exists: false, data: () => undefined }),
         update: jest.fn().mockResolvedValue(undefined),
