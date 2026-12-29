@@ -7,7 +7,8 @@ routed into draft action items without requiring one-by-one manual triage.
 
 ## What Happens On A Downvote
 
-1. The user opens the downvote modal and selects a reason.
+1. The user opens the downvote modal and selects a reason. The comment field shows a short hint that comments help
+   fix search results. A site may override that hint with `downvoteFeedbackHint` in site config.
 2. Identity sharing is enabled by default, but the user can opt out and submit anonymously.
 3. The app still updates the answer document for backward compatibility.
 4. The app also writes an append-only record to the Firestore downvote feedback events collection.

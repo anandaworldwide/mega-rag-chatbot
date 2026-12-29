@@ -285,6 +285,15 @@ describe("MessageItem", () => {
     expect(screen.getByTestId("copy-button")).toBeInTheDocument();
   });
 
+  it("keeps thumbs in the action bar and does not render an extra feedback prompt", () => {
+    renderWithQueryClient(<MessageItem {...defaultProps} />);
+
+    expect(screen.getByLabelText("Upvote this answer")).toBeInTheDocument();
+    expect(screen.getByLabelText("Downvote (provide feedback)")).toBeInTheDocument();
+    expect(screen.queryByText("How did we do?")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Answer feedback" })).not.toBeInTheDocument();
+  });
+
   it("does not show a regenerate answer button", () => {
     renderWithQueryClient(<MessageItem {...defaultProps} />);
 

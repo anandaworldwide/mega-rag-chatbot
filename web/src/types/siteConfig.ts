@@ -1,3 +1,6 @@
+/** Default line next to the downvote comment field. Sites may override in config.json. */
+export const DEFAULT_DOWNVOTE_FEEDBACK_HINT = "Your comments help us fix search results.";
+
 export interface HeaderConfig {
   logo: string;
   navItems: Array<{ label: string; path: string }>;
@@ -88,8 +91,11 @@ export interface SiteConfig {
   showVoting: boolean;
   includedLibraries?: LibraryConfigEntry[];
   enabledMediaTypes?: ("text" | "audio" | "youtube")[];
-  /** Soft "How did we do?" thumbs prompt after the first answer of a conversation */
-  enableAnswerFeedbackPrompt?: boolean;
+  /**
+   * Short line next to the downvote comment field.
+   * Default: "Your comments help us fix search results."
+   */
+  downvoteFeedbackHint?: string;
   showSourceCountSelector?: boolean;
   hideSources?: boolean;
   defaultNumSources?: number;

@@ -31,7 +31,6 @@ interface MessageItemProps {
   siteConfig: SiteConfig | null;
   handleCopyLink: (answerId: string) => void;
   handleVote?: (docId: string, isUpvote: boolean) => void;
-  hideVoteButtons?: boolean;
   lastMessageRef: React.RefObject<HTMLDivElement> | null;
   messageKey: string;
   voteError?: string | null;
@@ -50,7 +49,6 @@ interface MessageItemProps {
   activeTitleScope?: TitleScopeSelection | null;
   onFocusSourceScope?: (scope: TitleScopeSelection) => void;
   timingMetricsDisplay?: React.ReactNode; // Timing metrics to display before suggestions
-  answerFeedbackPrompt?: React.ReactNode; // Soft feedback nudge below action bar, above suggestion pills
   isAdminOrSuperuser?: boolean; // For login-required sites: whether user is admin/superuser
 }
 
@@ -68,7 +66,6 @@ const MessageItem: React.FC<MessageItemProps> = ({
   siteConfig,
   handleCopyLink,
   handleVote,
-  hideVoteButtons = false,
   lastMessageRef,
   messageKey,
   showSourcesBelow = false,
@@ -85,7 +82,6 @@ const MessageItem: React.FC<MessageItemProps> = ({
   activeTitleScope = null,
   onFocusSourceScope,
   timingMetricsDisplay,
-  answerFeedbackPrompt,
   isAdminOrSuperuser = false,
 }) => {
   const { isSudoUser } = useSudo();
@@ -123,7 +119,7 @@ const MessageItem: React.FC<MessageItemProps> = ({
   };
 
   const renderVoteButtons = (docId: string) => {
-    if (!docId || hideVoteButtons) return null;
+    if (!docId) return null;
 
     const vote = votes[docId] || 0;
 
@@ -354,7 +350,6 @@ const MessageItem: React.FC<MessageItemProps> = ({
                     </button>
 
                     {!readOnly &&
-                      !hideVoteButtons &&
                       (message.docId ? (
                         renderVoteButtons(message.docId)
                       ) : (
@@ -385,8 +380,6 @@ const MessageItem: React.FC<MessageItemProps> = ({
                 )}
               </div>
             )}
-
-            {answerFeedbackPrompt}
 
             {/* Timing metrics - display before suggestions */}
             {timingMetricsDisplay && isLastMessage && message.type === "apiMessage" && (
