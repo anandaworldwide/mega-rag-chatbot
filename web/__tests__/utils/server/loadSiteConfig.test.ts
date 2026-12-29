@@ -1,4 +1,5 @@
 import { loadSiteConfig, loadSiteConfigSync } from "../../../src/utils/server/loadSiteConfig";
+import { DEFAULT_DOWNVOTE_FEEDBACK_HINT } from "../../../src/types/siteConfig";
 
 describe("loadSiteConfig", () => {
   const originalEnv = process.env;
@@ -76,7 +77,7 @@ describe("loadSiteConfig", () => {
         allowTemporarySessions: true,
         allowAllAnswersPage: true,
         queriesPerUserPerDay: 10,
-        enableAnswerFeedbackPrompt: false,
+        downvoteFeedbackHint: DEFAULT_DOWNVOTE_FEEDBACK_HINT,
         includedLibraries: ["lib1", "lib2"],
         chatPlaceholder: "Ask a question...",
         header: {
@@ -393,6 +394,107 @@ describe("loadSiteConfig", () => {
 
       expect(config).not.toBeNull();
       expect(config?.siteId).toBe("legacy-site");
+    });
+
+    it("defaults downvoteFeedbackHint when the site omits the field", async () => {
+      process.env.SITE_CONFIG = JSON.stringify({
+        "hint-default-site": {
+          name: "Hint Default Site",
+          shortname: "Hint",
+          tagline: "Test",
+          greeting: "Hello",
+          parent_site_url: "",
+          parent_site_name: "",
+          help_url: "",
+          help_text: "",
+          collectionConfig: {},
+          libraryMappings: {},
+          enableSuggestedQueries: false,
+          enableMediaTypeSelection: false,
+          enableAuthorSelection: false,
+          welcome_popup_heading: "",
+          other_visitors_reference: "",
+          loginImage: null,
+          requireLogin: false,
+          allowTemporarySessions: true,
+          allowAllAnswersPage: true,
+          queriesPerUserPerDay: 10,
+          header: { logo: "", navItems: [] },
+          footer: { links: [] },
+        },
+      });
+
+      const config = await loadSiteConfig("hint-default-site");
+
+      expect(config?.downvoteFeedbackHint).toBe(DEFAULT_DOWNVOTE_FEEDBACK_HINT);
+    });
+
+    it("uses a site-specific downvoteFeedbackHint when provided", async () => {
+      process.env.SITE_CONFIG = JSON.stringify({
+        "hint-custom-site": {
+          name: "Hint Custom Site",
+          shortname: "Hint",
+          tagline: "Test",
+          greeting: "Hello",
+          parent_site_url: "",
+          parent_site_name: "",
+          help_url: "",
+          help_text: "",
+          collectionConfig: {},
+          libraryMappings: {},
+          enableSuggestedQueries: false,
+          enableMediaTypeSelection: false,
+          enableAuthorSelection: false,
+          welcome_popup_heading: "",
+          other_visitors_reference: "",
+          loginImage: null,
+          requireLogin: false,
+          allowTemporarySessions: true,
+          allowAllAnswersPage: true,
+          queriesPerUserPerDay: 10,
+          downvoteFeedbackHint: "Comments help us improve library search.",
+          header: { logo: "", navItems: [] },
+          footer: { links: [] },
+        },
+      });
+
+      const config = await loadSiteConfig("hint-custom-site");
+
+      expect(config?.downvoteFeedbackHint).toBe("Comments help us improve library search.");
+    });
+
+    it("falls back to the default downvoteFeedbackHint when the override is blank", async () => {
+      process.env.SITE_CONFIG = JSON.stringify({
+        "hint-blank-site": {
+          name: "Hint Blank Site",
+          shortname: "Hint",
+          tagline: "Test",
+          greeting: "Hello",
+          parent_site_url: "",
+          parent_site_name: "",
+          help_url: "",
+          help_text: "",
+          collectionConfig: {},
+          libraryMappings: {},
+          enableSuggestedQueries: false,
+          enableMediaTypeSelection: false,
+          enableAuthorSelection: false,
+          welcome_popup_heading: "",
+          other_visitors_reference: "",
+          loginImage: null,
+          requireLogin: false,
+          allowTemporarySessions: true,
+          allowAllAnswersPage: true,
+          queriesPerUserPerDay: 10,
+          downvoteFeedbackHint: "   ",
+          header: { logo: "", navItems: [] },
+          footer: { links: [] },
+        },
+      });
+
+      const config = await loadSiteConfig("hint-blank-site");
+
+      expect(config?.downvoteFeedbackHint).toBe(DEFAULT_DOWNVOTE_FEEDBACK_HINT);
     });
   });
 
