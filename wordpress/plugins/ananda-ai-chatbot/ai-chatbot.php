@@ -18,6 +18,9 @@ define('AICHATBOT_DEFAULT_DEVELOPMENT_URL', 'http://localhost:3000');
 // Define plugin version
 define('AICHATBOT_VERSION', '1.0.50');
 
+// Generic widget status text during a mid-answer retrieval round.
+define('AICHATBOT_RETRIEVING_MORE_SOURCES_STATUS_TEXT', 'Gathering additional sources...');
+
 // Function to get the API URL - prioritizing user settings
 function aichatbot_get_api_url() {
     $configured_url = get_option('aichatbot_vercel_url');
@@ -512,7 +515,8 @@ function aichatbot_frontend_script_data($vercel_url, $font_size, $window_width, 
         'ajaxUrl' => admin_url('admin-ajax.php'),
         'nonce' => aichatbot_create_chat_nonce(),
         'isSearchPage' => aichatbot_is_search_page() ? '1' : '0',
-        'version' => AICHATBOT_VERSION
+        'version' => AICHATBOT_VERSION,
+        'retrievingMoreSourcesStatusText' => AICHATBOT_RETRIEVING_MORE_SOURCES_STATUS_TEXT,
     );
 }
 

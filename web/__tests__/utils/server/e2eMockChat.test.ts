@@ -66,9 +66,16 @@ describe("e2eMockChat", () => {
     const events: Array<Record<string, unknown>> = [];
     await streamE2eMockChat((data) => {
       events.push(data as Record<string, unknown>);
-    });
+    }, { statusHoldMs: 0 });
 
+    expect(events[0]).toEqual({ status: "retrieving_more_sources" });
     const sourceEvent = events.find((event) => Array.isArray(event.sourceDocs));
+    const statusIndex = events.findIndex((event) => event.status === "retrieving_more_sources");
+    const sourceIndex = events.findIndex((event) => Array.isArray(event.sourceDocs));
+    const firstTokenIndex = events.findIndex((event) => typeof event.token === "string");
+    expect(statusIndex).toBe(0);
+    expect(sourceIndex).toBeGreaterThan(statusIndex);
+    expect(firstTokenIndex).toBeGreaterThan(sourceIndex);
     const tokenText = events
       .map((event) => (typeof event.token === "string" ? event.token : ""))
       .join("");
@@ -87,8 +94,9 @@ describe("e2eMockChat", () => {
     const events: Array<Record<string, unknown>> = [];
     await streamE2eMockChat((data) => {
       events.push(data as Record<string, unknown>);
-    });
+    }, { statusHoldMs: 0 });
 
+    expect(events[0]).toEqual({ status: "retrieving_more_sources" });
     const sourceEvent = events.find((event) => Array.isArray(event.sourceDocs));
     const tokenText = events
       .map((event) => (typeof event.token === "string" ? event.token : ""))

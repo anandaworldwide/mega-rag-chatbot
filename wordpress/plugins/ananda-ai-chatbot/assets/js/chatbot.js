@@ -125,6 +125,23 @@ if (typeof window !== "undefined") {
   window.aichatbotRenderWidgetAnswerFrame = renderWidgetAnswerFrame;
 }
 
+var GATHERING_ADDITIONAL_SOURCES_TEXT = "Gathering additional sources...";
+
+function widgetRetrievingMoreSourcesStatusText(data) {
+  if (data && typeof data.retrievingMoreSourcesStatusText === "string") {
+    var localized = data.retrievingMoreSourcesStatusText.trim();
+    if (localized) {
+      return localized;
+    }
+  }
+  return GATHERING_ADDITIONAL_SOURCES_TEXT;
+}
+
+if (typeof window !== "undefined") {
+  window.aichatbotWidgetRetrievingMoreSourcesStatusText = widgetRetrievingMoreSourcesStatusText;
+  window.aichatbotGatheringAdditionalSourcesText = GATHERING_ADDITIONAL_SOURCES_TEXT;
+}
+
 /**
  * true sends streamFollowUp. false and omitted leave the field off.
  */
@@ -1487,6 +1504,44 @@ function initChatbot() {
     messages.appendChild(typingIndicator);
     messages.scrollTop = messages.scrollHeight;
 
+    const retrievingMoreSourcesStatusText = widgetRetrievingMoreSourcesStatusText(
+      typeof aichatbotData !== "undefined" ? aichatbotData : null
+    );
+
+    function showRetrievingMoreSourcesStatus() {
+      let statusLabel = typingIndicator.querySelector(".aichatbot-status-text");
+      if (!statusLabel) {
+        statusLabel = document.createElement("span");
+        statusLabel.className = "aichatbot-status-text";
+        typingIndicator.insertBefore(statusLabel, typingSpan);
+      }
+      statusLabel.textContent = retrievingMoreSourcesStatusText;
+      typingSpan.textContent = "";
+      typingIndicator.setAttribute("role", "status");
+      typingIndicator.setAttribute("aria-live", "polite");
+      typingIndicator.setAttribute("aria-label", retrievingMoreSourcesStatusText);
+      if (!messages.contains(typingIndicator)) {
+        messages.appendChild(typingIndicator);
+      }
+      if (currentBotMessage && messages.contains(currentBotMessage)) {
+        currentBotMessage.style.display = "none";
+      }
+    }
+
+    function clearRetrievingMoreSourcesStatus() {
+      const statusLabel = typingIndicator.querySelector(".aichatbot-status-text");
+      if (statusLabel) {
+        statusLabel.remove();
+      }
+      typingSpan.textContent = ".";
+      typingIndicator.removeAttribute("role");
+      typingIndicator.removeAttribute("aria-live");
+      typingIndicator.removeAttribute("aria-label");
+      if (currentBotMessage) {
+        currentBotMessage.style.display = "";
+      }
+    }
+
     // Toggle buttons
     sendButton.style.display = "none";
     stopButton.style.display = "inline-block";
@@ -1651,6 +1706,13 @@ function initChatbot() {
                   );
                   accumulatedResponse = frameResult.accumulatedResponse;
 
+                  if (jsonData.status === "retrieving_more_sources" && !jsonData.token) {
+                    firstTokenReceived = false;
+                    showRetrievingMoreSourcesStatus();
+                  } else if (jsonData.token || jsonData.replace === true) {
+                    clearRetrievingMoreSourcesStatus();
+                  }
+
                   if (jsonData.token) {
                     // Check if we have actual visible content (not just whitespace)
                     hasContent = accumulatedResponse.trim().length > 0;
@@ -1661,7 +1723,9 @@ function initChatbot() {
                       const actualContent = accumulatedResponse.replace(/\s+/g, "").length > 0;
                       if (actualContent) {
                         // Add the bot message to DOM now that we have content
-                        messages.appendChild(currentBotMessage);
+                        if (!messages.contains(currentBotMessage)) {
+                          messages.appendChild(currentBotMessage);
+                        }
 
                         if (messages.contains(typingIndicator)) {
                           messages.removeChild(typingIndicator);
@@ -1700,6 +1764,7 @@ function initChatbot() {
 
                   // Ensure bot message is in DOM when we receive suggestions
                   if (!messages.contains(currentBotMessage)) {
+                    clearRetrievingMoreSourcesStatus();
                     messages.appendChild(currentBotMessage);
                     if (messages.contains(typingIndicator)) {
                       messages.removeChild(typingIndicator);
@@ -1713,6 +1778,7 @@ function initChatbot() {
 
                 // Handle completion
                 if (jsonData.done) {
+                  clearRetrievingMoreSourcesStatus();
                   // Make sure typing indicator is removed when done
                   if (messages.contains(typingIndicator)) {
                     messages.removeChild(typingIndicator);
@@ -1748,6 +1814,7 @@ function initChatbot() {
 
                 // Handle errors
                 if (jsonData.error) {
+                  clearRetrievingMoreSourcesStatus();
                   if (messages.contains(typingIndicator)) {
                     messages.removeChild(typingIndicator);
                   }
@@ -1858,6 +1925,7 @@ function initChatbot() {
         }
       }
     } catch (error) {
+      clearRetrievingMoreSourcesStatus();
       // Use helper function to handle error display
       handleChatError(error, messages, typingIndicator);
 
