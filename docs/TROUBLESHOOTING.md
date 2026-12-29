@@ -80,7 +80,19 @@ Verify your Pinecone index was created with the correct dimensions matching your
 
 ## Firebase / Firestore Errors
 
-The public share API needs a composite index on `prod_chatLogs` and `dev_chatLogs` for `convId` ASCENDING and `timestamp` DESCENDING.
+### Missing composite index (share API)
+
+**Problem**: The share API returns HTTP 500. The log says `The query requires an index`.
+
+**Solutions**:
+
+An admin creates the composite index in the Firebase Console of each project, or opens the link in the error log.
+Use collection `prod_chatLogs` or `dev_chatLogs`.
+Set `convId` Ascending, `timestamp` Descending, and scope Collection.
+
+Do not run `firebase deploy --only firestore:indexes` with these files as a whole.
+A project can have indexes that the files do not list.
+That deploy can delete those indexes.
 
 ### Firebase Authentication Errors
 
