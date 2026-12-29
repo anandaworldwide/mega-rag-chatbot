@@ -173,14 +173,14 @@ describe("/api/chats", () => {
   it("binds convId queries to the session uuid", async () => {
     const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
       method: "GET",
-      query: { convId: "c1", starred: "true", startAfter: "2024-01-01T00:00:00.000Z", limit: "5" },
+      query: { convId: "c1", startAfter: "2024-01-01T00:00:00.000Z", limit: "5" },
       headers: { authorization: "Bearer valid-token" },
     });
     await handler(req, res);
     expect(res.statusCode).toBe(200);
+    expect(query.where).toHaveBeenCalledTimes(2);
     expect(query.where).toHaveBeenCalledWith("uuid", "==", OWNER_UUID);
     expect(query.where).toHaveBeenCalledWith("convId", "==", "c1");
-    expect(query.where).toHaveBeenCalledWith("isStarred", "==", true);
     expect(query.startAfter).toHaveBeenCalled();
     expect(query.limit).toHaveBeenCalledWith(5);
   });

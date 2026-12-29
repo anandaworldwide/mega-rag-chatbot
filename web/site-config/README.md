@@ -38,9 +38,6 @@ settings.
 - `enableFollowUpStreaming`: Optional boolean. Default is false. When true, the web client and the
   embed widget send `streamFollowUp: true` on `/api/chat/v1`. The server then streams the follow-up
   answer. This flag lives in site config only. It has no environment variable.
-- `enableConversationStarring`: Optional boolean. Default is true. When false, the web client hides
-  star controls and does not call starring endpoints. This flag lives in site config only. It has no
-  environment variable.
 - `collapseFiltersInAdvancedDrawer`: Optional boolean. Default is false. When true, content filter
   controls sit in an Advanced drawer that starts closed. This flag lives in site config only. It has
   no environment variable.
