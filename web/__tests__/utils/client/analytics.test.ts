@@ -1,4 +1,9 @@
-import { logEvent, logSuggestionPillClick, logSuggestionPillLaneShown } from '@/utils/client/analytics';
+import {
+  logEvent,
+  logSuggestionPillClick,
+  logSuggestionPillLaneShown,
+  logWebVitalEvent,
+} from '@/utils/client/analytics';
 import { event } from 'nextjs-google-analytics';
 
 // Mock nextjs-google-analytics
@@ -121,5 +126,68 @@ describe('analytics utils', () => {
       suggestion_type: 'apply',
       pill_count: 2,
     });
+  });
+
+  it('forwards a Core Web Vital to the GA4 helper with name, value, id, rating, and navigation type', () => {
+    Object.defineProperty(process, 'env', {
+      value: { ...originalEnv, NODE_ENV: 'production' },
+      writable: true,
+    });
+
+    logWebVitalEvent({
+      id: 'v3-ttfb-1',
+      name: 'TTFB',
+      value: 412.6,
+      rating: 'good',
+      navigationType: 'navigate',
+    });
+
+    expect(event).toHaveBeenCalledWith('TTFB', {
+      category: 'Web Vitals',
+      label: 'v3-ttfb-1',
+      value: 413,
+      rating: 'good',
+      navigation_type: 'navigate',
+      nonInteraction: true,
+    });
+  });
+
+  it('sends CLS as an integer thousandths value', () => {
+    Object.defineProperty(process, 'env', {
+      value: { ...originalEnv, NODE_ENV: 'production' },
+      writable: true,
+    });
+
+    logWebVitalEvent({
+      id: 'v3-cls-1',
+      name: 'CLS',
+      value: 0.1234,
+      rating: 'needs-improvement',
+      navigationType: 'reload',
+    });
+
+    expect(event).toHaveBeenCalledWith('CLS', {
+      category: 'Web Vitals',
+      label: 'v3-cls-1',
+      value: 123,
+      rating: 'needs-improvement',
+      navigation_type: 'reload',
+      nonInteraction: true,
+    });
+  });
+
+  it('does not forward Next.js custom metrics as Web Vitals events', () => {
+    Object.defineProperty(process, 'env', {
+      value: { ...originalEnv, NODE_ENV: 'production' },
+      writable: true,
+    });
+
+    logWebVitalEvent({
+      id: 'custom-1',
+      name: 'Next.js-hydration',
+      value: 80,
+    });
+
+    expect(event).not.toHaveBeenCalled();
   });
 });
