@@ -142,7 +142,7 @@ import { BaseLanguageModel } from "@langchain/core/language_models/base";
 import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 import { Readable } from "stream";
 import { StreamingResponseData } from "@/types/StreamingResponseData";
-import { initializeLocationIntentDetector, hasLocationIntentAsync } from "@/utils/server/locationIntentDetector";
+import { startGeoIntentCheck, type GeoIntentLaunch } from "@/utils/server/geoIntentCheck";
 import {
   classifyGeographicLocation,
   isGeographicLocationCheckEnabled,
@@ -197,8 +197,7 @@ import { extractJsonArray } from "./suggestionParsing";
 import { filterSuggestionsForDiversity } from "./suggestionDiversity";
 import { AuthorScopeHint, AuthorScopeMode } from "./authorConstants";
 import { getAuthorScopeIndex } from "./authorIndex";
-import { hasByAuthorContentIntent } from "./authorMentionIntent";
-import { collectExplicitAuthorMatches, getAuthorMatchQuestion, resolveAuthorScope } from "./authorScopeResolver";
+import { getAuthorMatchQuestion, resolveAuthorScope } from "./authorScopeResolver";
 import { isDraftingOrTranslationQuery } from "./draftingIntentDetector";
 import {
   buildLibraryFilter,
@@ -210,10 +209,7 @@ import {
   type RetrievalFilterCapture,
 } from "./authorScopeRetrieval";
 import { getCondenseTemplateWithAuthorScope, invokeRephraseWithAuthorScope } from "./rephraseWithAuthorScope";
-import {
-  detectLocationIntentAfterEnglishRestatement,
-  resolveEnglishLocationAndFirstRetrievalQuery,
-} from "./englishRetrievalQuery";
+import { resolveEnglishLocationAndFirstRetrievalQuery } from "./englishRetrievalQuery";
 import {
   appendQuoteRoleGuidance,
   resolveQuoteRoleForSite,
@@ -234,14 +230,6 @@ export function isAutoAuthorScopeActive(
   selectedCollectionKey?: string
 ): boolean {
   return siteConfig?.enableAutoAuthorScope === true && selectedCollectionKey === "auto";
-}
-
-const EXPLICIT_PLACE_CUE =
-  /\b(?:near|nearby|nearest|closest|centers?|groups?|address(?:es)?)\b/i;
-const IN_PLACE_CUE = /\bin\s+[A-Z][A-Za-z]+/;
-
-function hasExplicitPlaceCue(question: string): boolean {
-  return EXPLICIT_PLACE_CUE.test(question) || IN_PLACE_CUE.test(question);
 }
 
 type BindableChatModel = {
@@ -283,20 +271,6 @@ function bindFirstAnswerTurnTools(
     return bindable.bindTools(tools, { tool_choice: GET_USER_LOCATION_TOOL_CHOICE });
   }
   return bindable.bindTools(tools);
-}
-
-/**
- * Skip geo when the question asks for content by a named author.
- * A place or topic word does not override that intent.
- */
-function shouldSkipGeoForAuthorContent(
-  question: string | undefined,
-  siteConfig?: AppSiteConfig | null
-): boolean {
-  if (!question?.trim()) {
-    return false;
-  }
-  return hasByAuthorContentIntent(question, collectExplicitAuthorMatches(question, siteConfig));
 }
 
 export { buildActiveFilterPromptData } from "./activeFilterPrompt";
@@ -732,7 +706,9 @@ export const makeChain = async (
   /** Sticky id for xAI `x-grok-conv-id` (conversation id or siteId fallback). */
   promptCacheKey?: string,
   cachedRag?: CachedRagContext,
-  onRagReady?: (ctx: CachedRagContext) => void
+  onRagReady?: (ctx: CachedRagContext) => void,
+  /** Route-started geo intent. Awaited only when geo tools bind. */
+  preAnswerGeo?: GeoIntentLaunch
 ) => {
   const { model, temperature, label, serviceTier } = modelConfig;
   let answerModel: BaseLanguageModel; // Renamed for clarity
@@ -772,16 +748,6 @@ export const makeChain = async (
   }
 
   try {
-    // Initialize location intent detector if geo-awareness is enabled
-    if (siteConfig?.enableGeoAwareness && siteId) {
-      try {
-        await initializeLocationIntentDetector(siteId);
-      } catch (error) {
-        console.warn(`⚠️ Failed to initialize location intent detector for site '${siteId}':`, error);
-        console.warn("Geo-awareness will be disabled for this session");
-      }
-    }
-
     // Rephrase model first so non-English questions can be restated in English
     // before location checks bind geo tools and skip library search.
     rephraseModel = new ChatOpenAI({
@@ -793,80 +759,30 @@ export const makeChain = async (
         : {}),
     }) as BaseLanguageModel;
 
-    if (originalQuestion) {
-      englishRetrievalQuery = await resolveEnglishLocationAndFirstRetrievalQuery(
-        rephraseModel,
-        originalQuestion
-      );
-      usedEnglishRestatement = englishRetrievalQuery !== originalQuestion;
-    }
-
-    // ✅ CONDITIONAL TOOL BINDING: Only bind geo tools if location intent is detected
-    let shouldUseGeoTools = false;
-    let locationIntentLatency = 0;
-
-    if (!isDraftingQuery && originalQuestion && siteConfig?.enableGeoAwareness && geoTools.length > 0) {
-      const intentDetectionStart = Date.now();
-      markSpanStart(timingMetrics, "geoIntent");
-      try {
-        // Author-content intent wins. Place cues enable geo only when that intent is absent.
-        shouldUseGeoTools = shouldSkipGeoForAuthorContent(originalQuestion, siteConfig)
-          ? false
-          : hasExplicitPlaceCue(originalQuestion) ||
-            (await detectLocationIntentAfterEnglishRestatement(
-              hasLocationIntentAsync,
-              originalQuestion,
-              englishRetrievalQuery
-            ));
-        locationIntentLatency = Date.now() - intentDetectionStart;
-        if (timingMetrics) {
-          timingMetrics.geoIntentMs = locationIntentLatency;
-        }
-        markSpanEnd(timingMetrics, "geoIntent");
-
-        if (shouldUseGeoTools) {
-          // 📊 COMPREHENSIVE GEO-AWARENESS LOGGING
-          console.log(`🌍 GEO-AWARENESS METRICS:`, {
-            siteId,
-            query: (englishRetrievalQuery || originalQuestion)?.substring(0, 100),
-            locationIntentDetected: shouldUseGeoTools,
-            detectionLatency: `${locationIntentLatency}ms`,
-            toolsAvailable: geoTools.length,
-            timestamp: new Date().toISOString(),
-          });
-        }
-      } catch (error) {
-        locationIntentLatency = Date.now() - intentDetectionStart;
-        if (timingMetrics) {
-          timingMetrics.geoIntentMs = locationIntentLatency;
-        }
-        markSpanEnd(timingMetrics, "geoIntent");
-        console.warn("⚠️ Error in semantic location intent detection:", error);
-        console.warn("Falling back to disabled geo-awareness");
-
-        // 🚨 ERROR LOGGING FOR GEO-AWARENESS
-        console.error(`🌍 GEO-AWARENESS ERROR:`, {
-          siteId,
-          query: (englishRetrievalQuery || originalQuestion)?.substring(0, 100),
-          error: error instanceof Error ? error.message : String(error),
-          detectionLatency: `${locationIntentLatency}ms`,
-          timestamp: new Date().toISOString(),
-        });
-
-        shouldUseGeoTools = false;
+    try {
+      if (originalQuestion) {
+        englishRetrievalQuery = await resolveEnglishLocationAndFirstRetrievalQuery(
+          rephraseModel,
+          originalQuestion
+        );
+        usedEnglishRestatement = englishRetrievalQuery !== originalQuestion;
       }
+    } finally {
+      preAnswerGeo?.setEnglishRetrievalQuery(englishRetrievalQuery || originalQuestion || "");
     }
 
-    let candidateLocationQuery = shouldUseGeoTools;
-    if (
-      candidateLocationQuery &&
-      isGeographicLocationCheckEnabled(siteConfig) &&
-      (englishRetrievalQuery || originalQuestion)
-    ) {
-      // Start the check now so it overlaps retrieval. Do not bind geo tools yet.
-      pendingLocationCheck = classifyGeographicLocation(englishRetrievalQuery || originalQuestion || "");
-      shouldUseGeoTools = false;
-    }
+    // Geo intent starts in the chat route next to Pinecone setup, rephrase, and title scope.
+    // Await it only here, at geo tool bind.
+    const geoIntentPromise =
+      preAnswerGeo?.geoIntentPromise ??
+      startGeoIntentCheck({
+        originalQuestion,
+        englishRetrievalQueryPromise: Promise.resolve(englishRetrievalQuery || originalQuestion || ""),
+        siteConfig,
+        siteId,
+        geoToolsCount: geoTools.length,
+        timingMetrics,
+      });
 
     activeInitModel = model;
     const baseAnswerModel = getChatModel({
@@ -880,6 +796,19 @@ export const makeChain = async (
     // Retrieval tools: bound for non-Anthropic models when enabled.
     // Guidance is always answer-first; tools still bind for intentional expansion.
     const bindRetrievalTools = shouldBindRetrievalTools(siteConfig, model, isAnthropicModel);
+
+    let { shouldUseGeoTools } = await geoIntentPromise;
+
+    let candidateLocationQuery = shouldUseGeoTools;
+    if (
+      candidateLocationQuery &&
+      isGeographicLocationCheckEnabled(siteConfig) &&
+      (englishRetrievalQuery || originalQuestion)
+    ) {
+      // Start the check now so it overlaps retrieval. Do not bind geo tools yet.
+      pendingLocationCheck = classifyGeographicLocation(englishRetrievalQuery || originalQuestion || "");
+      shouldUseGeoTools = false;
+    }
 
     const toolsToBind: any[] = [];
     if (shouldUseGeoTools && geoTools.length > 0 && request) {
@@ -2032,6 +1961,8 @@ export type LanguageModelChainOptions = {
    * Clients must not send this flag by default.
    */
   streamFollowUp?: boolean;
+  /** Geo intent started in the chat route. Awaited only at geo tool bind. */
+  preAnswerGeo?: GeoIntentLaunch;
 };
 
 export async function setupAndExecuteLanguageModelChain(
@@ -2140,7 +2071,8 @@ export async function setupAndExecuteLanguageModelChain(
         cachedRag,
         (ctx) => {
           cachedRag = ctx;
-        }
+        },
+        options?.preAnswerGeo
       );
 
       let fullResponse = ""; // This will be populated by streaming tokens

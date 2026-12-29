@@ -1,10 +1,6 @@
 /** @jest-environment node */
 
-import {
-  embedQueryText,
-  runWithQueryEmbeddingCache,
-  setQueryEmbedderForTests,
-} from "@/utils/server/queryEmbedding";
+import { embedQueryText, runWithQueryEmbeddingCache, setQueryEmbedderForTests } from "@/utils/server/queryEmbedding";
 import { hasLocationIntentAsync, initializeLocationIntentDetector } from "@/utils/server/locationIntentDetector";
 import { similaritySearchWithRelevance } from "@/utils/server/retrievalRelevance";
 import { OpenAIEmbeddings } from "@langchain/openai";
@@ -31,6 +27,20 @@ describe("single query embedding", () => {
   afterEach(() => {
     setQueryEmbedderForTests(null);
     mockEmbeddingCreate.mockClear();
+  });
+
+  test("nested runWithQueryEmbeddingCache reuses the outer store", async () => {
+    const embed = jest.fn().mockResolvedValue(new Array(8).fill(0.5));
+    setQueryEmbedderForTests(embed);
+
+    await runWithQueryEmbeddingCache(async () => {
+      await embedQueryText("What is the meaning of meditation?");
+      await runWithQueryEmbeddingCache(async () => {
+        await embedQueryText("What is the meaning of meditation?");
+      });
+    });
+
+    expect(embed).toHaveBeenCalledTimes(1);
   });
 
   test("location intent and retrieval reuse one embed of the same query", async () => {

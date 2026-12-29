@@ -49,9 +49,27 @@ export function setQueryEmbedderForTests(embed: QueryEmbedFn | null): void {
   embedderOverride = embed;
 }
 
+function createEmbeddingStore(): EmbeddingStore {
+  return { cache: new Map(), embed: embedderOverride ?? defaultEmbedQuery };
+}
+
 export function runWithQueryEmbeddingCache<T>(fn: () => T): T {
-  const embed = embedderOverride ?? defaultEmbedQuery;
-  return embeddingStore.run({ cache: new Map(), embed }, fn);
+  if (embeddingStore.getStore()) {
+    return fn();
+  }
+  return embeddingStore.run(createEmbeddingStore(), fn);
+}
+
+/**
+ * Bind the request-scoped query embed cache for the rest of this async context.
+ * The chat route starts geo intent before makeChain's run() wrapper, so both
+ * share one embed of the same question.
+ */
+export function ensureQueryEmbeddingCache(): void {
+  if (embeddingStore.getStore()) {
+    return;
+  }
+  embeddingStore.enterWith(createEmbeddingStore());
 }
 
 export function hasQueryEmbeddingCache(): boolean {
