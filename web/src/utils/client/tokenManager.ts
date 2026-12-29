@@ -37,16 +37,38 @@ interface TokenData {
 
 // We keep the token in memory to avoid exposing it in localStorage
 let tokenData: TokenData | null = null;
+// First token (including anonymous) only records identity. A later token with a
+// different identity resets audio fetch state. Null during a same-user refresh does not.
+let lastAudioAuthIdentity: string | undefined;
 
-function isAuthenticatedToken(token: string | null | undefined): boolean {
-  return !!token && !isPlaceholderToken(token);
+function getJwtIdentity(token: string | null | undefined): string | null {
+  if (!token || isPlaceholderToken(token)) {
+    return null;
+  }
+  try {
+    const payload = JSON.parse(atob(token.split(".")[1]));
+    if (typeof payload?.email === "string" && payload.email.trim()) {
+      return `user:${payload.email.trim().toLowerCase()}`;
+    }
+    return "anonymous";
+  } catch {
+    return "anonymous";
+  }
 }
 
 function assignTokenData(next: TokenData | null): void {
-  const prevAuth = isAuthenticatedToken(tokenData?.token);
   tokenData = next;
-  const nextAuth = isAuthenticatedToken(next?.token);
-  if (next === null || prevAuth !== nextAuth) {
+  const nextIdentity = getJwtIdentity(next?.token);
+  // Token clear / 401 refresh: keep the last known identity until a real JWT arrives.
+  if (nextIdentity === null) {
+    return;
+  }
+  if (lastAudioAuthIdentity === undefined) {
+    lastAudioAuthIdentity = nextIdentity;
+    return;
+  }
+  if (nextIdentity !== lastAudioAuthIdentity) {
+    lastAudioAuthIdentity = nextIdentity;
     resetAudioUrlStateOnAuthChange();
   }
 }

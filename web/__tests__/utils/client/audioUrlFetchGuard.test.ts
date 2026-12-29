@@ -9,6 +9,7 @@ import {
   clampRetryAfterMs,
   completeAudioUrlFetchAttempt,
   forEachAudioUrlFetchUiHandler,
+  getAudioUrlFetchEpoch,
   getAudioUrlFetchGuardEntryCount,
   getAudioUrlFetchGuardState,
   getAudioUrlFetchRetryDelayMs,
@@ -58,21 +59,36 @@ describe("mapAudioUrlErrorCode", () => {
 });
 
 describe("buildAudioUrlFetchKey", () => {
-  it("uses library and filename so missing file_hash still keys distinct files", () => {
-    const talkA = buildAudioUrlFetchKey({ library: "treasures", filename: "talk-a.mp3" });
-    const talkB = buildAudioUrlFetchKey({ library: "treasures", filename: "talk-b.mp3" });
-    expect(talkA).toBe("audio:treasures:talk-a.mp3");
-    expect(talkB).toBe("audio:treasures:talk-b.mp3");
+  it("uses docId, library, and filename so missing file_hash still keys distinct files", () => {
+    const talkA = buildAudioUrlFetchKey({ docId: "share-1", library: "treasures", filename: "talk-a.mp3" });
+    const talkB = buildAudioUrlFetchKey({ docId: "share-1", library: "treasures", filename: "talk-b.mp3" });
+    expect(talkA).toBe("audio:share-1:treasures:talk-a.mp3");
+    expect(talkB).toBe("audio:share-1:treasures:talk-b.mp3");
     expect(talkA).not.toBe(talkB);
+  });
+
+  it("falls back to local and default when docId or library is missing", () => {
+    expect(buildAudioUrlFetchKey({ filename: "talk-a.mp3" })).toBe("audio:local:default:talk-a.mp3");
+    expect(buildAudioUrlFetchKey({ library: "treasures", filename: "talk-a.mp3" })).toBe(
+      "audio:local:treasures:talk-a.mp3"
+    );
+  });
+
+  it("separates the same file across documents", () => {
+    const first = buildAudioUrlFetchKey({ docId: "doc-a", library: "treasures", filename: "talk-a.mp3" });
+    const second = buildAudioUrlFetchKey({ docId: "doc-b", library: "treasures", filename: "talk-a.mp3" });
+    expect(first).toBe("audio:doc-a:treasures:talk-a.mp3");
+    expect(second).toBe("audio:doc-b:treasures:talk-a.mp3");
   });
 
   it("falls back to the full source URL when filename is missing", () => {
     expect(
       buildAudioUrlFetchKey({
+        docId: "share-1",
         library: "treasures",
         source: "https://example.com/talk-a",
       })
-    ).toBe("audio:source:https://example.com/talk-a");
+    ).toBe("audio:share-1:source:https://example.com/talk-a");
   });
 
   it("returns null when no identifying fields exist so callers skip a shared cap", () => {
@@ -195,7 +211,8 @@ describe("audio URL fetch attempt cap", () => {
     expect(getAudioUrlFetchGuardState(audioId).retryScheduled).toBe(true);
 
     unsubscribeB();
-    expect(getAudioUrlFetchGuardState(audioId).retryScheduled).toBe(false);
+    expect(getAudioUrlFetchUiHandlerCount(audioId)).toBe(0);
+    expect(getAudioUrlFetchGuardState(audioId).remainingRetryDelayMs).toBeGreaterThan(0);
 
     jest.advanceTimersByTime(1000);
     expect(onRetry).not.toHaveBeenCalled();
@@ -213,14 +230,137 @@ describe("audio URL fetch attempt cap", () => {
     expect(hasAudioUrlFetchGuard(`guard-lru-${MAX_AUDIO_URL_FETCH_GUARD_ENTRIES}`)).toBe(true);
   });
 
-  it("clears final failures on an auth change", () => {
+  it("resets failure state on auth change but keeps subscribers", () => {
     const audioId = "guard-auth";
+    const handler = {
+      onSuccess: jest.fn(),
+      onFailure: jest.fn(),
+      onLoading: jest.fn(),
+      onReset: jest.fn(),
+    };
+    registerAudioUrlFetchUiHandler(audioId, handler);
     expect(beginAudioUrlFetchAttempt(audioId)).toBe(true);
     completeAudioUrlFetchAttempt(audioId, errorWithStatus("Authentication required", 401), getMessage);
     expect(getAudioUrlFetchGuardState(audioId).exhausted).toBe(true);
 
+    const epochBefore = getAudioUrlFetchEpoch();
     resetAudioUrlStateOnAuthChange();
-    expect(hasAudioUrlFetchGuard(audioId)).toBe(false);
+    expect(getAudioUrlFetchEpoch()).toBe(epochBefore + 1);
+    expect(getAudioUrlFetchUiHandlerCount(audioId)).toBe(1);
+    expect(handler.onReset).toHaveBeenCalledTimes(1);
+    expect(getAudioUrlFetchGuardState(audioId).exhausted).toBe(false);
+    expect(getAudioUrlFetchGuardState(audioId).failedAttempts).toBe(0);
     expect(beginAudioUrlFetchAttempt(audioId)).toBe(true);
+  });
+
+  it("uses exact 500 ms then 1500 ms backoff delays", () => {
+    jest.useFakeTimers();
+    const audioId = "guard-exact-delay";
+    const onRetry = jest.fn();
+    registerAudioUrlFetchUiHandler(audioId, {
+      onSuccess: jest.fn(),
+      onFailure: jest.fn(),
+      onLoading: jest.fn(),
+    });
+
+    expect(beginAudioUrlFetchAttempt(audioId)).toBe(true);
+    const first = completeAudioUrlFetchAttempt(audioId, new TypeError("Failed to fetch"), getMessage);
+    expect(first).toMatchObject({ outcome: "retry", delayMs: 500 });
+    scheduleAudioUrlFetchRetry(audioId, first.outcome === "retry" ? first.delayMs : 0, onRetry);
+
+    jest.advanceTimersByTime(499);
+    expect(onRetry).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    expect(beginAudioUrlFetchAttempt(audioId)).toBe(true);
+    const second = completeAudioUrlFetchAttempt(audioId, new TypeError("Failed to fetch"), getMessage);
+    expect(second).toMatchObject({ outcome: "retry", delayMs: 1500 });
+    scheduleAudioUrlFetchRetry(audioId, second.outcome === "retry" ? second.delayMs : 0, onRetry);
+
+    jest.advanceTimersByTime(1499);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(1);
+    expect(onRetry).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a pending retry when the last subscriber unmounts during an in-flight request", () => {
+    jest.useFakeTimers();
+    const audioId = "guard-inflight-unmount";
+    const onRetry = jest.fn();
+    const unsubscribe = registerAudioUrlFetchUiHandler(audioId, {
+      onSuccess: jest.fn(),
+      onFailure: jest.fn(),
+      onLoading: jest.fn(),
+    });
+
+    expect(beginAudioUrlFetchAttempt(audioId)).toBe(true);
+    unsubscribe();
+    const result = completeAudioUrlFetchAttempt(audioId, new TypeError("Failed to fetch"), getMessage);
+    expect(result.outcome).toBe("retry");
+    if (result.outcome === "retry") {
+      scheduleAudioUrlFetchRetry(audioId, result.delayMs, onRetry);
+    }
+    expect(getAudioUrlFetchUiHandlerCount(audioId)).toBe(0);
+    expect(getAudioUrlFetchGuardState(audioId).remainingRetryDelayMs).toBe(500);
+
+    jest.advanceTimersByTime(1000);
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it("keeps remaining backoff after a canceled retry, including 429 retryAfterMs", () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2020-01-01T00:00:00.000Z"));
+    const audioId = "guard-remount-backoff";
+    const onRetry = jest.fn();
+    const handler = {
+      onSuccess: jest.fn(),
+      onFailure: jest.fn(),
+      onLoading: jest.fn(),
+    };
+    const unsubscribe = registerAudioUrlFetchUiHandler(audioId, handler);
+
+    expect(beginAudioUrlFetchAttempt(audioId)).toBe(true);
+    const rateLimited = errorWithStatus("Too many requests", 429) as Error & {
+      status: number;
+      retryAfterMs: number;
+    };
+    rateLimited.retryAfterMs = 4000;
+    const result = completeAudioUrlFetchAttempt(audioId, rateLimited, getMessage);
+    expect(result).toMatchObject({ outcome: "retry", delayMs: 4000 });
+    if (result.outcome === "retry") {
+      scheduleAudioUrlFetchRetry(audioId, result.delayMs, onRetry);
+    }
+
+    jest.advanceTimersByTime(1500);
+    unsubscribe();
+    expect(onRetry).not.toHaveBeenCalled();
+    expect(getAudioUrlFetchGuardState(audioId).remainingRetryDelayMs).toBe(2500);
+    expect(beginAudioUrlFetchAttempt(audioId)).toBe(false);
+
+    registerAudioUrlFetchUiHandler(audioId, handler);
+    scheduleAudioUrlFetchRetry(audioId, getAudioUrlFetchGuardState(audioId).remainingRetryDelayMs, onRetry);
+
+    jest.advanceTimersByTime(2499);
+    expect(onRetry).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a stale in-flight complete after an auth reset", () => {
+    const audioId = "guard-stale";
+    const epoch = getAudioUrlFetchEpoch();
+    expect(beginAudioUrlFetchAttempt(audioId)).toBe(true);
+    resetAudioUrlStateOnAuthChange();
+    expect(getAudioUrlFetchGuardState(audioId).inFlight).toBe(false);
+    expect(beginAudioUrlFetchAttempt(audioId)).toBe(true);
+
+    const stale = completeAudioUrlFetchAttempt(audioId, null, getMessage, epoch);
+    expect(stale.outcome).toBe("stale");
+    expect(getAudioUrlFetchGuardState(audioId).inFlight).toBe(true);
+    expect(getAudioUrlFetchGuardState(audioId).failedAttempts).toBe(0);
+
+    const fresh = completeAudioUrlFetchAttempt(audioId, null, getMessage, getAudioUrlFetchEpoch());
+    expect(fresh.outcome).toBe("success");
   });
 });

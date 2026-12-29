@@ -15,6 +15,8 @@ export type AudioUrlFetchGuardSnapshot = {
   lastErrorMessage: string | null;
   errorCode: AudioUrlErrorCode | null;
   retryScheduled: boolean;
+  remainingRetryDelayMs: number;
+  epoch: number;
 };
 
 type GuardState = {
@@ -25,6 +27,7 @@ type GuardState = {
   lastErrorMessage: string | null;
   errorCode: AudioUrlErrorCode | null;
   retryTimer: ReturnType<typeof setTimeout> | null;
+  retryNotBeforeMs: number;
 };
 
 export type AudioUrlFetchAttemptResult =
@@ -40,7 +43,8 @@ export type AudioUrlFetchAttemptResult =
       message: string;
       errorCode: AudioUrlErrorCode;
       shouldLog: boolean;
-    };
+    }
+  | { outcome: "stale" };
 
 type AudioUrlFetchUiHandler = {
   onSuccess: (url: string) => void;
@@ -51,10 +55,12 @@ type AudioUrlFetchUiHandler = {
     shouldLog: boolean;
   }) => void;
   onLoading: (loading: boolean) => void;
+  onReset?: () => void;
 };
 
 const stateByAudioId = new Map<string, GuardState>();
 const uiHandlers = new Map<string, Set<AudioUrlFetchUiHandler>>();
+let fetchEpoch = 0;
 
 function createState(): GuardState {
   return {
@@ -65,11 +71,16 @@ function createState(): GuardState {
     lastErrorMessage: null,
     errorCode: null,
     retryTimer: null,
+    retryNotBeforeMs: 0,
   };
 }
 
+function remainingRetryDelayMs(state: GuardState, now = Date.now()): number {
+  return Math.max(0, state.retryNotBeforeMs - now);
+}
+
 function canEvictGuard(audioId: string, state: GuardState): boolean {
-  if (state.inFlight || state.retryTimer !== null) {
+  if (state.inFlight || state.retryTimer !== null || remainingRetryDelayMs(state) > 0) {
     return false;
   }
   const subscribers = uiHandlers.get(audioId);
@@ -108,8 +119,13 @@ function getOrCreateState(audioId: string): GuardState {
   return state;
 }
 
+export function getAudioUrlFetchEpoch(): number {
+  return fetchEpoch;
+}
+
 export function getAudioUrlFetchGuardState(audioId: string): AudioUrlFetchGuardSnapshot {
   const state = getOrCreateState(audioId);
+  const remaining = remainingRetryDelayMs(state);
   return {
     failedAttempts: state.failedAttempts,
     inFlight: state.inFlight,
@@ -117,7 +133,9 @@ export function getAudioUrlFetchGuardState(audioId: string): AudioUrlFetchGuardS
     errorLogged: state.errorLogged,
     lastErrorMessage: state.lastErrorMessage,
     errorCode: state.errorCode,
-    retryScheduled: state.retryTimer !== null,
+    retryScheduled: state.retryTimer !== null || remaining > 0,
+    remainingRetryDelayMs: remaining,
+    epoch: fetchEpoch,
   };
 }
 
@@ -134,6 +152,7 @@ export function clearAudioUrlFetchGuard(): void {
   }
   stateByAudioId.clear();
   uiHandlers.clear();
+  fetchEpoch = 0;
 }
 
 let extraAuthReset: (() => void) | null = null;
@@ -143,16 +162,33 @@ export function registerAudioUrlAuthReset(fn: () => void): void {
 }
 
 export function resetAudioUrlStateOnAuthChange(): void {
-  clearAudioUrlFetchGuard();
+  fetchEpoch += 1;
+  for (const state of stateByAudioId.values()) {
+    cancelRetryTimer(state);
+    state.failedAttempts = 0;
+    state.inFlight = false;
+    state.exhausted = false;
+    state.errorLogged = false;
+    state.lastErrorMessage = null;
+    state.errorCode = null;
+    state.retryTimer = null;
+    state.retryNotBeforeMs = 0;
+  }
   extraAuthReset?.();
+  for (const handlers of uiHandlers.values()) {
+    for (const handler of [...handlers]) {
+      handler.onReset?.();
+    }
+  }
 }
 
 /**
- * Retry key unique per audio file. Audio ingestion stores library + filename,
- * not file_hash. The signed-URL API uses those same fields (audioS3Key + library).
- * Missing identity fields fall back to the source URL. Return null to skip a shared cap.
+ * Retry key unique per audio file and share/conversation document.
+ * Audio ingestion stores library + filename, not file_hash.
+ * The signed-URL API uses audioS3Key + library and checks docId for access.
  */
 export function buildAudioUrlFetchKey(input: {
+  docId?: string | null;
   library?: string | null;
   filename?: string | null;
   source?: string | null;
@@ -160,16 +196,18 @@ export function buildAudioUrlFetchKey(input: {
 }): string | null {
   const filename = typeof input.filename === "string" ? input.filename.trim() : "";
   const library = typeof input.library === "string" ? input.library.trim() : "";
+  const docId = typeof input.docId === "string" ? input.docId.trim() : "";
+  const docPart = docId || "local";
   if (filename) {
-    return `audio:${library || "default"}:${filename}`;
+    return `audio:${docPart}:${library || "default"}:${filename}`;
   }
   const source = typeof input.source === "string" ? input.source.trim() : "";
   if (source) {
-    return `audio:source:${source}`;
+    return `audio:${docPart}:source:${source}`;
   }
   const url = typeof input.url === "string" ? input.url.trim() : "";
   if (url) {
-    return `audio:source:${url}`;
+    return `audio:${docPart}:source:${url}`;
   }
   return null;
 }
@@ -258,7 +296,7 @@ export function beginAudioUrlFetchAttempt(audioId: string): boolean {
     state.exhausted = true;
     return false;
   }
-  if (state.retryTimer !== null) {
+  if (state.retryTimer !== null || remainingRetryDelayMs(state) > 0) {
     return false;
   }
   state.inFlight = true;
@@ -277,8 +315,13 @@ function markFinalFailure(state: GuardState, message: string, errorCode: AudioUr
 export function completeAudioUrlFetchAttempt(
   audioId: string,
   error: unknown | null,
-  getMessage: (error: unknown) => string
+  getMessage: (error: unknown) => string,
+  requestEpoch?: number
 ): AudioUrlFetchAttemptResult {
+  if (requestEpoch !== undefined && requestEpoch !== fetchEpoch) {
+    return { outcome: "stale" };
+  }
+
   const state = getOrCreateState(audioId);
   state.inFlight = false;
 
@@ -289,6 +332,7 @@ export function completeAudioUrlFetchAttempt(
     state.errorLogged = false;
     state.lastErrorMessage = null;
     state.errorCode = null;
+    state.retryNotBeforeMs = 0;
     return { outcome: "success" };
   }
 
@@ -314,8 +358,13 @@ export function scheduleAudioUrlFetchRetry(audioId: string, delayMs: number, onR
   const state = getOrCreateState(audioId);
   cancelRetryTimer(state);
   const waitMs = clampRetryAfterMs(delayMs);
+  state.retryNotBeforeMs = Date.now() + waitMs;
+  if (getAudioUrlFetchUiHandlerCount(audioId) === 0) {
+    return;
+  }
   state.retryTimer = setTimeout(() => {
     state.retryTimer = null;
+    state.retryNotBeforeMs = 0;
     onRetry();
   }, waitMs);
 }

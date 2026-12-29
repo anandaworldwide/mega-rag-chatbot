@@ -95,8 +95,9 @@ describe("toSafeHttpHref", () => {
     expect(toSafeHttpHref("http://example.com/talk")).toBe("http://example.com/talk");
   });
 
-  it("prefixes a missing protocol the same way SourcesList does", () => {
+  it("prefixes a missing protocol only for host-like values, matching SourcesList", () => {
     expect(toSafeHttpHref("example.com/talk")).toBe("https://example.com/talk");
+    expect(toSafeHttpHref("www.example.com")).toBe("https://www.example.com/");
   });
 
   it("rejects javascript, data, and relative paths", () => {
@@ -105,6 +106,8 @@ describe("toSafeHttpHref", () => {
     expect(toSafeHttpHref("/local/path")).toBeNull();
     expect(toSafeHttpHref("../escape")).toBeNull();
     expect(toSafeHttpHref("//evil.example/path")).toBeNull();
+    expect(toSafeHttpHref("relative/path")).toBeNull();
+    expect(toSafeHttpHref("talks/missing-talk.mp3")).toBeNull();
   });
 });
 
@@ -120,6 +123,19 @@ describe("getCitationSourceHref", () => {
       },
     };
     expect(getCitationSourceHref(doc)).toBe("https://example.com/original");
+  });
+
+  it("does not turn a relative citation value into an https URL", () => {
+    const doc: Document<DocMetadata> = {
+      pageContent: "",
+      metadata: {
+        title: "Talk",
+        type: "audio",
+        library: "treasures",
+        source: "relative/path",
+      },
+    };
+    expect(getCitationSourceHref(doc)).toBeNull();
   });
 
   it("rejects an unsafe citation source", () => {

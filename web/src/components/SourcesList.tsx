@@ -242,16 +242,17 @@ const SourcesList: React.FC<SourcesListProps> = ({
   const renderAudioPlayer = useCallback(
     (doc: Document<DocMetadata>, index: number, isExpanded: boolean) => {
       if (doc.metadata.type === "audio" && doc.metadata.filename) {
-        // Retry key is library + filename (audio ingestion does not write file_hash).
-        // React key still includes index so two citations of the same file stay distinct.
+        // Playback id is unique per citation so one player can pause the other.
+        // Retry key is shared per file (docId + library + filename).
         const fetchKey = buildAudioUrlFetchKey({
+          docId,
           library: doc.metadata.library,
           filename: doc.metadata.filename,
           source: doc.metadata.source,
           url: doc.metadata.url,
         });
-        const audioId = fetchKey ?? `audio:instance:${docId ?? "local"}:${index}`;
-        const uniqueKey = `${audioId}:${index}:${docId ?? "local"}`;
+        const audioId = `audio_${doc.metadata.file_hash ?? "local"}_${index}`;
+        const uniqueKey = docId ? `${audioId}_${docId}` : audioId;
         return (
           <div className="pt-1 pb-2">
             <AudioPlayer
@@ -260,6 +261,7 @@ const SourcesList: React.FC<SourcesListProps> = ({
               library={doc.metadata.library}
               startTime={doc.metadata.start_time ?? 0}
               audioId={audioId}
+              fetchKey={fetchKey ?? undefined}
               lazyLoad={true}
               isExpanded={isExpanded}
               docId={docId}

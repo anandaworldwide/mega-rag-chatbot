@@ -3,7 +3,7 @@ import { render, screen, fireEvent, act } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { AudioPlayer } from "@/components/AudioPlayer";
 import { clearAudioUrlCache } from "@/utils/client/getSecureAudioUrl";
-import { clearAudioUrlFetchGuard } from "@/utils/client/audioUrlFetchGuard";
+import { clearAudioUrlFetchGuard, resetAudioUrlStateOnAuthChange } from "@/utils/client/audioUrlFetchGuard";
 import { logEvent } from "@/utils/client/analytics";
 import { Document } from "@langchain/core/documents";
 import { DocMetadata } from "@/types/DocMetadata";
@@ -383,6 +383,212 @@ describe("AudioPlayer URL fetch retry", () => {
       await flushTicks();
       expect(screen.getByRole("alert")).toHaveTextContent(/Audio access error/);
       expect(screen.queryByRole("link", { name: "Open source" })).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("retries at exactly 500 ms then 1500 ms", async () => {
+    const fetchMock = jest.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const view = renderPlayer("audio-exact-delay");
+    try {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        jest.advanceTimersByTime(499);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        jest.advanceTimersByTime(1499);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("keeps the attempt count and remaining backoff when remounted between retryable failures", async () => {
+    const fetchMock = jest.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const first = renderPlayer("audio-remount-mid");
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      jest.advanceTimersByTime(200);
+    });
+    first.unmount();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const second = renderPlayer("audio-remount-mid");
+    try {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        jest.advanceTimersByTime(299);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      second.unmount();
+    }
+  });
+
+  it("keeps file paths out of analytics labels and params", async () => {
+    const fetchMock = jest.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+    global.fetch = fetchMock as unknown as typeof fetch;
+    const view = render(
+      <AudioPlayer
+        src="treasures/talks/missing-talk.mp3"
+        startTime={0}
+        audioId="audio_hash123_0"
+        fetchKey="audio:doc1:treasures:missing-talk.mp3"
+        library="treasures"
+      />
+    );
+    try {
+      await flushMs(4000);
+      const serialized = JSON.stringify(jest.mocked(logEvent).mock.calls);
+      expect(serialized).not.toContain("missing-talk.mp3");
+      expect(serialized).not.toContain("treasures/");
+      expect(errorEventCalls()).toEqual([
+        ["audio_url_fetch_error", "Error", "audio_hash123_0", undefined, { error_code: "network" }],
+      ]);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("clears a mounted player error on auth reset and refetches", async () => {
+    const fetchMock = jest
+      .fn()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue(
+        mockFetchResponse(200, {
+          signedUrl: "https://secure.example/audio.mp3",
+          contentType: "audio",
+          expiresIn: 14400,
+        })
+      );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const view = renderPlayer("audio-auth-reset");
+    try {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+
+      await act(async () => {
+        resetAudioUrlStateOnAuthChange();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(screen.getByLabelText("Play audio")).not.toBeDisabled();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("ignores a stale in-flight signed URL after auth reset", async () => {
+    let resolveFirst: ((value: Response) => void) | undefined;
+    let call = 0;
+    const fetchMock = jest.fn().mockImplementation(() => {
+      call += 1;
+      if (call === 1) {
+        return new Promise<Response>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve(
+        mockFetchResponse(200, {
+          signedUrl: "https://secure.example/new.mp3",
+          contentType: "audio",
+          expiresIn: 14400,
+        })
+      );
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const view = renderPlayer("audio-stale");
+    try {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resetAudioUrlStateOnAuthChange();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        resolveFirst?.(
+          mockFetchResponse(200, {
+            signedUrl: "https://secure.example/old.mp3",
+            contentType: "audio",
+            expiresIn: 14400,
+          })
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const successCalls = jest.mocked(logEvent).mock.calls.filter((item) => item[0] === "audio_url_fetch_success");
+      expect(successCalls).toEqual([["audio_url_fetch_success", "Engagement", "audio-stale"]]);
+      expect(JSON.stringify(successCalls)).not.toContain("old.mp3");
     } finally {
       view.unmount();
     }

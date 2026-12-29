@@ -9,8 +9,21 @@ import { DocMetadata } from "@/types/DocMetadata";
 const UNSAFE_HREF_SCHEMES = ["javascript:", "data:", "vbscript:", "file:", "blob:"];
 
 /**
- * Allow only http: and https: hrefs. Prefix a missing protocol with https://
- * (same as SourcesList). Reject javascript:, data:, and relative paths.
+ * Host-like: a dot before the first slash, and no leading slash.
+ * "example.com/talk" qualifies; "relative/path" does not.
+ */
+function isHostLikeHref(value: string): boolean {
+  if (value.startsWith("/") || value.startsWith("\\")) {
+    return false;
+  }
+  const pathIndex = value.search(/[\\/]/);
+  const hostPart = pathIndex === -1 ? value : value.slice(0, pathIndex);
+  return hostPart.includes(".");
+}
+
+/**
+ * Allow only http: and https: hrefs. Prefix https:// only for host-like values
+ * (same rule as SourcesList, which uses this helper). Show no link for relative paths.
  */
 export function toSafeHttpHref(raw: unknown): string | null {
   if (typeof raw !== "string") {
@@ -31,6 +44,9 @@ export function toSafeHttpHref(raw: unknown): string | null {
 
   let candidate = trimmed;
   if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+    if (!isHostLikeHref(trimmed)) {
+      return null;
+    }
     candidate = `https://${trimmed}`;
   }
 
