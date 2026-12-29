@@ -199,6 +199,24 @@ function buildStreamingRequest(body: Record<string, unknown>): NextRequest {
   return req;
 }
 
+function parseSseBuffer(buffer: string): { objects: Array<Record<string, unknown>>; rest: string } {
+  const objects: Array<Record<string, unknown>> = [];
+  const lines = buffer.split("\n");
+  const rest = buffer.endsWith("\n") ? "" : (lines.pop() ?? "");
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:")) {
+      continue;
+    }
+    try {
+      objects.push(JSON.parse(trimmed.slice("data:".length).trim()));
+    } catch {
+      // Ignore non-JSON keepalive/comment frames.
+    }
+  }
+  return { objects, rest };
+}
+
 async function collectSseObjects(response: Response): Promise<Array<Record<string, unknown>>> {
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
@@ -211,19 +229,100 @@ async function collectSseObjects(response: Response): Promise<Array<Record<strin
       buffer += decoder.decode(value, { stream: true });
     }
   }
+  return parseSseBuffer(buffer + "\n").objects;
+}
+
+function mockChainSendingDone(): void {
+  (makeChainModule.setupAndExecuteLanguageModelChain as jest.Mock).mockImplementationOnce(
+    async (
+      _retriever: unknown,
+      _question: unknown,
+      _history: unknown,
+      sendData: (data: Record<string, unknown>) => void
+    ) => {
+      sendData({
+        sourceDocs: [{ pageContent: "Mock source", metadata: { source: "source-1" } }],
+      });
+      sendData({ token: "Last token" });
+      sendData({ done: true });
+      return {
+        fullResponse: "Last token",
+        finalDocs: [],
+        restatedQuestion: "What is mindfulness in practice?",
+        suggestionsPromise: Promise.resolve([]),
+        model: "gpt-4",
+        temperature: 0.3,
+        isLocationQuery: false,
+      };
+    }
+  );
+}
+
+function streamingBody(extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    question: "What is mindfulness?",
+    collection: "master_swami",
+    history: [],
+    temporarySession: false,
+    mediaTypes: { text: true },
+    sourceCount: 3,
+    uuid: BODY_UUID,
+    ...extra,
+  };
+}
+
+function createSsePump(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let pendingRead: ReturnType<typeof reader.read> | null = null;
   const objects: Array<Record<string, unknown>> = [];
-  for (const line of buffer.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("data:")) {
-      continue;
+
+  async function consumeChunk(chunk: ReadableStreamReadResult<Uint8Array>): Promise<boolean> {
+    if (chunk.done) {
+      return true;
     }
-    try {
-      objects.push(JSON.parse(trimmed.slice("data:".length).trim()));
-    } catch {
-      // Ignore non-JSON keepalive/comment frames.
+    if (chunk.value) {
+      buffer += decoder.decode(chunk.value, { stream: true });
+      const parsed = parseSseBuffer(buffer);
+      objects.push(...parsed.objects);
+      buffer = parsed.rest;
     }
+    return false;
   }
-  return objects;
+
+  return {
+    objects,
+    async until(predicate: (events: Array<Record<string, unknown>>) => boolean, timeoutMs: number) {
+      const deadline = performance.now() + timeoutMs;
+      while (performance.now() < deadline && !predicate(objects)) {
+        pendingRead = pendingRead ?? reader.read();
+        const waitMs = Math.min(25, Math.max(0, deadline - performance.now()));
+        const raced = await Promise.race([
+          pendingRead.then((chunk) => ({ kind: "read" as const, chunk })),
+          new Promise<{ kind: "timeout" }>((resolve) => {
+            setTimeout(() => resolve({ kind: "timeout" }), waitMs);
+          }),
+        ]);
+        if (raced.kind === "timeout") {
+          continue;
+        }
+        pendingRead = null;
+        if (await consumeChunk(raced.chunk)) {
+          break;
+        }
+      }
+    },
+    async rest() {
+      while (true) {
+        pendingRead = pendingRead ?? reader.read();
+        const chunk = await pendingRead;
+        pendingRead = null;
+        if (await consumeChunk(chunk)) {
+          break;
+        }
+      }
+    },
+  };
 }
 
 describe("client stream save events", () => {
@@ -358,5 +457,75 @@ describe("client stream save events", () => {
         expect(event.token).not.toMatch(/search_more_sources|get_adjacent_chunks|<tool_call/);
       }
     }
+  });
+
+  test("sends saveFailed and no docId when the document save returns null", async () => {
+    mockFirestoreAdd.mockRejectedValueOnce(new Error("write failed"));
+    mockChainSendingDone();
+
+    const response = await POST(buildStreamingRequest(streamingBody()));
+    expect(response.status).toBe(200);
+
+    const events = await collectSseObjects(response);
+    const doneIndex = events.findIndex((event) => event.done === true);
+    const saveFailedIndex = events.findIndex((event) => event.saveFailed === true);
+    const docIdIndex = events.findIndex((event) => typeof event.docId === "string");
+
+    expect(doneIndex).toBeGreaterThanOrEqual(0);
+    expect(saveFailedIndex).toBeGreaterThan(doneIndex);
+    expect(docIdIndex).toBe(-1);
+  });
+
+  test("sends docId only after the save resolves", async () => {
+    let resolveSave: (value: { id: string }) => void = () => {};
+    mockFirestoreAdd.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+    mockChainSendingDone();
+
+    const response = await POST(buildStreamingRequest(streamingBody()));
+    expect(response.status).toBe(200);
+    const pump = createSsePump(response.body!.getReader());
+
+    await pump.until((events) => events.some((event) => event.done === true), 2000);
+    expect(pump.objects.some((event) => event.done === true)).toBe(true);
+    expect(pump.objects.some((event) => typeof event.docId === "string")).toBe(false);
+    expect(pump.objects.some((event) => event.saveFailed === true)).toBe(false);
+
+    resolveSave({ id: SAVED_DOC_ID });
+    await pump.rest();
+    expect(pump.objects.some((event) => event.docId === SAVED_DOC_ID)).toBe(true);
+  });
+
+  test("time to done precedes time to docId by the mocked save delay", async () => {
+    const saveDelayMs = 40;
+    let resolveSave: (value: { id: string }) => void = () => {};
+    mockFirestoreAdd.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+    mockChainSendingDone();
+
+    const startedAt = performance.now();
+    const response = await POST(buildStreamingRequest(streamingBody()));
+    expect(response.status).toBe(200);
+    const pump = createSsePump(response.body!.getReader());
+
+    await pump.until((events) => events.some((event) => event.done === true), 2000);
+    const timeToDoneMs = performance.now() - startedAt;
+    expect(pump.objects.some((event) => typeof event.docId === "string")).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, saveDelayMs));
+    resolveSave({ id: SAVED_DOC_ID });
+    await pump.rest();
+    const timeToDocIdMs = performance.now() - startedAt;
+
+    expect(timeToDocIdMs).toBeGreaterThan(timeToDoneMs);
+    expect(timeToDocIdMs - timeToDoneMs).toBeGreaterThanOrEqual(saveDelayMs - 15);
   });
 });

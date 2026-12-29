@@ -149,6 +149,24 @@ if (typeof window !== "undefined") {
   window.aichatbotReadEnableFollowUpStreamingFromFlags = readEnableFollowUpStreamingFromFlags;
 }
 
+function markWidgetSaveFailed(botMessage) {
+  if (!botMessage) {
+    return;
+  }
+  botMessage.setAttribute("data-save-failed", "true");
+  if (botMessage.querySelector(".aichatbot-save-failed")) {
+    return;
+  }
+  const note = document.createElement("div");
+  note.className = "aichatbot-save-failed aichatbot-error-message";
+  note.textContent = "Could not save this answer.";
+  botMessage.appendChild(note);
+}
+
+if (typeof window !== "undefined") {
+  window.aichatbotMarkWidgetSaveFailed = markWidgetSaveFailed;
+}
+
 function initChatbot() {
   // A JS-delay optimizer (e.g. FlyingPress) can replay this script; never
   // initialize twice or we'd build duplicate UI and event listeners.
@@ -1799,6 +1817,10 @@ function initChatbot() {
                     addVoteButtons(currentBotMessage, docId, false); // false = visible immediately
                   }
                 }
+
+                if (jsonData.saveFailed) {
+                  markWidgetSaveFailed(currentBotMessage);
+                }
             }
           }
 
@@ -1846,6 +1868,8 @@ function initChatbot() {
         if (data.docId) {
           console.log(`Received valid docId from server: ${data.docId}`);
           currentBotMessage.setAttribute("data-doc-id", data.docId);
+        } else if (data.saveFailed) {
+          markWidgetSaveFailed(currentBotMessage);
         } else {
           console.warn("No docId received from server - vote functionality will be disabled for this message");
         }

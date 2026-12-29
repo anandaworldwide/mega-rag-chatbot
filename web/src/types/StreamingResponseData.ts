@@ -20,6 +20,8 @@ export interface StreamingResponseData {
   done?: boolean;
   error?: string;
   docId?: string;
+  /** Firestore write failed. Vote, share, and copy-link stay off. */
+  saveFailed?: boolean;
   convId?: string; // Conversation ID for grouping related messages
   title?: string; // AI-generated conversation title
   model?: string;

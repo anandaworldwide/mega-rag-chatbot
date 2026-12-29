@@ -1264,6 +1264,24 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         rememberSavedDocId(data.docId);
       }
 
+      if (data.saveFailed) {
+        setMessageState((prevState) => {
+          const updatedMessages = [...prevState.messages];
+          const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
+          const targetMessage = updatedMessages[targetIndex];
+          if (targetMessage?.type === "apiMessage") {
+            updatedMessages[targetIndex] = {
+              ...targetMessage,
+              saveFailed: true,
+            };
+          }
+          return {
+            ...prevState,
+            messages: updatedMessages,
+          };
+        });
+      }
+
       // Handle convId separately from docId (convId comes earlier in the stream)
       if (data.convId) {
         const isNewConversation = !currentConvIdRef.current;
@@ -2080,6 +2098,20 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
               });
             }
 
+            if (data.saveFailed) {
+              setMessageState((prevState) => {
+                const newMessages = [...prevState.messages];
+                newMessages[messageIndex] = {
+                  ...newMessages[messageIndex],
+                  saveFailed: true,
+                };
+                return {
+                  ...prevState,
+                  messages: newMessages,
+                };
+              });
+            }
+
             if (data.convId) {
               const isNewConversation = !currentConvIdRef.current;
               currentConvIdRef.current = data.convId;
@@ -2441,6 +2473,24 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                 };
               });
               rememberSavedDocId(data.docId);
+            }
+
+            if (data.saveFailed) {
+              setMessageState((prevState) => {
+                const updatedMessages = [...prevState.messages];
+                const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
+                const targetMessage = updatedMessages[targetIndex];
+                if (targetMessage?.type === "apiMessage") {
+                  updatedMessages[targetIndex] = {
+                    ...targetMessage,
+                    saveFailed: true,
+                  };
+                }
+                return {
+                  ...prevState,
+                  messages: updatedMessages,
+                };
+              });
             }
 
             if (data.convId) {

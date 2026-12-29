@@ -1242,6 +1242,8 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
             ).then((savedDocId) => {
               if (savedDocId) {
                 sendData({ docId: savedDocId });
+              } else {
+                sendData({ saveFailed: true });
               }
               return savedDocId;
             });
@@ -1258,6 +1260,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
         } catch (saveError) {
           timingMetrics.documentSaveComplete = Date.now();
           console.error("Document save failed:", saveError);
+          sendData({ saveFailed: true });
         }
 
         persistAfterClose = async () => {

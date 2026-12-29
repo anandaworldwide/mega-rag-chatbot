@@ -327,8 +327,8 @@ const MessageItem: React.FC<MessageItemProps> = ({
                   temporarySession={temporarySession}
                 />
 
-                {/* Link and vote buttons - always visible after loading, but disabled until docId available */}
-                {!temporarySession && (
+                {/* Link and vote buttons: live once docId arrives, hidden if the save failed */}
+                {!temporarySession && !message.saveFailed && (
                   <>
                     <button
                       onClick={() => message.docId && handleCopyLink(message.docId)}
@@ -373,6 +373,11 @@ const MessageItem: React.FC<MessageItemProps> = ({
                         </div>
                       ))}
                   </>
+                )}
+                {message.saveFailed && (
+                  <p className="text-sm text-red-600" data-testid="save-failed-error">
+                    Could not save this answer.
+                  </p>
                 )}
               </div>
             )}

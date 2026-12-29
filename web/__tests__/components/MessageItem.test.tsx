@@ -336,6 +336,41 @@ describe("MessageItem", () => {
     expect(defaultProps.handleCopyLink).toHaveBeenCalledWith("123");
   });
 
+  it("disables copy-link and vote until docId arrives", () => {
+    defaultProps.handleCopyLink.mockClear();
+    defaultProps.handleVote.mockClear();
+    const message: ExtendedAIMessage = {
+      ...aiMessage,
+      docId: undefined,
+    };
+    renderWithQueryClient(<MessageItem {...defaultProps} message={message} loading={false} />);
+
+    expect(screen.getByLabelText("Waiting for link")).toBeDisabled();
+    expect(screen.getByLabelText("Upvote unavailable")).toBeDisabled();
+    expect(screen.getByLabelText("Downvote unavailable")).toBeDisabled();
+    fireEvent.click(screen.getByLabelText("Waiting for link"));
+    fireEvent.click(screen.getByLabelText("Upvote unavailable"));
+    expect(defaultProps.handleCopyLink).not.toHaveBeenCalled();
+    expect(defaultProps.handleVote).not.toHaveBeenCalled();
+  });
+
+  it("shows a save error and keeps vote and copy-link off", () => {
+    defaultProps.handleCopyLink.mockClear();
+    defaultProps.handleVote.mockClear();
+    const message: ExtendedAIMessage = {
+      ...aiMessage,
+      docId: undefined,
+      saveFailed: true,
+    };
+    renderWithQueryClient(<MessageItem {...defaultProps} message={message} loading={false} />);
+
+    expect(screen.getByTestId("save-failed-error")).toHaveTextContent("Could not save this answer.");
+    expect(screen.queryByLabelText("Upvote this answer")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Copy link to clipboard")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Waiting for link")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Upvote unavailable")).not.toBeInTheDocument();
+  });
+
   it("renders answer, then follow-up pills, then sources", () => {
     const messageWithSuggestions: ExtendedAIMessage = {
       ...aiMessage,

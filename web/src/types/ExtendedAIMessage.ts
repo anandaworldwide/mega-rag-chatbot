@@ -7,6 +7,7 @@ export interface ExtendedAIMessage {
   message: string;
   sourceDocs?: Document<DocMetadata>[];
   docId?: string;
+  saveFailed?: boolean;
   collection?: string;
   isSudoAdmin?: boolean;
   suggestions?: TypedSuggestion[]; // Follow-up question suggestions (typed)
