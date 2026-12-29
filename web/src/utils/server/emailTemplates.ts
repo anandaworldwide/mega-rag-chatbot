@@ -306,14 +306,34 @@ export function addTrackingPixel(htmlContent: string, trackingUrl: string): stri
   return `${htmlContent}\n${trackingPixel}`;
 }
 
+function normalizeEmailList(emails: string | string[] | undefined, exclude?: Set<string>): string[] {
+  const raw = emails === undefined ? [] : Array.isArray(emails) ? emails : [emails];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const email of raw) {
+    const trimmed = email.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const key = trimmed.toLowerCase();
+    if (exclude?.has(key) || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    result.push(trimmed);
+  }
+  return result;
+}
+
 /**
  * Helper function to create email parameters for SES with both HTML and text versions
  */
 export function createEmailParams(
   fromEmail: string,
-  toEmail: string,
+  toEmail: string | string[],
   subject: string,
-  templateOptions: EmailTemplateOptions
+  templateOptions: EmailTemplateOptions,
+  ccAddresses?: string[]
 ) {
   // These callers pass plain text. Escape only the HTML copy.
   const { text } = generateEmailContent(templateOptions);
@@ -323,9 +343,15 @@ export function createEmailParams(
     ...(templateOptions.greeting !== undefined ? { greeting: escapeHtml(templateOptions.greeting) } : {}),
   });
 
+  const toAddresses = normalizeEmailList(toEmail);
+  const ccList = normalizeEmailList(ccAddresses, new Set(toAddresses.map((email) => email.toLowerCase())));
+
   return {
     Source: fromEmail,
-    Destination: { ToAddresses: [toEmail] },
+    Destination: {
+      ToAddresses: toAddresses,
+      ...(ccList.length > 0 ? { CcAddresses: ccList } : {}),
+    },
     Message: {
       Subject: { Data: subject },
       Body: {
