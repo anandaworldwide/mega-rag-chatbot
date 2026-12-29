@@ -607,7 +607,20 @@
   border-bottom-left-radius: 5px;
   font-style: italic;
   min-width: 40px;
-  text-align: center;
+  text-align: left;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.aichatbot-status-text {
+  font-style: italic;
+  color: #666;
+}
+
+.aichatbot-typing .typing-dots {
+  display: inline-block;
+  min-width: 1.2em;
 }
 
 /* Animated typing dots */
