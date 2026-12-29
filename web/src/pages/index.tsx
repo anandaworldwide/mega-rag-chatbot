@@ -19,7 +19,6 @@ import { ChatInput } from "@/components/ChatInput";
 import MessageItem from "@/components/MessageItem";
 import DownvoteFeedbackModal from "@/components/DownvoteFeedbackModal";
 import ChatHistorySidebar from "@/components/ChatHistorySidebar";
-import AnswerFeedbackPrompt from "@/components/AnswerFeedbackPrompt";
 import ConversationTitleBar from "@/components/ConversationTitleBar";
 import StarButton from "@/components/StarButton";
 
@@ -359,10 +358,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
   const [currentConvId, setCurrentConvId] = useState<string | null>(null);
   const currentConvIdRef = useRef<string | null>(null);
 
-  // Soft "How did we do?" prompt — once per conversation after first streamed answer
-  const [answerFeedbackPromptDocId, setAnswerFeedbackPromptDocId] = useState<string | null>(null);
-  const answerFeedbackPromptConsumedRef = useRef(false);
-  const maybeShowAnswerFeedbackPromptRef = useRef<(docId: string | null | undefined) => void>(() => {});
   // Cleared synchronously on new query so stream `done` cannot stamp a prior answer's docId
   const savedDocIdRef = useRef<string | null>(null);
   const clearSavedDocId = useCallback(() => {
@@ -643,10 +638,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         // Log analytics event
         logEvent("chat_history_conversation_loaded", "Chat History", convId, loadedConversation.messages.length);
 
-        // Don't show first-answer feedback prompt for already-started conversations
-        setAnswerFeedbackPromptDocId(null);
-        answerFeedbackPromptConsumedRef.current = true;
-
         /**
          * Deep linking: Hash fragment handling is done in the separate useEffect below
          * to avoid conflicts with browser's native scrolling and ensure proper timing
@@ -709,8 +700,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         setCurrentQuestion("");
         setConversationTitle(null); // Clear conversation title
         setIsCurrentConversationStarred(false); // Clear star state
-        setAnswerFeedbackPromptDocId(null);
-        answerFeedbackPromptConsumedRef.current = false;
         savedDocIdRef.current = null;
         resetRetrievalFiltersToDefaults();
         setMessageState({
@@ -889,8 +878,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     setCurrentConvId(null);
     setConversationTitle(null);
     setCurrentQuestion("");
-    setAnswerFeedbackPromptDocId(null);
-    answerFeedbackPromptConsumedRef.current = false;
     savedDocIdRef.current = null;
     resetRetrievalFiltersToDefaults();
     setMessageState({
@@ -932,8 +919,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     setCurrentQuestion("");
     setConversationTitle(null);
     setIsCurrentConversationStarred(false);
-    setAnswerFeedbackPromptDocId(null);
-    answerFeedbackPromptConsumedRef.current = false;
     savedDocIdRef.current = null;
     resetRetrievalFiltersToDefaults();
     setMessageState({
@@ -1344,9 +1329,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         // Save the docId in a separate state variable for later reference
         // This ensures we have it even if the message object wasn't ready when it arrived
         rememberSavedDocId(data.docId);
-
-        // docId often arrives after stream `done`; attempt prompt here so we don't miss it
-        maybeShowAnswerFeedbackPromptRef.current(data.docId);
       }
 
       // Handle convId separately from docId (convId comes earlier in the stream)
@@ -1431,24 +1413,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         accumulatedResponseRef.current = "";
         streamingAnswerIndexRef.current = null;
         pendingStreamModelRef.current = null;
-
-        // Soft feedback nudge after the first completed answer of this conversation.
-        // Only use the just-finished API message's docId — never an older answer's.
-        setTimeout(() => {
-          setMessageState((prevState) => {
-            let apiMessage = prevState.messages[prevState.messages.length - 1];
-            if (apiMessage?.type !== "apiMessage") {
-              for (let i = prevState.messages.length - 1; i >= 0; i--) {
-                if (prevState.messages[i].type === "apiMessage") {
-                  apiMessage = prevState.messages[i];
-                  break;
-                }
-              }
-            }
-            maybeShowAnswerFeedbackPromptRef.current(apiMessage?.docId);
-            return prevState;
-          });
-        }, 0);
 
         // After streaming ends, check scroll position and keep button visible if user is not at bottom
         setTimeout(() => {
@@ -1585,13 +1549,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     // Check if this is the second question or later (more than 2 messages = greeting + first Q&A)
     const isSecondQuestionOrLater = messageState.messages.length > 2;
     const newUserMessageIndex = messageState.messages.length;
-
-    // Fresh chat (greeting only): allow the first-answer feedback prompt even if a prior
-    // /chat/... load left the consumed flag set without going through New Chat.
-    if (messageState.messages.length <= 1) {
-      answerFeedbackPromptConsumedRef.current = false;
-      setAnswerFeedbackPromptDocId(null);
-    }
 
     // Add user message to the state
     setMessageState((prevState) => {
@@ -1893,39 +1850,10 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
   const [feedbackSubmitError, setFeedbackSubmitError] = useState<string | null>(null);
   const [feedbackSubmitting, setFeedbackSubmitting] = useState<boolean>(false);
 
-  // Soft "How did we do?" prompt helpers
-  const dismissAnswerFeedbackPrompt = useCallback(() => {
-    setAnswerFeedbackPromptDocId(null);
-    answerFeedbackPromptConsumedRef.current = true;
-  }, []);
-
-  const maybeShowAnswerFeedbackPrompt = useCallback(
-    (docId: string | undefined | null) => {
-      if (
-        !docId ||
-        siteConfig?.enableAnswerFeedbackPrompt !== true ||
-        temporarySession ||
-        viewOnlyMode ||
-        answerFeedbackPromptConsumedRef.current
-      ) {
-        return;
-      }
-      answerFeedbackPromptConsumedRef.current = true;
-      setAnswerFeedbackPromptDocId(docId);
-      logEvent("answer_feedback_prompt_shown", "Engagement", docId);
-    },
-    [siteConfig?.enableAnswerFeedbackPrompt, temporarySession, viewOnlyMode]
-  );
-  maybeShowAnswerFeedbackPromptRef.current = maybeShowAnswerFeedbackPrompt;
-
   // Function to handle voting on answers - MODIFIED
   const handleVote = (docId: string, isUpvote: boolean) => {
     setVoteError(null); // Clear previous errors
     setFeedbackSubmitError(null); // Clear feedback error
-
-    if (answerFeedbackPromptDocId === docId) {
-      dismissAnswerFeedbackPrompt();
-    }
 
     const currentVote = votes[docId] || 0; // Get current vote status
 
@@ -3286,9 +3214,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                                 siteConfig={siteConfig}
                                 handleCopyLink={handleCopyLink}
                                 handleVote={handleVote}
-                                hideVoteButtons={
-                                  Boolean(message.docId) && answerFeedbackPromptDocId === message.docId
-                                }
                                 lastMessageRef={lastMessageRef}
                                 voteError={voteError}
                                 allowAllAnswersPage={siteConfig?.allowAllAnswersPage ?? false}
@@ -3312,26 +3237,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                                     <div className="text-xs text-gray-500 p-2 bg-gray-50 rounded m-2">
                                       {formatTimingMetrics()}
                                     </div>
-                                  ) : undefined
-                                }
-                                answerFeedbackPrompt={
-                                  message.type === "apiMessage" &&
-                                  message.docId &&
-                                  answerFeedbackPromptDocId === message.docId &&
-                                  !loading ? (
-                                    <AnswerFeedbackPrompt
-                                      docId={message.docId}
-                                      onUpvote={(docId) => handleVote(docId, true)}
-                                      onDownvote={(docId) => handleVote(docId, false)}
-                                      onDismiss={() => {
-                                        dismissAnswerFeedbackPrompt();
-                                        logEvent(
-                                          "answer_feedback_prompt_dismissed",
-                                          "Engagement",
-                                          message.docId || ""
-                                        );
-                                      }}
-                                    />
                                   ) : undefined
                                 }
                               />
@@ -3426,6 +3331,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
           onCancel={cancelFeedback}
           error={feedbackSubmitError} // Pass feedback-specific error
           isSubmitting={feedbackSubmitting}
+          commentHint={siteConfig?.downvoteFeedbackHint}
         />
 
       </Layout>

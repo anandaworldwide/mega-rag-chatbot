@@ -285,6 +285,31 @@ describe("MessageItem", () => {
     expect(screen.getByTestId("copy-button")).toBeInTheDocument();
   });
 
+  it("keeps thumbs in the action bar and does not render an extra feedback prompt", () => {
+    renderWithQueryClient(<MessageItem {...defaultProps} />);
+
+    expect(screen.getByLabelText("Upvote this answer")).toBeInTheDocument();
+    expect(screen.getByLabelText("Downvote (provide feedback)")).toBeInTheDocument();
+    expect(screen.queryByText("How did we do?")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Answer feedback" })).not.toBeInTheDocument();
+  });
+
+  it("calls the vote function when thumbs up is clicked", () => {
+    renderWithQueryClient(<MessageItem {...defaultProps} />);
+
+    fireEvent.click(screen.getByLabelText("Upvote this answer"));
+
+    expect(defaultProps.handleVote).toHaveBeenCalledWith("123", true);
+  });
+
+  it("calls the vote function when thumbs down is clicked", () => {
+    renderWithQueryClient(<MessageItem {...defaultProps} />);
+
+    fireEvent.click(screen.getByLabelText("Downvote (provide feedback)"));
+
+    expect(defaultProps.handleVote).toHaveBeenCalledWith("123", false);
+  });
+
   it("does not show a regenerate answer button", () => {
     renderWithQueryClient(<MessageItem {...defaultProps} />);
 

@@ -1,6 +1,6 @@
 // This file contains utility functions for loading and parsing site configurations
 
-import { SiteConfig } from "@/types/siteConfig";
+import { DEFAULT_DOWNVOTE_FEEDBACK_HINT, SiteConfig } from "@/types/siteConfig";
 import { hasWeightedLibraries } from "@/utils/libraryEntries";
 import bundledSiteConfigs from "../../../site-config/config.json";
 
@@ -61,7 +61,7 @@ export function assertAuthorScopeBlendConfig(siteConfig: SiteConfig): void {
  * Prefer live config.json on the server so newly added flags apply on the next request
  * without depending on a stale next.config `env.SITE_CONFIG` snapshot.
  * On the client (App.getInitialProps), fs is unavailable and env.SITE_CONFIG is a stale
- * webpack snapshot — overlay the bundled config.json so flags like enableAnswerFeedbackPrompt
+ * webpack snapshot — overlay the bundled config.json so newly added site flags
  * are present after client-side navigations.
  */
 function readAllSiteConfigs(): Record<string, unknown> {
@@ -123,7 +123,10 @@ function parseSiteConfig(siteId: string = "default"): SiteConfig | null {
       header: siteConfig.header || { logo: "", navItems: [] },
       footer: siteConfig.footer || { links: [] },
       includedLibraries: siteConfig.includedLibraries || null,
-      enableAnswerFeedbackPrompt: siteConfig.enableAnswerFeedbackPrompt === true,
+      downvoteFeedbackHint:
+        typeof siteConfig.downvoteFeedbackHint === "string" && siteConfig.downvoteFeedbackHint.trim()
+          ? siteConfig.downvoteFeedbackHint.trim()
+          : DEFAULT_DOWNVOTE_FEEDBACK_HINT,
     } as SiteConfig;
 
     assertAuthorScopeBlendConfig(parsedConfig);

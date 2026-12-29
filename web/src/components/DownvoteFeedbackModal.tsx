@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { DEFAULT_DOWNVOTE_FEEDBACK_HINT } from "@/types/siteConfig";
 
 interface DownvoteFeedbackModalProps {
   isOpen: boolean;
@@ -8,6 +9,8 @@ interface DownvoteFeedbackModalProps {
   error?: string | null; // Optional error message prop
   /** True while the parent is awaiting the vote/feedback API (show disabled + Sending state). */
   isSubmitting?: boolean;
+  /** Short line next to the comment field. Site config can override the default. */
+  commentHint?: string;
 }
 
 const feedbackReasons = [
@@ -27,6 +30,7 @@ const DownvoteFeedbackModal: React.FC<DownvoteFeedbackModalProps> = ({
   onCancel,
   error,
   isSubmitting = false,
+  commentHint = DEFAULT_DOWNVOTE_FEEDBACK_HINT,
 }) => {
   const [selectedReason, setSelectedReason] = useState<string>("");
   const [commentText, setCommentText] = useState<string>("");
@@ -111,6 +115,9 @@ const DownvoteFeedbackModal: React.FC<DownvoteFeedbackModalProps> = ({
           <label htmlFor="feedbackComment" className="block text-sm font-medium text-gray-700 mb-1">
             Optional Comment (max 1000 chars):
           </label>
+          <p id="feedbackCommentHint" className="text-sm text-gray-600 mb-2">
+            {commentHint}
+          </p>
           <textarea
             id="feedbackComment"
             rows={3}
@@ -118,6 +125,7 @@ const DownvoteFeedbackModal: React.FC<DownvoteFeedbackModalProps> = ({
             value={commentText}
             onChange={(e) => setCommentText(e.target.value)}
             disabled={isSubmitting}
+            aria-describedby="feedbackCommentHint"
             className="w-full p-2 border border-gray-300 rounded-xl focus:ring-indigo-500 focus:border-indigo-500 disabled:bg-gray-100 disabled:cursor-not-allowed"
           />
         </div>

@@ -4,6 +4,8 @@ import "@testing-library/jest-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SiteConfig } from "@/types/siteConfig";
 import Home, { getRepairAllLibrariesSelection } from "@/pages/index";
+import { useChat } from "@/hooks/useChat";
+import { DEFAULT_DOWNVOTE_FEEDBACK_HINT } from "@/types/siteConfig";
 
 // Mock next/image to prevent Base URL error
 jest.mock("next/image", () => ({
@@ -93,26 +95,28 @@ jest.mock("@/components/ChatInput", () => ({
   ),
 }));
 
+const defaultChatState = {
+  messageState: {
+    messages: [
+      {
+        type: "apiMessage",
+        message: "Welcome! How can I help you today?",
+      },
+    ],
+    history: [],
+  },
+  loading: false,
+  error: null,
+  setError: jest.fn(),
+  setLoading: jest.fn(),
+  setMessageState: jest.fn(),
+  handleSubmit: jest.fn(),
+};
+
 // Mock useChat hook
 jest.mock("@/hooks/useChat", () => ({
   __esModule: true,
-  useChat: () => ({
-    messageState: {
-      messages: [
-        {
-          type: "apiMessage",
-          message: "Welcome! How can I help you today?",
-        },
-      ],
-      history: [],
-    },
-    loading: false,
-    error: null,
-    setError: jest.fn(),
-    setLoading: jest.fn(),
-    setMessageState: jest.fn(),
-    handleSubmit: jest.fn(),
-  }),
+  useChat: jest.fn(),
 }));
 
 jest.mock("@/hooks/useMultipleCollections", () => ({
@@ -219,6 +223,8 @@ describe("Home Page", () => {
       value: mockLocation,
       writable: true,
     });
+
+    (useChat as jest.Mock).mockReturnValue(defaultChatState);
   });
 
   afterEach(() => {
@@ -497,6 +503,69 @@ describe("Home Page", () => {
       // Verify temporary session is ended
       expect(screen.getByText("No Temporary Session")).toBeInTheDocument();
       expect(mockHandleNewChat).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("Answer voting", () => {
+    const answeredChatState = {
+      ...defaultChatState,
+      messageState: {
+        messages: [
+          { type: "apiMessage", message: "Welcome! How can I help you today?" },
+          { type: "userMessage", message: "What is kriya?" },
+          {
+            type: "apiMessage",
+            message: "Kriya is a meditation technique.",
+            docId: "doc-abc",
+          },
+        ],
+        history: [],
+      },
+    };
+
+    it("opens the downvote dialog when thumbs down is clicked", async () => {
+      (useChat as jest.Mock).mockReturnValue(answeredChatState);
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <Home siteConfig={{ ...minimalSiteConfig, showVoting: true }} />
+        </QueryClientProvider>
+      );
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      fireEvent.click(screen.getByLabelText("Downvote (provide feedback)"));
+
+      expect(screen.getByText("Why the Downvote?")).toBeInTheDocument();
+      expect(screen.getByText(DEFAULT_DOWNVOTE_FEEDBACK_HINT)).toBeInTheDocument();
+    });
+
+    it("shows the site-config hint in the downvote dialog", async () => {
+      (useChat as jest.Mock).mockReturnValue(answeredChatState);
+      const siteHint = "Comments help us fix site search.";
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <Home
+            siteConfig={{
+              ...minimalSiteConfig,
+              showVoting: true,
+              downvoteFeedbackHint: siteHint,
+            }}
+          />
+        </QueryClientProvider>
+      );
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      fireEvent.click(screen.getByLabelText("Downvote (provide feedback)"));
+
+      expect(screen.getByText(siteHint)).toBeInTheDocument();
+      expect(screen.queryByText(DEFAULT_DOWNVOTE_FEEDBACK_HINT)).not.toBeInTheDocument();
     });
   });
 });
