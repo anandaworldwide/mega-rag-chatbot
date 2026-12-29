@@ -9,6 +9,15 @@ import { getCachedSecureAudioUrl } from "@/utils/client/getSecureAudioUrl";
 import { generateSourceDeepLink, generateSourceId } from "@/utils/client/sourceUtils";
 import { Document } from "@langchain/core/documents";
 import { DocMetadata } from "@/types/DocMetadata";
+import {
+  beginAudioUrlFetchAttempt,
+  completeAudioUrlFetchAttempt,
+  getAudioUrlFetchGuardState,
+  getAudioUrlFetchUiHandler,
+  getRetryAfterMs,
+  registerAudioUrlFetchUiHandler,
+  scheduleAudioUrlFetchRetry,
+} from "@/utils/client/audioUrlFetchGuard";
 
 const RATE_LIMIT_COOLDOWN_MS = 10 * 1000;
 
@@ -20,17 +29,22 @@ function getUrlErrorMessage(error: unknown): string {
   if (message.includes("Too many requests") || /\b429\b/.test(message)) {
     return "Too many requests, wait a moment";
   }
+  if (error instanceof TypeError) {
+    return "Unable to load audio";
+  }
   return message;
 }
 
-function getRetryAfterMs(error: unknown): number | null {
-  if (error && typeof error === "object" && "retryAfterMs" in error) {
-    const value = (error as { retryAfterMs?: unknown }).retryAfterMs;
-    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-      return value;
-    }
+function getCitationSourceHref(sourceDoc?: Document<DocMetadata>): string | null {
+  if (!sourceDoc) {
+    return null;
   }
-  return null;
+  const raw = sourceDoc.metadata.source || sourceDoc.metadata.url;
+  if (!raw || typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed || null;
 }
 
 interface AudioPlayerProps {
@@ -91,6 +105,23 @@ export function AudioPlayer({
     };
   }, []);
 
+  useEffect(() => {
+    return registerAudioUrlFetchUiHandler(audioId, {
+      onSuccess: (url) => {
+        setSecureAudioUrl(url);
+        setUrlError(null);
+        setIsLoadingUrl(false);
+      },
+      onFailure: ({ message }) => {
+        setUrlError(message);
+        setIsLoadingUrl(false);
+      },
+      onLoading: (loading) => {
+        setIsLoadingUrl(loading);
+      },
+    });
+  }, [audioId]);
+
   // Custom hook for managing audio playback
   const {
     audioRef,
@@ -106,7 +137,7 @@ export function AudioPlayer({
     startTime,
   });
 
-  // Fetch the signed URL. Do not start a new fetch when the last fetch failed.
+  // Fetch the signed URL. Attempts are capped per audioId for the whole session.
   const fetchSecureAudioUrl = useCallback(async () => {
     if (!src) {
       setUrlError("No audio source provided");
@@ -119,34 +150,93 @@ export function AudioPlayer({
       return;
     }
 
-    setIsLoadingUrl(true);
-    setUrlError(null);
+    if (!beginAudioUrlFetchAttempt(audioId)) {
+      const state = getAudioUrlFetchGuardState(audioId);
+      if (state.exhausted && state.lastErrorMessage) {
+        setUrlError(state.lastErrorMessage);
+      }
+      return;
+    }
+
+    const ui = getAudioUrlFetchUiHandler(audioId);
+    ui?.onLoading(true);
 
     try {
       const url = await getCachedSecureAudioUrl(src, library, docId);
-      setSecureAudioUrl(url);
+      completeAudioUrlFetchAttempt(audioId, null, getUrlErrorMessage);
+      getAudioUrlFetchUiHandler(audioId)?.onSuccess(url);
       logEvent("audio_url_fetch_success", "Engagement", audioId);
     } catch (error) {
-      const errorMessage = getUrlErrorMessage(error);
-      setUrlError(errorMessage);
-      if (errorMessage === "Too many requests, wait a moment") {
-        startRateLimitCoolDown(getRetryAfterMs(error) ?? RATE_LIMIT_COOLDOWN_MS);
+      const result = completeAudioUrlFetchAttempt(audioId, error, getUrlErrorMessage);
+      if (result.outcome === "retry") {
+        if (result.errorCode === "429") {
+          startRateLimitCoolDown(getRetryAfterMs(error) ?? RATE_LIMIT_COOLDOWN_MS);
+        }
+        getAudioUrlFetchUiHandler(audioId)?.onFailure({
+          message: result.message,
+          errorCode: result.errorCode,
+          isFinal: false,
+          shouldLog: false,
+        });
+        scheduleAudioUrlFetchRetry(audioId, result.delayMs, () => {
+          void fetchSecureAudioUrl();
+        });
+        return;
       }
-      console.error("Failed to fetch secure audio URL:", error);
-      logEvent("audio_url_fetch_error", "Error", `${audioId}:${errorMessage}`);
+      if (result.outcome === "final") {
+        if (result.errorCode === "429") {
+          startRateLimitCoolDown(getRetryAfterMs(error) ?? RATE_LIMIT_COOLDOWN_MS);
+        }
+        getAudioUrlFetchUiHandler(audioId)?.onFailure({
+          message: result.message,
+          errorCode: result.errorCode,
+          isFinal: true,
+          shouldLog: result.shouldLog,
+        });
+        if (result.shouldLog) {
+          logEvent("audio_url_fetch_error", "Error", audioId, undefined, {
+            error_code: result.errorCode,
+          });
+        }
+        console.error("Failed to fetch secure audio URL:", error);
+      }
     } finally {
-      setIsLoadingUrl(false);
+      getAudioUrlFetchUiHandler(audioId)?.onLoading(false);
     }
   }, [src, library, docId, audioId, startRateLimitCoolDown]);
 
   // Load the signed URL on mount or when the player opens.
-  // A failed fetch sets urlError, so this effect does not run again.
+  // Session guard state survives remount, so a capped failure cannot restart.
   useEffect(() => {
-    if ((!lazyLoad || isExpanded) && !secureAudioUrl && !isLoadingUrl && !urlError) {
+    const shouldLoad = !lazyLoad || isExpanded;
+    if (!shouldLoad || secureAudioUrl) {
+      return;
+    }
+
+    const state = getAudioUrlFetchGuardState(audioId);
+    if (state.exhausted) {
+      if (state.lastErrorMessage && !urlError) {
+        setUrlError(state.lastErrorMessage);
+      }
+      setIsLoaded(true);
+      return;
+    }
+
+    if (state.inFlight || state.retryScheduled) {
+      if (state.inFlight) {
+        setIsLoadingUrl(true);
+      } else if (state.lastErrorMessage && !urlError) {
+        setUrlError(state.lastErrorMessage);
+      }
+      setIsLoaded(true);
+      return;
+    }
+
+    if (!isLoadingUrl && !urlError) {
       fetchSecureAudioUrl();
       setIsLoaded(true);
     }
-  }, [lazyLoad, isExpanded, secureAudioUrl, isLoadingUrl, urlError, fetchSecureAudioUrl]);
+  }, [lazyLoad, isExpanded, secureAudioUrl, isLoadingUrl, urlError, fetchSecureAudioUrl, audioId]);
 
   // Pause this audio if another audio starts playing
   useEffect(() => {
@@ -294,8 +384,11 @@ export function AudioPlayer({
   const isLinkCopied = localLinkCopied || sourceLinkCopied === sourceId;
 
   const hasPlaybackError = !!error || !!audioError;
-  const isPlayDisabled = isLoadingUrl || isSeeking || hasPlaybackError || isCoolingDown;
+  const fetchGuard = getAudioUrlFetchGuardState(audioId);
+  const isPlayDisabled =
+    isLoadingUrl || isSeeking || hasPlaybackError || isCoolingDown || (!!urlError && fetchGuard.exhausted);
   const isDisabled = !secureAudioUrl || isPlayDisabled || !!urlError;
+  const sourceHref = getCitationSourceHref(sourceDoc);
 
   return (
     <div className="audio-player bg-gray-100 rounded-xl w-full md:w-1/2">
@@ -316,7 +409,24 @@ export function AudioPlayer({
       {/* Error display */}
       {error && <div className="text-red-500 mb-1 text-sm px-2">{error}</div>}
       {audioError && <div className="text-red-500 mb-1 text-sm px-2">{audioError}</div>}
-      {urlError && <div className="text-red-500 mb-1 text-sm px-2">Audio access error: {urlError}</div>}
+      {urlError && (
+        <div className="text-red-500 mb-1 text-sm px-2">
+          Audio access error: {urlError}
+          {sourceHref ? (
+            <>
+              {" "}
+              <a
+                href={sourceHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline text-blue-600 hover:text-blue-800"
+              >
+                Open source
+              </a>
+            </>
+          ) : null}
+        </div>
+      )}
 
       {/* Loading indicator */}
       {isLoadingUrl && (

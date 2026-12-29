@@ -6,6 +6,7 @@ import { Document } from "@langchain/core/documents";
 import { DocMetadata } from "@/types/DocMetadata";
 import { logEvent } from "@/utils/client/analytics";
 import { getCachedSecureAudioUrl } from "@/utils/client/getSecureAudioUrl";
+import { clearAudioUrlFetchGuard } from "@/utils/client/audioUrlFetchGuard";
 
 jest.mock("@/hooks/useAudioPlayer", () => ({
   useAudioPlayer: () => ({
@@ -40,6 +41,7 @@ describe("AudioPlayer copy source link", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    clearAudioUrlFetchGuard();
     Object.defineProperty(window, "location", {
       value: {
         ...originalLocation,

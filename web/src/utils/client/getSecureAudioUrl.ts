@@ -13,6 +13,22 @@ interface AudioUrlError {
   actualType?: string;
 }
 
+type AudioUrlRequestError = Error & {
+  status?: number;
+  retryAfterMs?: number;
+};
+
+function createAudioUrlRequestError(message: string, status?: number, retryAfterMs?: number): AudioUrlRequestError {
+  const error = new Error(message) as AudioUrlRequestError;
+  if (status !== undefined) {
+    error.status = status;
+  }
+  if (retryAfterMs !== undefined) {
+    error.retryAfterMs = retryAfterMs;
+  }
+  return error;
+}
+
 /**
  * Securely fetches a signed URL for an audio file through the API
  * This replaces the direct S3 URL construction with proper server-side validation
@@ -59,30 +75,26 @@ export async function getSecureAudioUrl(filename: string, library?: string, docI
 
       switch (response.status) {
         case 400:
-          throw new Error(`Invalid audio file: ${errorData.message}`);
+          throw createAudioUrlRequestError(`Invalid audio file: ${errorData.message}`, 400);
         case 401:
-          throw new Error("Authentication required for audio access");
+          throw createAudioUrlRequestError("Authentication required for audio access", 401);
         case 403:
-          throw new Error("Access denied to audio file");
+          throw createAudioUrlRequestError("Access denied to audio file", 403);
         case 404:
-          throw new Error("Audio file not found");
+          throw createAudioUrlRequestError("Audio file not found", 404);
         case 429: {
           const retryAfterHeader = response.headers.get("Retry-After");
-          const error = new Error("Too many requests, wait a moment") as Error & {
-            status?: number;
-            retryAfterMs?: number;
-          };
-          error.status = 429;
+          let retryAfterMs: number | undefined;
           if (retryAfterHeader) {
             const seconds = Number(retryAfterHeader);
             if (Number.isFinite(seconds) && seconds >= 0) {
-              error.retryAfterMs = seconds * 1000;
+              retryAfterMs = seconds * 1000;
             }
           }
-          throw error;
+          throw createAudioUrlRequestError("Too many requests, wait a moment", 429, retryAfterMs);
         }
         default:
-          throw new Error(`Failed to access audio file: ${errorData.message}`);
+          throw createAudioUrlRequestError(`Failed to access audio file: ${errorData.message}`, response.status);
       }
     }
 
@@ -126,7 +138,7 @@ export async function getCachedSecureAudioUrl(filename: string, library?: string
 
   // Keep a 404 result for 60 seconds so other players do not call the API again.
   if (cached?.missing && cached.expiresAt > Date.now()) {
-    throw new Error("Audio file not found");
+    throw createAudioUrlRequestError("Audio file not found", 404);
   }
 
   // Check if we have a valid cached URL (with 30 minute buffer before expiration)
