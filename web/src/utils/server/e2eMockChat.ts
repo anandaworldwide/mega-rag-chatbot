@@ -61,8 +61,16 @@ export function buildE2eMockAnswerText(includeSources = e2eMockIncludesSources()
   return `${E2E_MOCK_ANSWER_PREFIX} It does not use a paid model. See [${E2E_MOCK_SOURCE_TITLE}](${E2E_MOCK_SOURCE_URL}).`;
 }
 
-export async function streamE2eMockChat(sendData: (data: StreamingResponseData) => void): Promise<void> {
+export async function streamE2eMockChat(
+  sendData: (data: StreamingResponseData) => void,
+  options?: { statusHoldMs?: number }
+): Promise<void> {
   const includeSources = e2eMockIncludesSources();
+  sendData({ status: "retrieving_more_sources" });
+  const holdMs = options?.statusHoldMs ?? 2500;
+  if (holdMs > 0) {
+    await delay(holdMs);
+  }
   sendData({ sourceDocs: includeSources ? buildE2eMockSourceDocs() : [] });
   const text = buildE2eMockAnswerText(includeSources);
   for (const chunk of splitIntoChunks(text, 24)) {

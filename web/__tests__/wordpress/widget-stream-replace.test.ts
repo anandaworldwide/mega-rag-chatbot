@@ -24,6 +24,8 @@ type WidgetHelpers = {
     flag: unknown
   ) => Record<string, unknown>;
   aichatbotReadEnableFollowUpStreamingFromFlags: (data: unknown) => boolean;
+  aichatbotWidgetRetrievingMoreSourcesStatusText: (data: unknown) => string;
+  aichatbotGatheringAdditionalSourcesText: string;
 };
 
 function loadWidgetHelpers(): WidgetHelpers {
@@ -37,6 +39,7 @@ function loadWidgetHelpers(): WidgetHelpers {
   expect(context.window.aichatbotShouldSendStreamFollowUp).toEqual(expect.any(Function));
   expect(context.window.aichatbotApplyStreamFollowUpToBody).toEqual(expect.any(Function));
   expect(context.window.aichatbotReadEnableFollowUpStreamingFromFlags).toEqual(expect.any(Function));
+  expect(context.window.aichatbotWidgetRetrievingMoreSourcesStatusText).toEqual(expect.any(Function));
   return context.window as WidgetHelpers;
 }
 
@@ -49,6 +52,19 @@ describe("WordPress widget stream replace frame", () => {
 
     text = aichatbotApplyWidgetAnswerFrame(text, { replace: true, token: "Follow-up answer" });
     expect(text).toBe("Follow-up answer");
+  });
+
+  test("status text helper uses localized string then generic fallback", () => {
+    const { aichatbotWidgetRetrievingMoreSourcesStatusText, aichatbotGatheringAdditionalSourcesText } =
+      loadWidgetHelpers();
+    expect(aichatbotGatheringAdditionalSourcesText).toBe("Gathering additional sources...");
+    expect(aichatbotWidgetRetrievingMoreSourcesStatusText(undefined)).toBe(
+      "Gathering additional sources..."
+    );
+    expect(aichatbotWidgetRetrievingMoreSourcesStatusText({})).toBe("Gathering additional sources...");
+    expect(
+      aichatbotWidgetRetrievingMoreSourcesStatusText({ retrievingMoreSourcesStatusText: "  Custom status.  " })
+    ).toBe("Custom status.");
   });
 
   test("widget ignores unknown status and unknown fields and still appends tokens", () => {

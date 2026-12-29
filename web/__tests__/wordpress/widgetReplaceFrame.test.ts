@@ -23,7 +23,11 @@ type StreamFrame = {
   token?: string;
   status?: "retrieving_more_sources";
   done?: boolean;
+  error?: string;
+  sourceDocs?: Array<{ pageContent: string; metadata: { title: string; source: string } }>;
 };
+
+const STATUS_TEXT = "Gathering additional sources...";
 
 const REPLACE_STREAM: StreamFrame[] = [
   { token: "Alpha " },
@@ -129,6 +133,112 @@ function lastBotAnswerText(): string {
   return (last?.textContent ?? "").trim();
 }
 
+function statusLabelText(): string {
+  const label = document.querySelector(".aichatbot-status-text");
+  return (label?.textContent ?? "").trim();
+}
+
+function typingIndicatorPresent(): boolean {
+  return document.querySelector(".aichatbot-typing") !== null;
+}
+
+function createQueuedSse(): {
+  push: (frames: StreamFrame[]) => void;
+  close: () => void;
+  mockResponse: ReturnType<typeof mockSseResponse>;
+} {
+  const pendingReads: Array<(result: { done: boolean; value?: Uint8Array }) => void> = [];
+  const chunks: Array<Uint8Array | "close"> = [];
+
+  function flush() {
+    while (pendingReads.length > 0 && chunks.length > 0) {
+      const resolve = pendingReads.shift()!;
+      const next = chunks.shift()!;
+      if (next === "close") {
+        resolve({ done: true, value: undefined });
+      } else {
+        resolve({ done: false, value: next });
+      }
+    }
+  }
+
+  return {
+    push(frames) {
+      chunks.push(encodeSse(frames));
+      flush();
+    },
+    close() {
+      chunks.push("close");
+      flush();
+    },
+    mockResponse: {
+      ok: true,
+      status: 200,
+      headers: {
+        get(name: string) {
+          return name.toLowerCase() === "content-type" ? "text/event-stream" : null;
+        },
+      },
+      body: {
+        getReader() {
+          return {
+            async read() {
+              if (chunks.length > 0) {
+                const next = chunks.shift()!;
+                if (next === "close") {
+                  return { done: true, value: undefined };
+                }
+                return { done: false, value: next };
+              }
+              return new Promise((resolve) => {
+                pendingReads.push(resolve);
+              });
+            },
+          };
+        },
+      },
+    },
+  };
+}
+
+async function bootWidget(fetchWithAuthImpl: () => Promise<unknown>): Promise<HTMLButtonElement> {
+  skipLongTimers();
+  document.body.innerHTML = widgetMarkup();
+  sessionStorage.clear();
+  localStorage.clear();
+
+  const getToken = jest.fn(async () => "test-jwt");
+  const fetchWithAuth = jest.fn(fetchWithAuthImpl);
+  const data = {
+    ajaxUrl: "https://example.com/wp-admin/admin-ajax.php",
+    nonce: "test-nonce",
+    vercelUrl: "https://example.test",
+    enableIntercom: "0",
+    retrievingMoreSourcesStatusText: STATUS_TEXT,
+  };
+
+  Object.assign(globalThis, { aichatbotData: data, getToken });
+  Object.assign(window, {
+    aichatbotData: data,
+    aichatbotInitialized: false,
+    getToken,
+    aichatbotAuth: {
+      getToken,
+      fetchWithAuth,
+      getVisitorUuid: () => "00000000-0000-4000-8000-000000000001",
+    },
+  });
+  global.fetch = jest.fn() as unknown as typeof fetch;
+
+  window.eval(fs.readFileSync(CHATBOT_JS, "utf8"));
+
+  const input = document.getElementById("aichatbot-input") as HTMLTextAreaElement;
+  const sendButton = document.getElementById("aichatbot-send") as HTMLButtonElement;
+  input.value = PROBE_INPUT;
+  sendButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  return sendButton;
+}
+
 /**
  * Mirrors web/src/pages/index.tsx handleStreamingResponse:
  * status retrieving_more_sources clears the buffer, then token appends.
@@ -159,6 +269,7 @@ async function renderWidgetFromStream(frames: StreamFrame[], waitForVisibleText:
     nonce: "test-nonce",
     vercelUrl: "https://example.test",
     enableIntercom: "0",
+    retrievingMoreSourcesStatusText: STATUS_TEXT,
   };
 
   Object.assign(globalThis, { aichatbotData: data, getToken });
@@ -251,5 +362,53 @@ describe("replace frame: retrieving_more_sources plus token", () => {
     expect(history).toHaveLength(1);
     expect(history[0].botMessage).toBe(BETA);
     expect(JSON.stringify(history)).not.toContain(ALPHA_NARRATION);
+  });
+
+  it("status event shows gathering text with dots then tokens replace it", async () => {
+    const queued = createQueuedSse();
+    await bootWidget(async () => queued.mockResponse);
+
+    queued.push([{ token: ALPHA_NARRATION }]);
+    await waitUntil(() => lastBotAnswerText() === ALPHA_NARRATION, "narration did not render");
+
+    queued.push([{ status: "retrieving_more_sources" }]);
+    await waitUntil(() => statusLabelText() === STATUS_TEXT, "status text did not render");
+    expect(document.querySelector(".aichatbot-typing .typing-dots")).not.toBeNull();
+    expect(typingIndicatorPresent()).toBe(true);
+    expect(lastBotAnswerText()).toBe("");
+
+    queued.push([{ sourceDocs: [{ pageContent: "later source", metadata: { title: "S", source: "http://127.0.0.1/s" } }] }]);
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(statusLabelText()).toBe(STATUS_TEXT);
+    expect(document.querySelector(".aichatbot-typing .typing-dots")).not.toBeNull();
+
+    queued.push([{ token: BETA }, { done: true }]);
+    queued.close();
+    await waitUntil(() => lastBotAnswerText() === BETA, "beta token did not replace status");
+    expect(statusLabelText()).toBe("");
+    expect(typingIndicatorPresent()).toBe(false);
+    expect(lastBotAnswerText()).not.toContain(STATUS_TEXT);
+  });
+
+  it("error after status removes the gathering text", async () => {
+    const queued = createQueuedSse();
+    await bootWidget(async () => queued.mockResponse);
+
+    queued.push([{ status: "retrieving_more_sources" }]);
+    await waitUntil(() => statusLabelText() === STATUS_TEXT, "status text did not render");
+
+    queued.push([{ error: "stream failed" }]);
+    queued.close();
+    await waitUntil(() => statusLabelText() === "", "status text stayed after error");
+    expect(document.querySelector(".aichatbot-error-message")).not.toBeNull();
+  });
+
+  it("stream with no status event never shows gathering text", async () => {
+    const renderedText = await renderWidgetFromStream(NORMAL_STREAM, true);
+    expect(renderedText).toBe(ALPHA);
+    expect(statusLabelText()).toBe("");
+    expect(document.querySelector(".aichatbot-status-text")).toBeNull();
   });
 });
