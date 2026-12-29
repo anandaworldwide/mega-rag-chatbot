@@ -4,6 +4,7 @@ import "@/styles/globals.css";
 import "react-toastify/dist/ReactToastify.css";
 import type { AppContext, AppProps, NextWebVitalsMetric } from "next/app";
 import { GoogleAnalytics, event } from "nextjs-google-analytics";
+import WebVitalsReporter from "@/components/WebVitalsReporter";
 import { Inter } from "next/font/google";
 import { ToastContainer, toast } from "react-toastify";
 import { AudioProvider } from "@/contexts/AudioContext";
@@ -155,6 +156,7 @@ function MyApp({ Component, pageProps }: CustomAppProps) {
             <main className={inter.className}>
               {/* Only include Google Analytics in production */}
               {!isDevelopment && <GoogleAnalytics trackPageViews nonce={gaNonce} />}
+              <WebVitalsReporter />
               <AuthGuard siteConfig={siteConfig}>
                 <Component {...pageProps} />
                 <SalesforceAccessNoticeGate siteConfig={siteConfig} />
@@ -189,7 +191,8 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
   };
 };
 
-// Function to report web vitals metrics
+// Next.js custom metrics only (hydration and route render).
+// Core Web Vitals go through WebVitalsReporter / useReportWebVitals.
 export function reportWebVitals(metric: NextWebVitalsMetric) {
   const { id, name, label, value } = metric;
   if (process.env.NODE_ENV === "development") {

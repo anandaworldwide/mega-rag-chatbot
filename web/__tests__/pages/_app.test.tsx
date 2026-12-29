@@ -10,6 +10,8 @@ import { initializeTokenManager } from "@/utils/client/tokenManager";
 import { toast } from "react-toastify";
 import { NextWebVitalsMetric } from "next/app";
 import { GoogleAnalytics } from "nextjs-google-analytics";
+import { useReportWebVitals } from "next/web-vitals";
+import { logWebVitalEvent } from "@/utils/client/analytics";
 
 // Mock dependencies
 jest.mock("next/font/google", () => ({
@@ -49,6 +51,10 @@ jest.mock("@/components/AuthGuard", () => ({
 jest.mock("nextjs-google-analytics", () => ({
   GoogleAnalytics: jest.fn(() => null),
   event: jest.fn(),
+}));
+
+jest.mock("next/web-vitals", () => ({
+  useReportWebVitals: jest.fn(),
 }));
 
 jest.mock("@tanstack/react-query", () => ({
@@ -140,6 +146,11 @@ describe("MyApp component", () => {
 
     // Error toast should NOT be called
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("subscribes Core Web Vitals through useReportWebVitals", () => {
+    render(<MyApp Component={mockComponent} pageProps={pageProps} router={{ pathname: "/" } as any} />);
+    expect(useReportWebVitals).toHaveBeenCalledWith(logWebVitalEvent);
   });
 
   it("passes the page CSP nonce to GoogleAnalytics", () => {
