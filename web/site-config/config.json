@@ -30,6 +30,7 @@
       "Crystal Clarity",
       { "name": "Ananda Family Wiki" }
     ],
+    "defaultNumSources": 8,
     "enableSalesforceAccessNotice": true,
     "accessControl": {
       "enabled": true,
