@@ -36,6 +36,17 @@ describe("clarifying prompt fragments", () => {
     expect(prompt).toContain("Ask only 2–4 short questions");
   });
 
+  it("states facts directly and forbids source-attribution wording", () => {
+    const promptPath = path.join(process.cwd(), "site-config/prompts/jairam-base.txt");
+    const prompt = fs.readFileSync(promptPath, "utf-8");
+
+    expect(prompt.toLowerCase()).not.toContain("according to the documents");
+    expect(prompt).not.toContain("It is documented that");
+    expect(prompt).not.toContain('Say "Free Joe Hunt"');
+    expect(prompt).toContain("Never attribute them to a source");
+    expect(prompt).toContain("State facts directly and definitively");
+  });
+
   it("includes under-specified planning rules in photo-base.txt", () => {
     const promptPath = path.join(process.cwd(), "site-config/prompts/photo-base.txt");
     const prompt = fs.readFileSync(promptPath, "utf-8");
