@@ -10,6 +10,8 @@ jest.mock("firebase-admin", () => {
   const firestore = () => ({
     collection: jest.fn(() => ({
       add: jest.fn().mockResolvedValue({ id: "test-id-mocked-inline" }),
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
       doc: jest.fn((docId?: string) => ({
         id: docId || "saved-answer-doc-1",
         set: jest.fn().mockResolvedValue(undefined),
@@ -36,6 +38,8 @@ jest.mock("@/services/firebase", () => ({
   db: {
     collection: jest.fn(() => ({
       add: jest.fn().mockResolvedValue({ id: "test-id-mocked-inline" }),
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
       doc: jest.fn((docId?: string) => ({
         id: docId || "saved-answer-doc-1",
         set: jest.fn().mockResolvedValue(undefined),
@@ -174,6 +178,7 @@ import jwt from "jsonwebtoken";
 import { NextRequest } from "next/server";
 import * as makeChainModule from "@/utils/server/makechain";
 import { POST } from "@/app/api/chat/v1/route";
+import { firestoreGet, firestoreQueryGet } from "@/utils/server/firestoreRetryUtils";
 
 const BODY_UUID = "423e4567-e89b-42d3-a456-426614174000";
 const SAVED_DOC_ID = "saved-answer-doc-1";
@@ -561,5 +566,98 @@ describe("client stream save events", () => {
     } finally {
       console.error = originalError;
     }
+  });
+
+  test("does not write when the allocated document is a tombstone", async () => {
+    mockFirestoreSet.mockClear();
+    (firestoreGet as jest.Mock).mockResolvedValueOnce({
+      exists: true,
+      data: () => ({ deleted: true }),
+    });
+    (makeChainModule.setupAndExecuteLanguageModelChain as jest.Mock).mockImplementationOnce(
+      async (
+        _retriever: unknown,
+        _question: unknown,
+        _history: unknown,
+        sendData: (data: Record<string, unknown>) => void
+      ) => {
+        sendData({ token: "Last token" });
+        sendData({ done: true });
+        return {
+          fullResponse: "Last token",
+          finalDocs: [],
+          restatedQuestion: "What is mindfulness in practice?",
+          suggestionsPromise: Promise.resolve([]),
+          model: "gpt-4",
+          temperature: 0.3,
+          isLocationQuery: false,
+        };
+      }
+    );
+
+    const response = await POST(
+      buildStreamingRequest({
+        question: "What is mindfulness?",
+        collection: "master_swami",
+        history: [],
+        temporarySession: false,
+        mediaTypes: { text: true },
+        sourceCount: 3,
+        uuid: BODY_UUID,
+      })
+    );
+    const events = await collectSseObjects(response);
+    expect(mockFirestoreSet).not.toHaveBeenCalled();
+    expect(events.some((event) => event.saveFailed === true)).toBe(true);
+    expect(events.some((event) => event.saved === true)).toBe(false);
+  });
+
+  test("copies the current conversation title onto a late save", async () => {
+    mockFirestoreSet.mockClear();
+    (firestoreGet as jest.Mock).mockResolvedValueOnce({
+      exists: false,
+      data: () => undefined,
+    });
+    (firestoreQueryGet as jest.Mock).mockResolvedValueOnce({
+      empty: false,
+      docs: [{ data: () => ({ title: "Current title", deleted: false }) }],
+    });
+    (makeChainModule.setupAndExecuteLanguageModelChain as jest.Mock).mockImplementationOnce(
+      async (
+        _retriever: unknown,
+        _question: unknown,
+        _history: unknown,
+        sendData: (data: Record<string, unknown>) => void
+      ) => {
+        sendData({ token: "Last token" });
+        sendData({ done: true });
+        return {
+          fullResponse: "Last token",
+          finalDocs: [],
+          restatedQuestion: "What is mindfulness in practice?",
+          suggestionsPromise: Promise.resolve([]),
+          model: "gpt-4",
+          temperature: 0.3,
+          isLocationQuery: false,
+        };
+      }
+    );
+
+    const response = await POST(
+      buildStreamingRequest({
+        question: "What is mindfulness?",
+        collection: "master_swami",
+        history: [],
+        temporarySession: false,
+        mediaTypes: { text: true },
+        sourceCount: 3,
+        uuid: BODY_UUID,
+        convId: "conv-title-1",
+      })
+    );
+    const events = await collectSseObjects(response);
+    expect(events.some((event) => event.saved === true)).toBe(true);
+    const savedPayload = mockFirestoreSet.mock.calls[0][1] as Record<string, unknown>;
+    expect(savedPayload.title).toBe("Current title");
   });
 });

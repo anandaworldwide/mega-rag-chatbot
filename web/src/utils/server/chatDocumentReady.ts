@@ -4,7 +4,7 @@
  * and before the Firestore write is visible.
  */
 
-export const CHAT_DOCUMENT_READY_BACKOFF_MS = [250, 750, 2000] as const;
+export const CHAT_DOCUMENT_READY_BACKOFF_MS = [250, 750, 2000, 2000] as const;
 
 let delaysOverride: readonly number[] | null = null;
 
@@ -17,7 +17,7 @@ function extraDelays(): readonly number[] {
     return delaysOverride;
   }
   if (process.env.JEST_WORKER_ID) {
-    return [0, 0, 0];
+    return [0, 0, 0, 0];
   }
   return CHAT_DOCUMENT_READY_BACKOFF_MS;
 }
@@ -28,8 +28,13 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
-export function chatSnapshotExists(snapshot: { exists?: boolean } | null | undefined): boolean {
-  return Boolean(snapshot?.exists);
+export function chatSnapshotExists(
+  snapshot: { exists?: boolean; data?: () => { deleted?: boolean } | undefined } | null | undefined
+): boolean {
+  if (!snapshot?.exists) {
+    return false;
+  }
+  return snapshot.data?.()?.deleted !== true;
 }
 
 export function chatQueryHasDocs(snapshot: { empty?: boolean; docs?: unknown[] } | null | undefined): boolean {
@@ -43,7 +48,7 @@ export function chatQueryHasDocs(snapshot: { empty?: boolean; docs?: unknown[] }
 }
 
 /**
- * Call `load` until `isReady` is true or the backoff window ends (~3 s).
+ * Call `load` until `isReady` is true or the backoff window ends (~5 s).
  */
 export async function waitForChatDocument<T>(
   load: () => Promise<T>,

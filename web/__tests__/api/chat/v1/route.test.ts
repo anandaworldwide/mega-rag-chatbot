@@ -94,6 +94,8 @@ jest.mock("firebase-admin", () => {
     collection: jest.fn((/* collectionName */) => ({
       // Inlined and simplified
       add: jest.fn().mockResolvedValue({ id: "test-id-mocked-inline" }),
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
       doc: jest.fn((docId?: string) => ({
         id: docId || "saved-doc-1",
         set: jest.fn().mockResolvedValue(undefined),
@@ -125,6 +127,8 @@ jest.mock("@/services/firebase", () => ({
     collection: jest.fn((/* collectionName */) => ({
       // Inlined and simplified
       add: jest.fn().mockResolvedValue({ id: "test-id-mocked-inline" }),
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
       doc: jest.fn((docId?: string) => ({
         id: docId || "saved-doc-1",
         set: jest.fn().mockResolvedValue(undefined),

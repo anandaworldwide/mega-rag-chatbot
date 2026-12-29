@@ -155,7 +155,7 @@ if (typeof window !== "undefined") {
  */
 function createPendingDocActions() {
   var states = {};
-  var queues = {};
+  var lastActionByDoc = {};
 
   function noteAllocated(docId) {
     if (!docId || states[docId] === "saved" || states[docId] === "failed") {
@@ -169,11 +169,11 @@ function createPendingDocActions() {
       return;
     }
     states[docId] = "saved";
-    var queued = queues[docId] || [];
-    delete queues[docId];
-    queued.forEach(function (action) {
+    var action = lastActionByDoc[docId];
+    delete lastActionByDoc[docId];
+    if (action) {
       action();
-    });
+    }
   }
 
   function markFailed(docId) {
@@ -181,7 +181,19 @@ function createPendingDocActions() {
       return;
     }
     states[docId] = "failed";
-    delete queues[docId];
+    delete lastActionByDoc[docId];
+  }
+
+  function flush(docId) {
+    if (!docId || states[docId] !== "pending") {
+      return;
+    }
+    var action = lastActionByDoc[docId];
+    delete lastActionByDoc[docId];
+    delete states[docId];
+    if (action) {
+      action();
+    }
   }
 
   function runWhenSaved(docId, action) {
@@ -193,10 +205,7 @@ function createPendingDocActions() {
       return false;
     }
     if (state === "pending") {
-      if (!queues[docId]) {
-        queues[docId] = [];
-      }
-      queues[docId].push(action);
+      lastActionByDoc[docId] = action;
       return true;
     }
     action();
@@ -209,13 +218,14 @@ function createPendingDocActions() {
 
   function reset() {
     states = {};
-    queues = {};
+    lastActionByDoc = {};
   }
 
   return {
     noteAllocated: noteAllocated,
     markSaved: markSaved,
     markFailed: markFailed,
+    flush: flush,
     runWhenSaved: runWhenSaved,
     getState: getState,
     reset: reset,
@@ -1718,7 +1728,14 @@ function initChatbot() {
 
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done) {
+            var endedDocId = currentBotMessage && currentBotMessage.getAttribute("data-doc-id");
+            if (endedDocId && pendingDocActions.getState(endedDocId) === "pending") {
+              pendingDocActions.flush(endedDocId);
+              setVoteButtonsPending(messages, endedDocId, false);
+            }
+            break;
+          }
 
           const chunk = decoder.decode(value, { stream: true });
           streamBuffer += chunk;
@@ -2020,6 +2037,12 @@ function initChatbot() {
         });
       }
     } finally {
+      var finalDocId = currentBotMessage && currentBotMessage.getAttribute("data-doc-id");
+      if (finalDocId && pendingDocActions.getState(finalDocId) === "pending") {
+        pendingDocActions.flush(finalDocId);
+        setVoteButtonsPending(messages, finalDocId, false);
+      }
+
       // Reset UI state
       sendButton.style.display = "inline-block";
       stopButton.style.display = "none";
@@ -2312,6 +2335,12 @@ function initChatbot() {
 
       // Reset streaming flag when manually stopped
       isStreaming = false;
+
+      var stoppedDocId = currentBotMessage && currentBotMessage.getAttribute("data-doc-id");
+      if (stoppedDocId && pendingDocActions.getState(stoppedDocId) === "pending") {
+        pendingDocActions.flush(stoppedDocId);
+        setVoteButtonsPending(messages, stoppedDocId, false);
+      }
 
       // Update clear history button state
       updateClearHistoryButton();
@@ -2698,9 +2727,16 @@ function initChatbot() {
         }
       }
 
+      votes[messageId] = newVote;
+      const botMessageNow = document.querySelector(`[data-doc-id="${messageId}"]`);
+      const upvoteNow = botMessageNow?.querySelector(".aichatbot-vote-button:first-child");
+      const downvoteNow = botMessageNow?.querySelector(".aichatbot-vote-button:last-child");
+      if (upvoteNow && downvoteNow) {
+        updateVoteButtonStates(messageId, upvoteNow, downvoteNow);
+      }
+
       const sendVote = async () => {
-        setVoteButtonsPending(messages, messageId, false);
-        // Find the specific bot message UI element
+        const vote = votes[messageId] ?? 0;
         const botMessage = document.querySelector(`[data-doc-id="${messageId}"]`);
         const upvoteButton = botMessage?.querySelector(".aichatbot-vote-button:first-child");
         const downvoteButton = botMessage?.querySelector(".aichatbot-vote-button:last-child");
@@ -2713,7 +2749,7 @@ function initChatbot() {
           },
           body: JSON.stringify({
             docId: messageId,
-            vote: newVote,
+            vote: vote,
           }),
         });
 
@@ -2721,16 +2757,13 @@ function initChatbot() {
           throw new Error("Failed to record vote");
         }
 
-        // Update local state
-        votes[messageId] = newVote;
-
         // Update UI (button states)
         if (upvoteButton && downvoteButton) {
           updateVoteButtonStates(messageId, upvoteButton, downvoteButton);
         }
 
         // Trigger animation ONLY on successful upvote (transition to voted state)
-        if (isUpvoteAction && upvoteButton) {
+        if (isUpvoteAction && vote === 1 && upvoteButton) {
           upvoteButton.classList.add("upvote-success-animation");
           // Remove the class after the animation duration (500ms)
           setTimeout(() => {
@@ -2739,9 +2772,7 @@ function initChatbot() {
         }
       };
 
-      setVoteButtonsPending(messages, messageId, true);
       if (!pendingDocActions.runWhenSaved(messageId, () => { void sendVote(); })) {
-        setVoteButtonsPending(messages, messageId, false);
         hideVoteButtonsForDoc(messages, messageId);
         throw new Error("Could not save this answer. Vote is unavailable.");
       }
@@ -2772,6 +2803,9 @@ function initChatbot() {
   function showFeedbackModal(messageId) {
     // Create modal if it doesn't exist
     let modal = document.querySelector(".aichatbot-feedback-modal");
+    if (modal && modal.getAttribute("data-doc-id") === messageId && modal.style.display !== "none") {
+      return;
+    }
     if (!modal) {
       modal = document.createElement("div");
       modal.className = "aichatbot-feedback-modal";
@@ -2846,6 +2880,7 @@ function initChatbot() {
     modal.querySelector(".error-message").style.display = "none";
 
     // Show modal
+    modal.setAttribute("data-doc-id", messageId);
     modal.style.display = "flex";
   }
 
