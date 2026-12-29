@@ -9,7 +9,6 @@ import { db } from "@/services/firebase";
 import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
 import { verifyToken } from "@/utils/server/jwtUtils";
 import { getSecureUUID } from "@/utils/server/uuidUtils";
-import { chatSnapshotExists, waitForChatDocument } from "@/utils/server/chatDocumentReady";
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "GET") {
@@ -55,7 +54,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return res.status(500).json({ message: "Database connection not available" });
     }
     const docRef = db.collection(collectionName).doc(docId);
-    const docSnapshot = await waitForChatDocument(() => docRef.get(), chatSnapshotExists);
+    const docSnapshot = await docRef.get();
 
     if (!docSnapshot.exists) {
       return res.status(404).json({ message: "Document not found" });

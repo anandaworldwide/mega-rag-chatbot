@@ -1393,8 +1393,6 @@ describe("Retry Mechanism", () => {
       expect(doneIndex).toBeGreaterThan(tokenIndex);
       expect(docIdIndex).toBeGreaterThan(doneIndex);
       expect(suggestionsIndex).toBeGreaterThan(docIdIndex);
-      const savedIndex = events.findIndex((e) => e.saved === true);
-      expect(savedIndex).toBeGreaterThan(suggestionsIndex);
       expect(mockFirestoreSet).toHaveBeenCalled();
     });
 
@@ -1409,8 +1407,6 @@ describe("Retry Mechanism", () => {
 
       expect(events.some((e) => e.docId === "saved-doc-1")).toBe(true);
       expect(events.some((e) => "suggestions" in e)).toBe(true);
-      expect(events.some((e) => e.saveFailed === true)).toBe(true);
-      expect(events.some((e) => e.saved === true)).toBe(false);
     });
 
     /**

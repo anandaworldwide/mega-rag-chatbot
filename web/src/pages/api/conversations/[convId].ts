@@ -2,7 +2,6 @@ import type { NextApiRequest, NextApiResponse } from "next";
 import { db } from "@/services/firebase";
 import { getAnswersCollectionName } from "@/utils/server/firestoreUtils";
 import { firestoreQueryGet } from "@/utils/server/firestoreRetryUtils";
-import { chatQueryHasDocs, waitForChatDocument } from "@/utils/server/chatDocumentReady";
 import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
 import { verifyToken } from "@/utils/server/jwtUtils";
 import { getSecureUUID } from "@/utils/server/uuidUtils";
@@ -85,9 +84,10 @@ async function handleRenameConversation(
     // Find all documents in this conversation that belong to this user
     const conversationQuery = db.collection(collectionName).where("convId", "==", convId).where("uuid", "==", uuid);
 
-    const conversationDocs = await waitForChatDocument(
-      () => firestoreQueryGet(conversationQuery, "conversation rename query", `convId: ${convId}, uuid: ${uuid}`),
-      chatQueryHasDocs
+    const conversationDocs = await firestoreQueryGet(
+      conversationQuery,
+      "conversation rename query",
+      `convId: ${convId}, uuid: ${uuid}`
     );
 
     if (conversationDocs.empty) {
@@ -141,9 +141,10 @@ async function handleDeleteConversation(
     // Find all documents in this conversation that belong to this user
     const conversationQuery = db.collection(collectionName).where("convId", "==", convId).where("uuid", "==", uuid);
 
-    const conversationDocs = await waitForChatDocument(
-      () => firestoreQueryGet(conversationQuery, "conversation delete query", `convId: ${convId}, uuid: ${uuid}`),
-      chatQueryHasDocs
+    const conversationDocs = await firestoreQueryGet(
+      conversationQuery,
+      "conversation delete query",
+      `convId: ${convId}, uuid: ${uuid}`
     );
 
     if (conversationDocs.empty) {

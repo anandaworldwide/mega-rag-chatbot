@@ -14,18 +14,12 @@ jest.mock("@/utils/server/corsMiddleware", () => ({
   setCorsHeaders: jest.fn(),
   handleCorsOptions: jest.fn(),
 }));
-jest.mock("@/services/firebase", () => ({
-  db: { collection: jest.fn(() => ({ doc: jest.fn(() => ({})) })) },
-}));
+jest.mock("@/services/firebase", () => ({ db: { collection: jest.fn() } }));
 jest.mock("@/utils/server/firestoreUtils", () => ({
   getAnswersCollectionName: jest.fn().mockReturnValue("answers"),
   getDownvoteFeedbackEventsCollectionName: jest.fn().mockReturnValue("events"),
 }));
-jest.mock("@/utils/server/firestoreRetryUtils", () => ({
-  firestoreAdd: jest.fn(),
-  firestoreUpdate: jest.fn(),
-  firestoreGet: jest.fn().mockResolvedValue({ exists: false }),
-}));
+jest.mock("@/utils/server/firestoreRetryUtils", () => ({ firestoreAdd: jest.fn(), firestoreUpdate: jest.fn() }));
 jest.mock("@/utils/server/downvoteFeedbackTriageService", () => ({
   DownvoteFeedbackTriageService: jest.fn().mockImplementation(() => ({ enrichFeedbackEvent: jest.fn() })),
 }));

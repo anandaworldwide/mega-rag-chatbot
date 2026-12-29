@@ -149,121 +149,11 @@ if (typeof window !== "undefined") {
   window.aichatbotReadEnableFollowUpStreamingFromFlags = readEnableFollowUpStreamingFromFlags;
 }
 
-/**
- * Queue id actions until the stream confirms the Firestore save.
- * A failed save drops the queue. Hide vote buttons for that answer.
- */
-function createPendingDocActions() {
-  var states = {};
-  var queues = {};
-
-  function noteAllocated(docId) {
-    if (!docId || states[docId] === "saved" || states[docId] === "failed") {
-      return;
-    }
-    states[docId] = "pending";
-  }
-
-  function markSaved(docId) {
-    if (!docId) {
-      return;
-    }
-    states[docId] = "saved";
-    var queued = queues[docId] || [];
-    delete queues[docId];
-    queued.forEach(function (action) {
-      action();
-    });
-  }
-
-  function markFailed(docId) {
-    if (!docId) {
-      return;
-    }
-    states[docId] = "failed";
-    delete queues[docId];
-  }
-
-  function runWhenSaved(docId, action) {
-    if (!docId) {
-      return false;
-    }
-    var state = states[docId];
-    if (state === "failed") {
-      return false;
-    }
-    if (state === "pending") {
-      if (!queues[docId]) {
-        queues[docId] = [];
-      }
-      queues[docId].push(action);
-      return true;
-    }
-    action();
-    return true;
-  }
-
-  function getState(docId) {
-    return states[docId];
-  }
-
-  function reset() {
-    states = {};
-    queues = {};
-  }
-
-  return {
-    noteAllocated: noteAllocated,
-    markSaved: markSaved,
-    markFailed: markFailed,
-    runWhenSaved: runWhenSaved,
-    getState: getState,
-    reset: reset,
-  };
-}
-
-function hideVoteButtonsForDoc(root, docId) {
-  if (!root || !docId) {
-    return false;
-  }
-  var botMessage = root.querySelector('[data-doc-id="' + docId + '"]');
-  if (!botMessage) {
-    return false;
-  }
-  var voteButtons = botMessage.querySelector(".aichatbot-vote-buttons");
-  if (voteButtons) {
-    voteButtons.remove();
-  }
-  return true;
-}
-
-function setVoteButtonsPending(root, docId, pending) {
-  if (!root || !docId) {
-    return;
-  }
-  var botMessage = root.querySelector('[data-doc-id="' + docId + '"]');
-  if (!botMessage) {
-    return;
-  }
-  var buttons = botMessage.querySelectorAll(".aichatbot-vote-button");
-  buttons.forEach(function (button) {
-    button.disabled = Boolean(pending);
-  });
-}
-
-if (typeof window !== "undefined") {
-  window.aichatbotCreatePendingDocActions = createPendingDocActions;
-  window.aichatbotHideVoteButtonsForDoc = hideVoteButtonsForDoc;
-  window.aichatbotSetVoteButtonsPending = setVoteButtonsPending;
-}
-
 function initChatbot() {
   // A JS-delay optimizer (e.g. FlyingPress) can replay this script; never
   // initialize twice or we'd build duplicate UI and event listeners.
   if (window.aichatbotInitialized) return;
   window.aichatbotInitialized = true;
-
-  const pendingDocActions = createPendingDocActions();
 
   // API endpoint paths
   const API_PATHS = {
@@ -1891,7 +1781,6 @@ function initChatbot() {
                 // Handle docId - Store it and make vote buttons visible immediately
                 if (jsonData.docId) {
                   currentBotMessage.setAttribute("data-doc-id", jsonData.docId);
-                  pendingDocActions.noteAllocated(jsonData.docId);
 
                   // Store docId in chat history
                   if (chatHistory.length > 0) {
@@ -1908,28 +1797,6 @@ function initChatbot() {
                     // Create and add vote buttons immediately
                     const docId = jsonData.docId;
                     addVoteButtons(currentBotMessage, docId, false); // false = visible immediately
-                  }
-                }
-
-                if (jsonData.saved && jsonData.docId) {
-                  pendingDocActions.markSaved(jsonData.docId);
-                  setVoteButtonsPending(messages, jsonData.docId, false);
-                }
-
-                if (jsonData.saveFailed) {
-                  const failedId = jsonData.docId || currentBotMessage.getAttribute("data-doc-id");
-                  if (failedId) {
-                    pendingDocActions.markFailed(failedId);
-                    hideVoteButtonsForDoc(messages, failedId);
-                    const saveError = document.createElement("div");
-                    saveError.className = "aichatbot-error-message";
-                    saveError.textContent = "Could not save this answer. Vote is unavailable.";
-                    messages.appendChild(saveError);
-                    setTimeout(() => {
-                      if (messages.contains(saveError)) {
-                        messages.removeChild(saveError);
-                      }
-                    }, 3000);
                   }
                 }
             }
@@ -1979,8 +1846,6 @@ function initChatbot() {
         if (data.docId) {
           console.log(`Received valid docId from server: ${data.docId}`);
           currentBotMessage.setAttribute("data-doc-id", data.docId);
-          pendingDocActions.noteAllocated(data.docId);
-          pendingDocActions.markSaved(data.docId);
         } else {
           console.warn("No docId received from server - vote functionality will be disabled for this message");
         }
@@ -2698,59 +2563,49 @@ function initChatbot() {
         }
       }
 
-      const sendVote = async () => {
-        setVoteButtonsPending(messages, messageId, false);
-        // Find the specific bot message UI element
-        const botMessage = document.querySelector(`[data-doc-id="${messageId}"]`);
-        const upvoteButton = botMessage?.querySelector(".aichatbot-vote-button:first-child");
-        const downvoteButton = botMessage?.querySelector(".aichatbot-vote-button:last-child");
+      // Find the specific bot message UI element
+      const botMessage = document.querySelector(`[data-doc-id="${messageId}"]`);
+      const upvoteButton = botMessage?.querySelector(".aichatbot-vote-button:first-child");
+      const downvoteButton = botMessage?.querySelector(".aichatbot-vote-button:last-child");
 
-        // Make API call to record vote using the auth helper
-        const response = await window.aichatbotAuth.fetchWithAuth(`${getBaseUrl()}${API_PATHS.VOTE}`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            docId: messageId,
-            vote: newVote,
-          }),
-        });
+      // Make API call to record vote using the auth helper
+      const response = await window.aichatbotAuth.fetchWithAuth(`${getBaseUrl()}${API_PATHS.VOTE}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          docId: messageId,
+          vote: newVote,
+        }),
+      });
 
-        if (!response.ok) {
-          throw new Error("Failed to record vote");
-        }
+      if (!response.ok) {
+        throw new Error("Failed to record vote");
+      }
 
-        // Update local state
-        votes[messageId] = newVote;
+      // Update local state
+      votes[messageId] = newVote;
 
-        // Update UI (button states)
-        if (upvoteButton && downvoteButton) {
-          updateVoteButtonStates(messageId, upvoteButton, downvoteButton);
-        }
+      // Update UI (button states)
+      if (upvoteButton && downvoteButton) {
+        updateVoteButtonStates(messageId, upvoteButton, downvoteButton);
+      }
 
-        // Trigger animation ONLY on successful upvote (transition to voted state)
-        if (isUpvoteAction && upvoteButton) {
-          upvoteButton.classList.add("upvote-success-animation");
-          // Remove the class after the animation duration (500ms)
-          setTimeout(() => {
-            upvoteButton.classList.remove("upvote-success-animation");
-          }, 500);
-        }
-      };
-
-      setVoteButtonsPending(messages, messageId, true);
-      if (!pendingDocActions.runWhenSaved(messageId, () => { void sendVote(); })) {
-        setVoteButtonsPending(messages, messageId, false);
-        hideVoteButtonsForDoc(messages, messageId);
-        throw new Error("Could not save this answer. Vote is unavailable.");
+      // Trigger animation ONLY on successful upvote (transition to voted state)
+      if (isUpvoteAction && upvoteButton) {
+        upvoteButton.classList.add("upvote-success-animation");
+        // Remove the class after the animation duration (500ms)
+        setTimeout(() => {
+          upvoteButton.classList.remove("upvote-success-animation");
+        }, 500);
       }
     } catch (error) {
       console.error("Error handling vote:", error);
       // Show error message to user
       const errorMessage = document.createElement("div");
       errorMessage.className = "aichatbot-error-message";
-      errorMessage.textContent = error.message || "Failed to record vote. Please try again.";
+      errorMessage.textContent = "Failed to record vote. Please try again.";
       messages.appendChild(errorMessage);
       setTimeout(() => {
         if (messages.contains(errorMessage)) {
@@ -2871,76 +2726,61 @@ function initChatbot() {
         throw new Error("Please select a reason for your feedback");
       }
 
-      const sendFeedback = async () => {
-        try {
-          // Make API call to submit feedback using the auth helper
-          const response = await window.aichatbotAuth.fetchWithAuth(`${getBaseUrl()}${API_PATHS.VOTE}`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              docId: messageId,
-              vote: -1, // Downvote
-              reason: selectedReason.value,
-              comment: comment,
-            }),
-          });
+      // Make API call to submit feedback using the auth helper
+      const response = await window.aichatbotAuth.fetchWithAuth(`${getBaseUrl()}${API_PATHS.VOTE}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          docId: messageId,
+          vote: -1, // Downvote
+          reason: selectedReason.value,
+          comment: comment,
+        }),
+      });
 
-          if (!response.ok) {
-            const errorData = await response.json().catch(() => ({ message: "Failed to submit feedback" }));
-            throw new Error(errorData.message || "Failed to submit feedback");
-          }
-
-          // Update local state
-          votes[messageId] = -1;
-
-          // Update UI (vote buttons)
-          const botMessage = document.querySelector(`[data-doc-id="${messageId}"]`);
-          if (botMessage) {
-            const upvoteButton = botMessage.querySelector(".aichatbot-vote-button:first-child");
-            const downvoteButton = botMessage.querySelector(".aichatbot-vote-button:last-child");
-            updateVoteButtonStates(messageId, upvoteButton, downvoteButton);
-          }
-
-          // Show success message and hide form
-          errorMessage.textContent = "Thanks for your feedback!";
-          errorMessage.classList.add("success");
-          errorMessage.style.display = "block";
-          formElements.forEach((el) => (el.style.display = "none"));
-          if (modalTitle) modalTitle.style.display = "none"; // Hide the title on success
-
-          // Close modal automatically after 2 seconds
-          setTimeout(() => {
-            modal.style.display = "none";
-            // Reset modal for next use (show form, hide message, re-enable buttons)
-            formElements.forEach((el) => (el.style.display = "")); // Use empty string to reset to default display
-            errorMessage.style.display = "none";
-            errorMessage.classList.remove("success");
-            if (modalTitle) modalTitle.style.display = ""; // Restore the title display
-            submitButton.disabled = false;
-            cancelButton.disabled = false;
-          }, 2000);
-        } catch (error) {
-          console.error("Error submitting feedback:", error);
-          errorMessage.textContent = error.message;
-          errorMessage.classList.remove("success"); // Ensure no success style on error
-          errorMessage.style.display = "block";
-          // Re-enable buttons on error
-          if (modalTitle) modalTitle.style.display = ""; // Ensure title is visible on error too
-          submitButton.disabled = false;
-          cancelButton.disabled = false;
-        }
-      };
-      if (!pendingDocActions.runWhenSaved(messageId, () => { void sendFeedback(); })) {
-        throw new Error("Could not save this answer. Vote is unavailable.");
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ message: "Failed to submit feedback" }));
+        throw new Error(errorData.message || "Failed to submit feedback");
       }
+
+      // Update local state
+      votes[messageId] = -1;
+
+      // Update UI (vote buttons)
+      const botMessage = document.querySelector(`[data-doc-id="${messageId}"]`);
+      if (botMessage) {
+        const upvoteButton = botMessage.querySelector(".aichatbot-vote-button:first-child");
+        const downvoteButton = botMessage.querySelector(".aichatbot-vote-button:last-child");
+        updateVoteButtonStates(messageId, upvoteButton, downvoteButton);
+      }
+
+      // Show success message and hide form
+      errorMessage.textContent = "Thanks for your feedback!";
+      errorMessage.classList.add("success");
+      errorMessage.style.display = "block";
+      formElements.forEach((el) => (el.style.display = "none"));
+      if (modalTitle) modalTitle.style.display = "none"; // Hide the title on success
+
+      // Close modal automatically after 2 seconds
+      setTimeout(() => {
+        modal.style.display = "none";
+        // Reset modal for next use (show form, hide message, re-enable buttons)
+        formElements.forEach((el) => (el.style.display = "")); // Use empty string to reset to default display
+        errorMessage.style.display = "none";
+        errorMessage.classList.remove("success");
+        if (modalTitle) modalTitle.style.display = ""; // Restore the title display
+        submitButton.disabled = false;
+        cancelButton.disabled = false;
+      }, 2000);
     } catch (error) {
       console.error("Error submitting feedback:", error);
       errorMessage.textContent = error.message;
-      errorMessage.classList.remove("success");
+      errorMessage.classList.remove("success"); // Ensure no success style on error
       errorMessage.style.display = "block";
-      if (modalTitle) modalTitle.style.display = "";
+      // Re-enable buttons on error
+      if (modalTitle) modalTitle.style.display = ""; // Ensure title is visible on error too
       submitButton.disabled = false;
       cancelButton.disabled = false;
     }

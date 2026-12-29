@@ -2,7 +2,6 @@ import { NextApiRequest, NextApiResponse } from "next";
 import { db } from "@/services/firebase";
 import { getAnswersCollectionName } from "@/utils/server/firestoreUtils";
 import { firestoreQueryGet, firestoreGet } from "@/utils/server/firestoreRetryUtils";
-import { chatSnapshotExists, waitForChatDocument } from "@/utils/server/chatDocumentReady";
 import firebase from "firebase-admin";
 import { verifyToken } from "@/utils/server/jwtUtils";
 import { getSecureUUID } from "@/utils/server/uuidUtils";
@@ -52,10 +51,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     // Get the reference document to determine the cutoff timestamp
     const startDocRef = db.collection(collectionName).doc(startAfterDocId);
-    const startDoc = await waitForChatDocument(
-      () => firestoreGet(startDocRef, "get start document", `docId: ${startAfterDocId}`),
-      chatSnapshotExists
-    );
+    const startDoc = await firestoreGet(startDocRef, "get start document", `docId: ${startAfterDocId}`);
 
     if (!startDoc.exists) {
       return res.status(404).json({ error: "Start document not found" });
