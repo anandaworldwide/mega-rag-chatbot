@@ -13,7 +13,7 @@ import { SiteConfig } from "@/types/siteConfig";
 import { getCommonSiteConfigProps } from "@/utils/server/getCommonSiteConfigProps";
 import { ConversationNotFoundError, loadConversationByDocId } from "@/utils/client/conversationLoader";
 import { logEvent } from "@/utils/client/analytics";
-import { getGreeting, getShowSourcesBelowAnswer, getSiteName } from "@/utils/client/siteConfig";
+import { getGreeting, getSiteName } from "@/utils/client/siteConfig";
 import { ExtendedAIMessage } from "@/types/ExtendedAIMessage";
 import { DocMetadata } from "@/types/DocMetadata";
 import { Document } from "@langchain/core/documents";
@@ -505,7 +505,6 @@ export default function ShareConversation({ siteConfig }: ShareConversationProps
                   lastMessageRef={index === messages.length - 1 ? lastMessageRef : null}
                   voteError={null}
                   allowAllAnswersPage={siteConfig?.allowAllAnswersPage ?? false}
-                  showSourcesBelow={getShowSourcesBelowAnswer(siteConfig)}
                   readOnly={true}
                   sourceLinkCopied={sourceLinkCopied}
                   onSourceExpanded={handleSourceExpanded}

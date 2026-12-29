@@ -171,7 +171,6 @@
     "enableGeographicLocationCheck": true,
     "enableRetrievalTools": true,
     "enableFollowUpStreaming": true,
-    "showSourcesBelowAnswer": true,
     "enableConversationStarring": false,
     "collapseFiltersInAdvancedDrawer": true,
     "feedbackIcon": "michael.jpeg",

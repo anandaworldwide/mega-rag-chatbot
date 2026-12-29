@@ -327,29 +327,7 @@ describe("MessageItem", () => {
     expect(defaultProps.handleCopyLink).toHaveBeenCalledWith("123");
   });
 
-  it("displays sources above message content when showSourcesBelow is false", () => {
-    renderWithQueryClient(<MessageItem {...defaultProps} showSourcesBelow={false} />);
-
-    const sources = screen.getByTestId("sources-list");
-    const answer = screen.getByTestId("react-markdown");
-
-    expect(sources.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING
-    );
-  });
-
-  it("displays sources below message content when showSourcesBelow is true", () => {
-    renderWithQueryClient(<MessageItem {...defaultProps} showSourcesBelow={true} />);
-
-    const sources = screen.getByTestId("sources-list");
-    const answer = screen.getByTestId("react-markdown");
-
-    expect(answer.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING
-    );
-  });
-
-  it("places follow-up pills before sources when showSourcesBelow is true", () => {
+  it("renders answer, then follow-up pills, then sources", () => {
     const messageWithSuggestions: ExtendedAIMessage = {
       ...aiMessage,
       suggestions: [
@@ -358,19 +336,13 @@ describe("MessageItem", () => {
       ],
     };
 
-    renderWithQueryClient(
-      <MessageItem {...defaultProps} message={messageWithSuggestions} showSourcesBelow={true} />
-    );
+    renderWithQueryClient(<MessageItem {...defaultProps} message={messageWithSuggestions} />);
 
     const answer = screen.getByTestId("react-markdown");
-    const actions = screen.getByTestId("message-actions");
     const pills = screen.getByTestId("suggestion-pills");
     const sources = screen.getByTestId("sources-list");
 
-    expect(answer.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING
-    );
-    expect(actions.compareDocumentPosition(pills) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+    expect(answer.compareDocumentPosition(pills) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     );
     expect(pills.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
