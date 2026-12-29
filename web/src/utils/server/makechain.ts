@@ -2716,12 +2716,17 @@ export async function setupAndExecuteLanguageModelChain(
               args: unknown;
               documents: Document[];
               durationMs: number;
+              knownSourceIds: string[];
             }> = [];
             const toolRoundStart = Date.now();
 
             for (const toolCall of pendingToolCalls) {
               const toolCallStart = Date.now();
               let retrievalDocuments: Document[] = [];
+              const knownSourceIdsAtCall =
+                isRetrievalToolName(toolCall.name) && retrievalToolContext
+                  ? Array.from(retrievalToolContext.knownSourceIds)
+                  : [];
               try {
                 console.log(`🔧 Executing tool: ${toolCall.name} with args:`, toolCall.args);
                 if (isRetrievalToolName(toolCall.name)) {
@@ -2769,6 +2774,7 @@ export async function setupAndExecuteLanguageModelChain(
                   args: toolCall.args,
                   documents: retrievalDocuments,
                   durationMs: Date.now() - toolCallStart,
+                  knownSourceIds: knownSourceIdsAtCall,
                 });
               }
             }

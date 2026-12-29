@@ -2,7 +2,7 @@
 
 import * as fbadmin from "firebase-admin"
 import { ModelPerformanceAggregator, ModelPerformanceTracker } from "@/utils/server/modelPerformanceUtils"
-import { MAX_RETRIEVAL_TOOL_CALL_LOGS } from "@/utils/server/retrievalToolCallLog"
+import { hashChatLogDocId, MAX_RETRIEVAL_TOOL_CALL_LOGS } from "@/utils/server/retrievalToolCallLog"
 
 const firestoreFn = fbadmin.firestore as unknown as { FieldValue?: { serverTimestamp: () => string } }
 if (!firestoreFn.FieldValue) {
@@ -92,7 +92,7 @@ describe("ModelPerformanceAggregator", () => {
 
   it("writes retrieval tool call fields on the performance record for 0, 1, and over-cap calls", () => {
     const tracker = new ModelPerformanceTracker()
-    const baseContext = {
+    const savedContext = {
       modelName: "gpt-4o",
       siteId: "default",
       collection: "whole_library",
@@ -102,7 +102,7 @@ describe("ModelPerformanceAggregator", () => {
       totalTokens: 10,
       tokensPerSecond: 5,
       chatLogDocId: "chat-doc-9",
-      convId: "conv-9",
+      isTemporarySession: false,
     }
 
     const zero = tracker.buildRecord(
@@ -112,13 +112,14 @@ describe("ModelPerformanceAggregator", () => {
         firstRetrievalSourceIds: ["chunk-1"],
         firstRetrievalSourceCount: 1,
       },
-      baseContext
+      savedContext
     )
     expect(zero.retrievalToolCalls).toEqual([])
     expect(zero.firstRetrievalSourceIds).toEqual(["chunk-1"])
     expect(zero.firstRetrievalSourceCount).toBe(1)
-    expect(zero.chatLogDocId).toBe("chat-doc-9")
-    expect(zero.convId).toBe("conv-9")
+    expect(zero.chatLogDocIdHash).toBe(hashChatLogDocId("chat-doc-9"))
+    expect(zero).not.toHaveProperty("chatLogDocId")
+    expect(zero).not.toHaveProperty("convId")
 
     const oneCall = {
       toolName: "get_adjacent_chunks",
@@ -134,13 +135,26 @@ describe("ModelPerformanceAggregator", () => {
         firstRetrievalSourceIds: ["chunk-1"],
         firstRetrievalSourceCount: 1,
       },
-      baseContext
+      savedContext
     )
     expect(one.retrievalToolCalls).toEqual([oneCall])
+    expect(one.retrievalToolCalls?.[0].args).not.toHaveProperty("query")
+
+    const temp = tracker.buildRecord(
+      {
+        startTime: 1000,
+        retrievalToolCalls: [oneCall],
+        firstRetrievalSourceCount: 1,
+      },
+      { ...savedContext, isTemporarySession: true, chatLogDocId: "chat-doc-temp" }
+    )
+    expect(temp.chatLogDocIdHash).toBeUndefined()
+    expect(temp).not.toHaveProperty("convId")
+    expect(temp.retrievalToolCalls).toHaveLength(1)
 
     const many = Array.from({ length: MAX_RETRIEVAL_TOOL_CALL_LOGS + 2 }, (_, index) => ({
       toolName: "search_more_sources",
-      args: { query: `q-${index}` },
+      args: { queryLength: index, k: 4 },
       addedDocIds: [`chunk-added-${index}`],
       addedSourceCount: 1,
       durationMs: 10 + index,
@@ -151,10 +165,11 @@ describe("ModelPerformanceAggregator", () => {
         retrievalToolCalls: many,
         firstRetrievalSourceCount: 0,
       },
-      baseContext
+      savedContext
     )
     expect(capped.retrievalToolCalls).toHaveLength(MAX_RETRIEVAL_TOOL_CALL_LOGS)
-    expect(capped.retrievalToolCalls?.[0].args.query).toBe("q-0")
+    expect(capped.retrievalToolCalls?.[0].args.queryLength).toBe(0)
+    expect(capped.retrievalToolCalls?.[0].args).not.toHaveProperty("query")
   })
 
   it("still returns a performance record when retrieval log attachment throws", () => {

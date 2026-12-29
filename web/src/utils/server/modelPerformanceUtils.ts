@@ -82,7 +82,7 @@ export interface ModelPerformanceRecordContext {
   tokensPerSecond: number
   experiment?: string
   chatLogDocId?: string
-  convId?: string
+  isTemporarySession?: boolean
 }
 
 export interface ModelPerformanceRecord {
@@ -100,8 +100,7 @@ export interface ModelPerformanceRecord {
   retrievalToolCalls?: RetrievalToolCallLog[]
   firstRetrievalSourceIds?: string[]
   firstRetrievalSourceCount?: number
-  chatLogDocId?: string
-  convId?: string
+  chatLogDocIdHash?: string
 }
 
 export interface FirestoreTimestampLike {
@@ -318,16 +317,13 @@ export class ModelPerformanceTracker {
     try {
       const retrievalFields: RetrievalPerformanceLogFields = buildRetrievalPerformanceFields(metrics, {
         chatLogDocId: context.chatLogDocId,
-        convId: context.convId,
+        isTemporarySession: context.isTemporarySession,
       })
       record.retrievalToolCalls = retrievalFields.retrievalToolCalls
       record.firstRetrievalSourceIds = retrievalFields.firstRetrievalSourceIds
       record.firstRetrievalSourceCount = retrievalFields.firstRetrievalSourceCount
-      if (retrievalFields.chatLogDocId) {
-        record.chatLogDocId = retrievalFields.chatLogDocId
-      }
-      if (retrievalFields.convId) {
-        record.convId = retrievalFields.convId
+      if (retrievalFields.chatLogDocIdHash) {
+        record.chatLogDocIdHash = retrievalFields.chatLogDocIdHash
       }
     } catch (error) {
       console.warn("Failed to attach retrieval tool call logs to performance record:", error)

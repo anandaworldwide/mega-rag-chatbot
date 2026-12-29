@@ -990,7 +990,6 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
       let requestStatus: "success" | "error" = "success";
       let persistAfterClose: (() => Promise<void>) | null = null;
       let savedDocIdForAfter: string | null = null;
-      let convIdForPerformance: string | undefined;
 
       const sendData = (data: StreamingResponseData) => {
         if (!isControllerClosed) {
@@ -1221,7 +1220,6 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
           } else {
             timingMetrics.documentSaveStart = Date.now();
             const finalConversationId = conversationId || sanitizedInput.convId || uuidv4();
-            convIdForPerformance = finalConversationId;
             const titleScopeForPersistence = buildTitleScopeForPersistence(
               resolvedTitleScope.selection,
               sanitizedInput.titleScope
@@ -1355,8 +1353,10 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
           totalTokens: timingMetrics.totalTokens || 0,
           tokensPerSecond: timingMetrics.tokensPerSecond || 0,
           experiment: resolveTtfbExperiment(),
-          ...(savedDocIdForAfter ? { chatLogDocId: savedDocIdForAfter } : {}),
-          ...(convIdForPerformance ? { convId: convIdForPerformance } : {}),
+          isTemporarySession: sanitizedInput.temporarySession === true,
+          ...(savedDocIdForAfter && sanitizedInput.temporarySession !== true
+            ? { chatLogDocId: savedDocIdForAfter }
+            : {}),
         };
 
         scheduleAfterResponse(async () => {

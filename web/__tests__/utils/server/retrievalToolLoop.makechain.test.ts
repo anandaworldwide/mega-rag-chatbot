@@ -1255,7 +1255,8 @@ describe("makechain retrieval tool loop", () => {
       expect(timingMetrics.firstRetrievalSourceCount).toBe(1);
     });
 
-    it("writes one retrieval tool call with query, added ids, count, and duration", async () => {
+    it("writes one retrieval tool call with queryLength, added ids, count, and duration", async () => {
+      const toolQuery = "Autobiography of a Yogi stories";
       (executeRetrievalTool as jest.Mock).mockResolvedValue({
         ok: true,
         documents: [fetchedDoc],
@@ -1269,7 +1270,9 @@ describe("makechain retrieval tool loop", () => {
       expect(result.fullResponse).toBe(FINAL_ANSWER);
       expect(calls).toHaveLength(1);
       expect(calls[0].toolName).toBe("search_more_sources");
-      expect(calls[0].args).toEqual({ query: "Autobiography of a Yogi stories", k: 8 });
+      expect(calls[0].args).toEqual({ queryLength: toolQuery.length, k: 8 });
+      expect(calls[0].args).not.toHaveProperty("query");
+      expect(JSON.stringify(calls[0])).not.toContain(toolQuery);
       expect(calls[0].addedDocIds).toEqual([fetchedDoc.id]);
       expect(calls[0].addedSourceCount).toBe(1);
       expect(typeof calls[0].durationMs).toBe("number");
@@ -1318,9 +1321,10 @@ describe("makechain retrieval tool loop", () => {
       expect(executeRetrievalTool).toHaveBeenCalledTimes(MAX_RETRIEVAL_TOOL_CALL_LOGS + 2);
       expect(result.fullResponse).toBe(FINAL_ANSWER);
       expect(calls).toHaveLength(MAX_RETRIEVAL_TOOL_CALL_LOGS);
-      expect(calls.map((call) => call.args.query)).toEqual(
-        Array.from({ length: MAX_RETRIEVAL_TOOL_CALL_LOGS }, (_, index) => `q-${index}`)
+      expect(calls.map((call) => call.args.queryLength)).toEqual(
+        Array.from({ length: MAX_RETRIEVAL_TOOL_CALL_LOGS }, (_, index) => `q-${index}`.length)
       );
+      expect(JSON.stringify(calls)).not.toContain('"query":');
     });
 
     it("still returns the answer when retrieval tool call logging throws", async () => {

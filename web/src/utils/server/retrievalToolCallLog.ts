@@ -1,15 +1,20 @@
 /**
  * Performance-doc logging for retrieval tool calls.
  * Logging only. Does not change tool execution or model behavior.
- * Never stores user question text or retrieved source text.
+ * Stores no free text. A tool query is stored as queryLength only.
+ * sourceId is stored only when it exactly matches an id in the current source set.
+ * Saved sessions store chatLogDocIdHash (SHA-256 hex of the chat log document id).
+ * Temporary sessions omit chatLogDocIdHash and have no conversation link.
  */
 
+import { createHash } from "crypto";
+
 export const MAX_RETRIEVAL_TOOL_CALL_LOGS = 5;
-export const MAX_RETRIEVAL_TOOL_QUERY_LOG_LENGTH = 300;
 export const MAX_FIRST_RETRIEVAL_SOURCE_IDS = 20;
+export const MAX_ADDED_DOC_IDS_PER_CALL = 20;
 
 export type RetrievalToolCallLogArgs = {
-  query?: string;
+  queryLength?: number;
   k?: number;
   complete_list?: boolean;
   sourceId?: string;
@@ -48,20 +53,29 @@ function parseCompleteListArg(value: unknown): boolean {
   return false;
 }
 
-export function trimToolQuery(query: string, maxLength = MAX_RETRIEVAL_TOOL_QUERY_LOG_LENGTH): string {
-  const trimmed = query.trim();
-  if (trimmed.length <= maxLength) {
-    return trimmed;
+function toIdSet(knownSourceIds?: Iterable<string> | Set<string> | null): Set<string> {
+  if (!knownSourceIds) {
+    return new Set();
   }
-  return trimmed.slice(0, maxLength);
+  return knownSourceIds instanceof Set ? knownSourceIds : new Set(knownSourceIds);
 }
 
-export function extractDocumentIds(docs: Array<{ id?: unknown } | null | undefined> | undefined): string[] {
+export function hashChatLogDocId(docId: string): string {
+  return createHash("sha256").update(docId, "utf8").digest("hex");
+}
+
+export function extractDocumentIds(
+  docs: Array<{ id?: unknown } | null | undefined> | undefined,
+  cap = MAX_ADDED_DOC_IDS_PER_CALL
+): string[] {
   if (!Array.isArray(docs)) {
     return [];
   }
   const ids: string[] = [];
   for (const doc of docs) {
+    if (ids.length >= cap) {
+      break;
+    }
     if (doc && typeof doc.id === "string" && doc.id.length > 0) {
       ids.push(doc.id);
     }
@@ -69,7 +83,10 @@ export function extractDocumentIds(docs: Array<{ id?: unknown } | null | undefin
   return ids;
 }
 
-export function sanitizeRetrievalToolCallArgs(args: unknown): RetrievalToolCallLogArgs {
+export function sanitizeRetrievalToolCallArgs(
+  args: unknown,
+  knownSourceIds?: Iterable<string> | Set<string> | null
+): RetrievalToolCallLogArgs {
   if (!args || typeof args !== "object" || Array.isArray(args)) {
     return {};
   }
@@ -77,19 +94,13 @@ export function sanitizeRetrievalToolCallArgs(args: unknown): RetrievalToolCallL
   const sanitized: RetrievalToolCallLogArgs = {};
 
   if (typeof input.query === "string") {
-    const query = trimToolQuery(input.query);
-    if (query) {
-      sanitized.query = query;
-    }
+    sanitized.queryLength = input.query.trim().length;
   }
 
   const sourceIdRaw =
     typeof input.sourceId === "string" ? input.sourceId : typeof input.source_id === "string" ? input.source_id : "";
-  if (sourceIdRaw) {
-    const sourceId = trimToolQuery(sourceIdRaw);
-    if (sourceId) {
-      sanitized.sourceId = sourceId;
-    }
+  if (sourceIdRaw && toIdSet(knownSourceIds).has(sourceIdRaw)) {
+    sanitized.sourceId = sourceIdRaw;
   }
 
   const k = asFiniteNumber(input.k);
@@ -119,7 +130,7 @@ export function snapshotFirstRetrievalSources(
 ): FirstRetrievalSourceSnapshot {
   const list = Array.isArray(docs) ? docs : [];
   return {
-    firstRetrievalSourceIds: extractDocumentIds(list).slice(0, MAX_FIRST_RETRIEVAL_SOURCE_IDS),
+    firstRetrievalSourceIds: extractDocumentIds(list, MAX_FIRST_RETRIEVAL_SOURCE_IDS),
     firstRetrievalSourceCount: list.length,
   };
 }
@@ -129,13 +140,14 @@ export function buildRetrievalToolCallLog(input: {
   args: unknown;
   documents: Array<{ id?: unknown } | null | undefined> | undefined;
   durationMs: number;
+  knownSourceIds?: Iterable<string> | Set<string> | null;
 }): RetrievalToolCallLog {
   const documents = Array.isArray(input.documents) ? input.documents : [];
   const durationMs = Number.isFinite(input.durationMs) ? Math.max(0, Math.round(input.durationMs)) : 0;
   return {
     toolName: typeof input.toolName === "string" ? input.toolName : "unknown",
-    args: sanitizeRetrievalToolCallArgs(input.args),
-    addedDocIds: extractDocumentIds(documents),
+    args: sanitizeRetrievalToolCallArgs(input.args, input.knownSourceIds),
+    addedDocIds: extractDocumentIds(documents, MAX_ADDED_DOC_IDS_PER_CALL),
     addedSourceCount: documents.length,
     durationMs,
   };
@@ -163,12 +175,37 @@ export function appendRetrievalToolCallLog(
   return [...current, entry].slice(0, cap);
 }
 
+function pickSafeCallArgs(args: RetrievalToolCallLogArgs | undefined): RetrievalToolCallLogArgs {
+  if (!args || typeof args !== "object") {
+    return {};
+  }
+  const safe: RetrievalToolCallLogArgs = {};
+  if (typeof args.queryLength === "number" && Number.isFinite(args.queryLength)) {
+    safe.queryLength = Math.max(0, Math.round(args.queryLength));
+  }
+  if (typeof args.k === "number" && Number.isFinite(args.k)) {
+    safe.k = args.k;
+  }
+  if (typeof args.numBefore === "number" && Number.isFinite(args.numBefore)) {
+    safe.numBefore = args.numBefore;
+  }
+  if (typeof args.numAfter === "number" && Number.isFinite(args.numAfter)) {
+    safe.numAfter = args.numAfter;
+  }
+  if (typeof args.complete_list === "boolean") {
+    safe.complete_list = args.complete_list;
+  }
+  if (typeof args.sourceId === "string" && args.sourceId) {
+    safe.sourceId = args.sourceId;
+  }
+  return safe;
+}
+
 export type RetrievalPerformanceLogFields = {
   retrievalToolCalls: RetrievalToolCallLog[];
   firstRetrievalSourceIds: string[];
   firstRetrievalSourceCount: number;
-  chatLogDocId?: string;
-  convId?: string;
+  chatLogDocIdHash?: string;
 };
 
 export function buildRetrievalPerformanceFields(
@@ -177,7 +214,7 @@ export function buildRetrievalPerformanceFields(
     firstRetrievalSourceIds?: string[];
     firstRetrievalSourceCount?: number;
   },
-  context: { chatLogDocId?: string; convId?: string } = {}
+  context: { chatLogDocId?: string; isTemporarySession?: boolean } = {}
 ): RetrievalPerformanceLogFields {
   const ids = Array.isArray(metrics.firstRetrievalSourceIds)
     ? metrics.firstRetrievalSourceIds.filter((id) => typeof id === "string" && id.length > 0)
@@ -188,15 +225,22 @@ export function buildRetrievalPerformanceFields(
       : ids.length;
 
   const fields: RetrievalPerformanceLogFields = {
-    retrievalToolCalls: capRetrievalToolCallLogs(metrics.retrievalToolCalls),
+    retrievalToolCalls: capRetrievalToolCallLogs(metrics.retrievalToolCalls).map((call) => ({
+      toolName: call.toolName,
+      args: pickSafeCallArgs(call.args),
+      addedDocIds: Array.isArray(call.addedDocIds) ? call.addedDocIds.slice(0, MAX_ADDED_DOC_IDS_PER_CALL) : [],
+      addedSourceCount: Number.isFinite(call.addedSourceCount) ? call.addedSourceCount : 0,
+      durationMs: Number.isFinite(call.durationMs) ? call.durationMs : 0,
+    })),
     firstRetrievalSourceIds: ids.slice(0, MAX_FIRST_RETRIEVAL_SOURCE_IDS),
     firstRetrievalSourceCount: count,
   };
-  if (typeof context.chatLogDocId === "string" && context.chatLogDocId) {
-    fields.chatLogDocId = context.chatLogDocId;
+
+  if (context.isTemporarySession === true) {
+    return fields;
   }
-  if (typeof context.convId === "string" && context.convId) {
-    fields.convId = context.convId;
+  if (typeof context.chatLogDocId === "string" && context.chatLogDocId) {
+    fields.chatLogDocIdHash = hashChatLogDocId(context.chatLogDocId);
   }
   return fields;
 }
@@ -227,6 +271,7 @@ export function recordRetrievalToolCallSafely(
     args: unknown;
     documents: Array<{ id?: unknown } | null | undefined> | undefined;
     durationMs: number;
+    knownSourceIds?: Iterable<string> | Set<string> | null;
   }
 ): void {
   if (!timingMetrics) {
