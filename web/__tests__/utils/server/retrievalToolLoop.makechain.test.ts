@@ -168,6 +168,7 @@ import {
   RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE,
   RETRIEVAL_INCOMPLETE_USER_MESSAGE,
 } from "@/utils/server/tools/retrievalTools";
+import { MAX_RETRIEVAL_TOOL_CALL_LOGS, type RetrievalToolCallLog } from "@/utils/server/retrievalToolCallLog";
 import type { SiteConfig } from "@/types/siteConfig";
 import type { StreamingResponseData } from "@/types/StreamingResponseData";
 
@@ -207,6 +208,7 @@ async function runLoop(
     onEvent?: (data: StreamingResponseData) => void;
     streamFollowUp?: boolean;
     siteId?: string;
+    timingMetrics?: Record<string, unknown>;
   }
 ) {
   const events: StreamingResponseData[] = [];
@@ -250,7 +252,7 @@ async function runLoop(
     Date.now(),
     true,
     undefined,
-    {},
+    options?.timingMetrics ?? {},
     "grok-4.5",
     undefined,
     "whole_library",
@@ -1236,6 +1238,113 @@ describe("makechain retrieval tool loop", () => {
       expect(result.fullResponse).toBe(FINAL_ANSWER);
       expect(executeRetrievalTool).toHaveBeenCalledTimes(1);
       assertZ1Z2(events, result.fullResponse);
+    });
+  });
+
+  describe("retrieval tool call performance logging", () => {
+    it("writes empty retrievalToolCalls when the run has 0 tool calls", async () => {
+      stubFirstPassTextOnly(HEADED_REAL_ANSWER, "What is daily attunement?");
+      const timingMetrics: Record<string, unknown> = {};
+
+      const { result } = await runLoop("What is daily attunement?", { timingMetrics });
+
+      expect(executeRetrievalTool).not.toHaveBeenCalled();
+      expect(result.fullResponse).toBe(HEADED_REAL_ANSWER);
+      expect(timingMetrics.retrievalToolCalls).toEqual([]);
+      expect(timingMetrics.firstRetrievalSourceIds).toEqual([initialDoc.id]);
+      expect(timingMetrics.firstRetrievalSourceCount).toBe(1);
+    });
+
+    it("writes one retrieval tool call with query, added ids, count, and duration", async () => {
+      (executeRetrievalTool as jest.Mock).mockResolvedValue({
+        ok: true,
+        documents: [fetchedDoc],
+        content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+      });
+      const timingMetrics: Record<string, unknown> = {};
+
+      const { result } = await runLoop(undefined, { timingMetrics });
+      const calls = timingMetrics.retrievalToolCalls as RetrievalToolCallLog[];
+
+      expect(result.fullResponse).toBe(FINAL_ANSWER);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].toolName).toBe("search_more_sources");
+      expect(calls[0].args).toEqual({ query: "Autobiography of a Yogi stories", k: 8 });
+      expect(calls[0].addedDocIds).toEqual([fetchedDoc.id]);
+      expect(calls[0].addedSourceCount).toBe(1);
+      expect(typeof calls[0].durationMs).toBe("number");
+      expect(calls[0].durationMs).toBeGreaterThanOrEqual(0);
+      expect(JSON.stringify(calls[0])).not.toContain(fetchedDoc.pageContent);
+      expect(timingMetrics.firstRetrievalSourceIds).toEqual([initialDoc.id]);
+      expect(timingMetrics.firstRetrievalSourceCount).toBe(1);
+    });
+
+    it("caps retrievalToolCalls when the run has more calls than the cap", async () => {
+      mockFirstPassInvoke = jest.fn().mockImplementation(async (_input, options) => {
+        const onToken = options?.callbacks?.[0]?.handleLLMNewToken;
+        if (typeof onToken === "function") {
+          onToken(STATUS_LINE);
+        }
+        return {
+          answer: {
+            content: STATUS_LINE,
+            tool_call_chunks: Array.from({ length: MAX_RETRIEVAL_TOOL_CALL_LOGS + 2 }, (_, index) => ({
+              id: `call_search_more_${index}`,
+              name: "search_more_sources",
+              args: `{"query":"q-${index}","k":4}`,
+              index,
+            })),
+          },
+          sourceDocuments: [initialDoc],
+          question: "Give me some stories from Autobiography of a Yogi",
+        };
+      });
+      (executeRetrievalTool as jest.Mock).mockImplementation(async (_name, args) => ({
+        ok: true,
+        documents: [
+          new Document({
+            pageContent: "extra passage",
+            metadata: { title: "Test" },
+            id: `chunk-added-${String(args.query)}`,
+          }),
+        ],
+        content: { message: "Retrieved 1 additional source(s)." },
+      }));
+      const timingMetrics: Record<string, unknown> = {};
+
+      const { result } = await runLoop(undefined, { timingMetrics });
+      const calls = timingMetrics.retrievalToolCalls as RetrievalToolCallLog[];
+
+      expect(executeRetrievalTool).toHaveBeenCalledTimes(MAX_RETRIEVAL_TOOL_CALL_LOGS + 2);
+      expect(result.fullResponse).toBe(FINAL_ANSWER);
+      expect(calls).toHaveLength(MAX_RETRIEVAL_TOOL_CALL_LOGS);
+      expect(calls.map((call) => call.args.query)).toEqual(
+        Array.from({ length: MAX_RETRIEVAL_TOOL_CALL_LOGS }, (_, index) => `q-${index}`)
+      );
+    });
+
+    it("still returns the answer when retrieval tool call logging throws", async () => {
+      (executeRetrievalTool as jest.Mock).mockResolvedValue({
+        ok: true,
+        documents: [fetchedDoc],
+        content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+      });
+      const timingMetrics: Record<string, unknown> = {};
+      Object.defineProperty(timingMetrics, "retrievalToolCalls", {
+        configurable: true,
+        get() {
+          throw new Error("log failed");
+        },
+        set() {
+          throw new Error("log failed");
+        },
+      });
+
+      const { result } = await runLoop(undefined, { timingMetrics });
+
+      expect(executeRetrievalTool).toHaveBeenCalled();
+      expect(result.fullResponse).toBe(FINAL_ANSWER);
+      expect(console.warn).toHaveBeenCalled();
     });
   });
 });

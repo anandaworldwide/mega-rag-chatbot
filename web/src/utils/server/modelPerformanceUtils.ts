@@ -2,6 +2,11 @@ import * as fbadmin from "firebase-admin"
 import { db } from "@/services/firebase"
 import { firestoreAdd } from "@/utils/server/firestoreRetryUtils"
 import { getModelPerformanceCollectionName } from "@/utils/server/firestoreUtils"
+import {
+  buildRetrievalPerformanceFields,
+  type RetrievalPerformanceLogFields,
+  type RetrievalToolCallLog,
+} from "@/utils/server/retrievalToolCallLog"
 
 export interface TimingMetricsInput {
   startTime: number
@@ -34,6 +39,9 @@ export interface TimingMetricsInput {
   cachedTokens?: number
   completionTokens?: number
   reasoningTokens?: number
+  retrievalToolCalls?: RetrievalToolCallLog[]
+  firstRetrievalSourceIds?: string[]
+  firstRetrievalSourceCount?: number
 }
 
 export interface ModelPerformanceTimingBreakdown {
@@ -73,6 +81,8 @@ export interface ModelPerformanceRecordContext {
   totalTokens: number
   tokensPerSecond: number
   experiment?: string
+  chatLogDocId?: string
+  convId?: string
 }
 
 export interface ModelPerformanceRecord {
@@ -87,6 +97,11 @@ export interface ModelPerformanceRecord {
   experiment?: string
   timings: ModelPerformanceTimingBreakdown
   createdAt: fbadmin.firestore.FieldValue
+  retrievalToolCalls?: RetrievalToolCallLog[]
+  firstRetrievalSourceIds?: string[]
+  firstRetrievalSourceCount?: number
+  chatLogDocId?: string
+  convId?: string
 }
 
 export interface FirestoreTimestampLike {
@@ -286,7 +301,7 @@ export class ModelPerformanceTracker {
   ): ModelPerformanceRecord {
     const timings = this.buildTimingBreakdown(metrics)
 
-    return {
+    const record: ModelPerformanceRecord = {
       model: context.modelName,
       siteId: context.siteId,
       collection: context.collection,
@@ -299,6 +314,26 @@ export class ModelPerformanceTracker {
       timings,
       createdAt: fbadmin.firestore.FieldValue.serverTimestamp(),
     }
+
+    try {
+      const retrievalFields: RetrievalPerformanceLogFields = buildRetrievalPerformanceFields(metrics, {
+        chatLogDocId: context.chatLogDocId,
+        convId: context.convId,
+      })
+      record.retrievalToolCalls = retrievalFields.retrievalToolCalls
+      record.firstRetrievalSourceIds = retrievalFields.firstRetrievalSourceIds
+      record.firstRetrievalSourceCount = retrievalFields.firstRetrievalSourceCount
+      if (retrievalFields.chatLogDocId) {
+        record.chatLogDocId = retrievalFields.chatLogDocId
+      }
+      if (retrievalFields.convId) {
+        record.convId = retrievalFields.convId
+      }
+    } catch (error) {
+      console.warn("Failed to attach retrieval tool call logs to performance record:", error)
+    }
+
+    return record
   }
 
   public async recordChatPerformance(record: ModelPerformanceRecord) {

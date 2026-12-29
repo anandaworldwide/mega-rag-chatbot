@@ -377,7 +377,8 @@ Data is stored across multiple services:
   - **`modelComparisons`, `modelComparisonVotes` (Collections):** Data related to A/B testing or comparing different LLM
     responses.
   - **`modelPerformance` (Collection):** Environment-prefixed (`dev_model_performance`, `prod_model_performance`)
-    records of per-request performance metrics (timings, tokens, model name, site ID, and status).
+    records of per-request performance metrics (timings, tokens, model name, site ID, and status). Also stores
+    `retrievalToolCalls`, first-retrieval source ids or count, and `chatLogDocId` / `convId` join keys.
   - **`ingestQueue` (Collection - Inferred):** Used by Python scripts to manage the data ingestion pipeline for sources
     like websites, PDFs, audio, video, and SQL databases.
 
