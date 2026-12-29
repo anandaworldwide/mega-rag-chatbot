@@ -22,7 +22,7 @@ interface SuggestionInteractionRequest {
   convId: string;
   suggestionId: string;
   type: "deeper" | "broader" | "apply";
-  position: number; // Position within the lane (0-indexed)
+  position: number; // Position in the single-row pill list (0-indexed)
   questionHash?: string; // Optional hash of the question for deduplication
 }
 
