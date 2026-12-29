@@ -333,7 +333,7 @@ export async function sendPendingAccessRequestNagEmail(options: {
     options.adminIsApprover === false ? "Hi," : `Hi ${adminName},`;
 
   const params = createEmailParams(
-    process.env.CONTACT_EMAIL || "noreply@[REDACTED].org",
+    process.env.CONTACT_EMAIL || "noreply@ananda.org", // pragma: allowlist secret
     options.toEmails,
     `Reminder: Pending ${brand} Access Request for ${requesterName}`,
     {

@@ -104,15 +104,15 @@ describe("/api/cron/nagPendingAccessRequests", () => {
     process.env = {
       ...originalEnv,
       NODE_ENV: "development",
-      SITE_ID: "[REDACTED]",
+      SITE_ID: "test-site",
       NEXT_PUBLIC_BASE_URL: "https://example.com",
     };
 
     mockLoadSiteConfig.mockResolvedValue({
-      siteId: "[REDACTED]",
+      siteId: "test-site",
       requireLogin: true,
-      shortname: "Luca",
-      name: "Luca",
+      shortname: "Test Site",
+      name: "Test Site",
     } as any);
 
     mockResolveRecipients.mockResolvedValue({
@@ -170,7 +170,7 @@ describe("/api/cron/nagPendingAccessRequests", () => {
 
   it("skips sites that do not require login", async () => {
     mockLoadSiteConfig.mockResolvedValue({
-      siteId: "[REDACTED]-public",
+      siteId: "test-public",
       requireLogin: false,
     } as any);
 
@@ -266,7 +266,7 @@ describe("/api/cron/nagPendingAccessRequests", () => {
 
   it("uses site config delay overrides", async () => {
     mockLoadSiteConfig.mockResolvedValue({
-      siteId: "[REDACTED]",
+      siteId: "test-site",
       requireLogin: true,
       accessRequestReminders: { firstDelayHours: 12, secondDelayHours: 36, maxCount: 2 },
     } as any);

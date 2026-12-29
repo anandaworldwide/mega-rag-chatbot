@@ -197,8 +197,8 @@ describe("sendPendingAccessRequestNagEmail", () => {
       SITE_ID: "test-site",
     };
     mockLoadSiteConfig.mockResolvedValue({
-      shortname: "Luca",
-      name: "Luca",
+      shortname: "Test Site",
+      name: "Test Site",
     } as any);
   });
 
