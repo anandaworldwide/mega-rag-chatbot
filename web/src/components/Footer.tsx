@@ -3,6 +3,7 @@ import React from "react";
 import Link from "next/link";
 import { SiteConfig } from "@/types/siteConfig";
 import { getFooterConfig } from "@/utils/client/siteConfig";
+import { replaceYearPlaceholder, YEAR_PLACEHOLDER } from "@/utils/replaceYearPlaceholder";
 
 interface FooterProps {
   siteConfig: SiteConfig | null;
@@ -29,6 +30,9 @@ const Footer: React.FC<FooterProps> = ({ siteConfig, onFeedbackClick }) => {
         <div className="mx-auto max-w-[800px] px-4">
           <div className="flex flex-wrap justify-center items-center">
             {footerConfig.links.map((link, index) => {
+              const displayLabel = replaceYearPlaceholder(link.label);
+              // Year-boundary SSR vs hydration mismatch is possible only on this text node.
+              const suppressYearHydration = link.label.includes(YEAR_PLACEHOLDER);
               // Add default icons if not specified in config
               let icon = link.icon;
               if (!icon) {
@@ -51,7 +55,7 @@ const Footer: React.FC<FooterProps> = ({ siteConfig, onFeedbackClick }) => {
 
               const content = (
                 <>
-                  {link.label}
+                  {displayLabel}
                   {icon && <span className="material-icons text-sm ml-1">{icon}</span>}
                 </>
               );
@@ -59,7 +63,11 @@ const Footer: React.FC<FooterProps> = ({ siteConfig, onFeedbackClick }) => {
               // Render non-clickable text
               if (!link.url) {
                 return (
-                  <span key={index} className="text-sm mx-2 my-1 inline-flex items-center">
+                  <span
+                    key={index}
+                    className="text-sm mx-2 my-1 inline-flex items-center"
+                    suppressHydrationWarning={suppressYearHydration}
+                  >
                     {content}
                   </span>
                 );
@@ -74,6 +82,7 @@ const Footer: React.FC<FooterProps> = ({ siteConfig, onFeedbackClick }) => {
                     key={index}
                     href={link.url}
                     className="text-sm hover:text-slate-600 cursor-pointer mx-2 my-1 inline-flex items-center"
+                    suppressHydrationWarning={suppressYearHydration}
                   >
                     {content}
                   </a>
@@ -85,6 +94,7 @@ const Footer: React.FC<FooterProps> = ({ siteConfig, onFeedbackClick }) => {
                     key={index}
                     href={link.url}
                     className="text-sm hover:text-slate-600 cursor-pointer mx-2 my-1 inline-flex items-center"
+                    suppressHydrationWarning={suppressYearHydration}
                   >
                     {content}
                   </Link>

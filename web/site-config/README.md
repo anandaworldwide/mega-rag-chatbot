@@ -38,9 +38,6 @@ settings.
 - `enableFollowUpStreaming`: Optional boolean. Default is false. When true, the web client and the
   embed widget send `streamFollowUp: true` on `/api/chat/v1`. The server then streams the follow-up
   answer. This flag lives in site config only. It has no environment variable.
-- `enableConversationStarring`: Optional boolean. Default is true. When false, the web client hides
-  star controls and does not call starring endpoints. This flag lives in site config only. It has no
-  environment variable.
 - `collapseFiltersInAdvancedDrawer`: Optional boolean. Default is false. When true, content filter
   controls sit in an Advanced drawer that starts closed. This flag lives in site config only. It has
   no environment variable.
@@ -112,6 +109,11 @@ When `enableAutoAuthorScope` is enabled:
   "Your comments help us fix search results." A site can set its own wording in `config.json`.
 - `loginImage`: Image to display on the login screen
 - `happyPathCheck`: Optional login happy-path check. Set `enabled` to `true` for a login site to run the scheduled check. Put the production URL in `productionBaseUrl`, extra production host names in `productionHosts`, the automated-test requester name in `requesterName`, and the full name of the expected approver in `expectedApproverName`. An enabled site needs `expectedApproverName`. Optional `testEmail` uses the generic default when it is absent. Other sites stay off unless this object has `enabled: true`.
+- `footer.links`: Optional footer links. Each item has `label`, optional `url`, and optional `icon`. Put `{year}` in a
+  `label` to insert the current calendar year at render time. Example: `Copyright © {year} Example`. The renderer
+  replaces every `{year}` token with `new Date().getFullYear()`. Labels without `{year}` stay unchanged. The helper
+  runs the same way on the server and the client. A year change between SSR and hydration is rare; the year text
+  node uses `suppressHydrationWarning` in that case.
 
 ## Prompts
 

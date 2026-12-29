@@ -60,10 +60,6 @@ export const getEnableAutoAuthorScope = (siteConfig: SiteConfig | null) =>
 export const getEnableFollowUpStreaming = (siteConfig: SiteConfig | null) =>
   siteConfig?.enableFollowUpStreaming === true;
 
-// Conversation starring stays on when the flag is omitted (current behavior)
-export const getEnableConversationStarring = (siteConfig: SiteConfig | null) =>
-  siteConfig?.enableConversationStarring !== false;
-
 // Content filters stay in the options row when the flag is omitted (current behavior)
 export const getCollapseFiltersInAdvancedDrawer = (siteConfig: SiteConfig | null) =>
   siteConfig?.collapseFiltersInAdvancedDrawer === true;

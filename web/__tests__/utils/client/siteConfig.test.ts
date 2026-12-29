@@ -24,7 +24,6 @@ import {
   getEnableAutoAuthorScope,
   getDefaultCollectionKey,
   getEnableFollowUpStreaming,
-  getEnableConversationStarring,
   getCollapseFiltersInAdvancedDrawer,
   getHasContentFilters,
 } from "@/utils/client/siteConfig";
@@ -96,7 +95,6 @@ describe("siteConfig utils", () => {
       expect(getEnableAutoAuthorScope(null)).toBe(false);
       expect(getDefaultCollectionKey(null)).toBe("whole_library");
       expect(getEnableFollowUpStreaming(null)).toBe(false);
-      expect(getEnableConversationStarring(null)).toBe(true);
       expect(getCollapseFiltersInAdvancedDrawer(null)).toBe(false);
       expect(getHasContentFilters(null)).toBe(false);
     });
@@ -174,16 +172,6 @@ describe("siteConfig utils", () => {
       expect(getEnableFollowUpStreaming({ ...mockSiteConfig, enableFollowUpStreaming: false })).toBe(false);
       expect(getEnableFollowUpStreaming({ ...mockSiteConfig, enableFollowUpStreaming: undefined })).toBe(false);
       expect(getEnableFollowUpStreaming(mockSiteConfig)).toBe(false);
-    });
-  });
-
-  describe("conversation starring flag", () => {
-    it("defaults to on when omitted so current sites keep starring", () => {
-      expect(getEnableConversationStarring(null)).toBe(true);
-      expect(getEnableConversationStarring(mockSiteConfig)).toBe(true);
-      expect(getEnableConversationStarring({ ...mockSiteConfig, enableConversationStarring: undefined })).toBe(true);
-      expect(getEnableConversationStarring({ ...mockSiteConfig, enableConversationStarring: true })).toBe(true);
-      expect(getEnableConversationStarring({ ...mockSiteConfig, enableConversationStarring: false })).toBe(false);
     });
   });
 
