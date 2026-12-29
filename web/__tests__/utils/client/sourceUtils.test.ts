@@ -1,6 +1,6 @@
 import { Document } from "@langchain/core/documents";
 import { DocMetadata } from "@/types/DocMetadata";
-import { generateSourceId, generateSourceDeepLink } from "@/utils/client/sourceUtils";
+import { generateSourceId, generateSourceDeepLink, getCitationSourceHref, toSafeHttpHref } from "@/utils/client/sourceUtils";
 
 describe("sourceUtils - generateSourceId", () => {
   it("returns audio hash-based ids when file_hash is available", () => {
@@ -86,5 +86,68 @@ describe("sourceUtils - generateSourceDeepLink", () => {
     };
 
     expect(generateSourceDeepLink("doc-123", doc)).toBe("https://chat.example.com/share/doc-123#source-audio-hash999");
+  });
+});
+
+describe("toSafeHttpHref", () => {
+  it("allows http and https URLs", () => {
+    expect(toSafeHttpHref("https://example.com/talk")).toBe("https://example.com/talk");
+    expect(toSafeHttpHref("http://example.com/talk")).toBe("http://example.com/talk");
+  });
+
+  it("prefixes a missing protocol only for host-like values, matching SourcesList", () => {
+    expect(toSafeHttpHref("example.com/talk")).toBe("https://example.com/talk");
+    expect(toSafeHttpHref("www.example.com")).toBe("https://www.example.com/");
+  });
+
+  it("rejects javascript, data, and relative paths", () => {
+    expect(toSafeHttpHref("javascript:alert(1)")).toBeNull();
+    expect(toSafeHttpHref("data:text/html,hi")).toBeNull();
+    expect(toSafeHttpHref("/local/path")).toBeNull();
+    expect(toSafeHttpHref("../escape")).toBeNull();
+    expect(toSafeHttpHref("//evil.example/path")).toBeNull();
+    expect(toSafeHttpHref("relative/path")).toBeNull();
+    expect(toSafeHttpHref("talks/missing-talk.mp3")).toBeNull();
+  });
+});
+
+describe("getCitationSourceHref", () => {
+  it("returns a safe href from citation metadata", () => {
+    const doc: Document<DocMetadata> = {
+      pageContent: "",
+      metadata: {
+        title: "Talk",
+        type: "audio",
+        library: "treasures",
+        source: "example.com/original",
+      },
+    };
+    expect(getCitationSourceHref(doc)).toBe("https://example.com/original");
+  });
+
+  it("does not turn a relative citation value into an https URL", () => {
+    const doc: Document<DocMetadata> = {
+      pageContent: "",
+      metadata: {
+        title: "Talk",
+        type: "audio",
+        library: "treasures",
+        source: "relative/path",
+      },
+    };
+    expect(getCitationSourceHref(doc)).toBeNull();
+  });
+
+  it("rejects an unsafe citation source", () => {
+    const doc: Document<DocMetadata> = {
+      pageContent: "",
+      metadata: {
+        title: "Talk",
+        type: "audio",
+        library: "treasures",
+        source: "javascript:alert(1)",
+      },
+    };
+    expect(getCitationSourceHref(doc)).toBeNull();
   });
 });
