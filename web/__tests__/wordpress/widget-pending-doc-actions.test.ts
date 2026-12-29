@@ -19,7 +19,6 @@ type PendingDocActions = {
   noteAllocated: (docId: string) => void;
   markSaved: (docId: string) => void;
   markFailed: (docId: string) => void;
-  flush: (docId: string) => void;
   runWhenSaved: (docId: string, action: () => void) => boolean;
   getState: (docId: string) => string | undefined;
   reset: () => void;
@@ -81,29 +80,5 @@ describe("WordPress widget pending doc actions", () => {
     const runs: string[] = [];
     expect(pending.runWhenSaved("old-doc", () => runs.push("vote"))).toBe(true);
     expect(runs).toEqual(["vote"]);
-  });
-
-  test("keeps only the last queued vote per docId", () => {
-    const { aichatbotCreatePendingDocActions } = loadWidgetHelpers();
-    const pending = aichatbotCreatePendingDocActions();
-    const runs: string[] = [];
-    pending.noteAllocated("widget-last");
-    pending.runWhenSaved("widget-last", () => runs.push("first"));
-    pending.runWhenSaved("widget-last", () => runs.push("second"));
-    pending.markSaved("widget-last");
-    expect(runs).toEqual(["second"]);
-  });
-
-  test("flush runs the last vote and later clicks run immediately", () => {
-    const { aichatbotCreatePendingDocActions } = loadWidgetHelpers();
-    const pending = aichatbotCreatePendingDocActions();
-    const runs: string[] = [];
-    pending.noteAllocated("widget-flush");
-    pending.runWhenSaved("widget-flush", () => runs.push("queued"));
-    pending.flush("widget-flush");
-    expect(runs).toEqual(["queued"]);
-    expect(pending.getState("widget-flush")).toBeUndefined();
-    pending.runWhenSaved("widget-flush", () => runs.push("direct"));
-    expect(runs).toEqual(["queued", "direct"]);
   });
 });

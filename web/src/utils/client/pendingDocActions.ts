@@ -1,7 +1,6 @@
 /**
  * Queue id actions until the chat stream confirms the Firestore save.
- * A failed save cancels the queue. Stream end without a result flushes.
- * Only the last queued action per docId runs.
+ * A failed save cancels the queue.
  */
 
 export type DocSaveState = "pending" | "saved" | "failed";
@@ -9,32 +8,18 @@ export type DocSaveState = "pending" | "saved" | "failed";
 type QueuedAction = () => void | Promise<void>;
 
 const states = new Map<string, DocSaveState>();
-const lastActionByDoc = new Map<string, QueuedAction>();
-const pendingDocByConv = new Map<string, string>();
+const queues = new Map<string, QueuedAction[]>();
 
 export function resetPendingDocActionsForTests(): void {
   states.clear();
-  lastActionByDoc.clear();
-  pendingDocByConv.clear();
+  queues.clear();
 }
 
 export function getDocSaveState(docId: string): DocSaveState | undefined {
   return states.get(docId);
 }
 
-export function getPendingDocIdForConv(convId: string): string | undefined {
-  return pendingDocByConv.get(convId);
-}
-
-function unbindConv(docId: string): void {
-  for (const [convId, pendingId] of pendingDocByConv) {
-    if (pendingId === docId) {
-      pendingDocByConv.delete(convId);
-    }
-  }
-}
-
-export function noteAllocatedDocId(docId: string, convId?: string): void {
+export function noteAllocatedDocId(docId: string): void {
   if (!docId) {
     return;
   }
@@ -43,18 +28,6 @@ export function noteAllocatedDocId(docId: string, convId?: string): void {
     return;
   }
   states.set(docId, "pending");
-  if (convId) {
-    pendingDocByConv.set(convId, docId);
-  }
-}
-
-export function bindPendingDocConv(docId: string, convId: string): void {
-  if (!docId || !convId) {
-    return;
-  }
-  if (states.get(docId) === "pending") {
-    pendingDocByConv.set(convId, docId);
-  }
 }
 
 export function markDocSaved(docId: string): void {
@@ -62,10 +35,9 @@ export function markDocSaved(docId: string): void {
     return;
   }
   states.set(docId, "saved");
-  const action = lastActionByDoc.get(docId);
-  lastActionByDoc.delete(docId);
-  unbindConv(docId);
-  if (action) {
+  const queued = queues.get(docId) ?? [];
+  queues.delete(docId);
+  for (const action of queued) {
     void action();
   }
 }
@@ -75,32 +47,11 @@ export function markDocSaveFailed(docId: string): void {
     return;
   }
   states.set(docId, "failed");
-  lastActionByDoc.delete(docId);
-  unbindConv(docId);
+  queues.delete(docId);
 }
 
 /**
- * Run the last queued action and clear pending so later clicks hit the server.
- * Use this when the stream ends without saved or saveFailed.
- */
-export function flushPendingDoc(docId: string): void {
-  if (!docId) {
-    return;
-  }
-  if (states.get(docId) !== "pending") {
-    return;
-  }
-  const action = lastActionByDoc.get(docId);
-  lastActionByDoc.delete(docId);
-  states.delete(docId);
-  unbindConv(docId);
-  if (action) {
-    void action();
-  }
-}
-
-/**
- * Run `action` now if the doc is saved. Queue it (last intent only) while pending.
+ * Run `action` now if the doc is saved. Queue it while the save is pending.
  * Return false when the save already failed.
  */
 export function runWhenDocSaved(docId: string, action: QueuedAction): boolean {
@@ -112,21 +63,10 @@ export function runWhenDocSaved(docId: string, action: QueuedAction): boolean {
     return false;
   }
   if (state === "pending") {
-    lastActionByDoc.set(docId, action);
+    const queued = queues.get(docId) ?? [];
+    queued.push(action);
+    queues.set(docId, queued);
     return true;
-  }
-  void action();
-  return true;
-}
-
-export function runWhenConvSaved(convId: string, action: QueuedAction): boolean {
-  if (!convId) {
-    void action();
-    return true;
-  }
-  const docId = pendingDocByConv.get(convId);
-  if (docId) {
-    return runWhenDocSaved(docId, action);
   }
   void action();
   return true;

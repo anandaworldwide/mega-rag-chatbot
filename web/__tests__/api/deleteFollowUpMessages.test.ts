@@ -2,7 +2,7 @@ import { createMocks } from "node-mocks-http";
 import { verifyToken } from "@/utils/server/jwtUtils";
 import { getSecureUUID } from "@/utils/server/uuidUtils";
 import { requireAdminRole } from "@/utils/server/authz";
-import { firestoreQueryGet, firestoreGet, firestoreSet } from "@/utils/server/firestoreRetryUtils";
+import { firestoreQueryGet, firestoreGet } from "@/utils/server/firestoreRetryUtils";
 import * as firebaseService from "@/services/firebase";
 
 // Mock dependencies
@@ -18,7 +18,6 @@ const mockGetSecureUUID = getSecureUUID as jest.MockedFunction<typeof getSecureU
 const mockRequireAdminRole = requireAdminRole as jest.MockedFunction<typeof requireAdminRole>;
 const mockFirestoreQueryGet = firestoreQueryGet as jest.MockedFunction<typeof firestoreQueryGet>;
 const mockFirestoreGet = firestoreGet as jest.MockedFunction<typeof firestoreGet>;
-const mockFirestoreSet = firestoreSet as jest.MockedFunction<typeof firestoreSet>;
 const mockDb = firebaseService.db as any;
 
 // Mock getAnswersCollectionName
@@ -81,7 +80,6 @@ describe("/api/deleteFollowUpMessages", () => {
 
     const mockBatch = {
       delete: jest.fn(),
-      set: jest.fn(),
       commit: jest.fn().mockResolvedValue({}),
     };
     mockDb.batch = jest.fn().mockReturnValue(mockBatch);
@@ -362,7 +360,7 @@ describe("/api/deleteFollowUpMessages", () => {
       });
     });
 
-    it("should return 409 when start document not found", async () => {
+    it("should return 404 when start document not found", async () => {
       const { req, res } = createMocks({
         method: "POST",
         headers: { authorization: "Bearer valid-token" },
@@ -378,23 +376,14 @@ describe("/api/deleteFollowUpMessages", () => {
         data: () => null,
       };
       mockFirestoreGet.mockResolvedValue(mockStartDoc as any);
-      mockFirestoreSet.mockResolvedValue(undefined as any);
 
       await handler(req as any, res as any);
 
-      expect(res._getStatusCode()).toBe(409);
+      expect(res._getStatusCode()).toBe(404);
       const responseData = JSON.parse(res._getData());
       expect(responseData).toEqual({
-        error: "Answer is not saved yet. Retry shortly.",
-        retryable: true,
+        error: "Start document not found",
       });
-      expect(mockFirestoreSet).toHaveBeenCalledWith(
-        expect.anything(),
-        { deleted: true },
-        { merge: true },
-        "tombstone unsaved answer",
-        "docId: non-existent-doc"
-      );
     });
 
     it("should return 400 when start document has no timestamp", async () => {

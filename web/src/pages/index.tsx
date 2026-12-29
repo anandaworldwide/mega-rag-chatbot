@@ -31,17 +31,8 @@ import { useMultipleCollections } from "@/hooks/useMultipleCollections";
 import { logEvent } from "@/utils/client/analytics";
 import { recordSuggestionPillClick } from "@/utils/client/suggestionInteraction";
 import { getCollectionQueries } from "@/utils/client/collectionQueries";
-import { postVote } from "@/utils/client/voteHandler";
-import { voteClickResult } from "@/utils/client/voteClick";
-import {
-  bindPendingDocConv,
-  flushPendingDoc,
-  getDocSaveState,
-  markDocSaveFailed,
-  markDocSaved,
-  noteAllocatedDocId,
-  runWhenDocSaved,
-} from "@/utils/client/pendingDocActions";
+import { handleVote as handleVoteUtil } from "@/utils/client/voteHandler";
+import { markDocSaveFailed, markDocSaved, noteAllocatedDocId, runWhenDocSaved } from "@/utils/client/pendingDocActions";
 import { SiteConfig } from "@/types/siteConfig";
 import {
   getSiteName,
@@ -362,12 +353,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
   }, []);
   const rememberSavedDocId = useCallback((docId: string) => {
     savedDocIdRef.current = docId;
-  }, []);
-  const flushPendingStreamDoc = useCallback(() => {
-    const pendingId = savedDocIdRef.current;
-    if (pendingId && getDocSaveState(pendingId) === "pending") {
-      flushPendingDoc(pendingId);
-    }
   }, []);
 
   // Track conversation title for HTML page title
@@ -915,8 +900,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       setLoading(false);
       setAbortController(null);
     }
-    flushPendingStreamDoc();
-  }, [abortController, setLoading, setAbortController, flushPendingStreamDoc]);
+  }, [abortController, setLoading, setAbortController]);
 
   const [, setSourceDocs] = useState<Document[] | null>(null);
 
@@ -1257,10 +1241,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       }
 
       if (data.docId) {
-        noteAllocatedDocId(data.docId, currentConvIdRef.current ?? undefined);
-        if (currentConvIdRef.current) {
-          bindPendingDocConv(data.docId, currentConvIdRef.current);
-        }
+        noteAllocatedDocId(data.docId);
         // Save the docId with the message immediately (buttons won't show until loading=false)
         setMessageState((prevState) => {
           const updatedMessages = [...prevState.messages];
@@ -1318,9 +1299,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         const isNewConversation = !currentConvIdRef.current;
         currentConvIdRef.current = data.convId;
         setCurrentConvId(data.convId);
-        if (savedDocIdRef.current) {
-          bindPendingDocConv(savedDocIdRef.current, data.convId);
-        }
 
         // For new conversations, update URL and sidebar
         if (isNewConversation) {
@@ -1647,7 +1625,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       });
 
       setLoading(false);
-      flushPendingStreamDoc();
     } catch (error) {
       // Don't show error if user intentionally stopped the request
       const isAbortError = error instanceof DOMException && error.name === "AbortError";
@@ -1656,7 +1633,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         setError(error instanceof Error ? error.message : "An error occurred while streaming the response.");
       }
       setLoading(false);
-      flushPendingStreamDoc();
     }
   };
 
@@ -1823,8 +1799,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
 
   // State for managing voting functionality
   const [votes, setVotes] = useState<Record<string, number>>({});
-  const votesRef = useRef<Record<string, number>>({});
-  votesRef.current = votes;
   const [voteError, setVoteError] = useState<string | null>(null);
 
   // State for the feedback modal
@@ -1838,36 +1812,28 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     setVoteError(null); // Clear previous errors
     setFeedbackSubmitError(null); // Clear feedback error
 
-    const currentVote = votesRef.current[docId] || 0;
-    const result = voteClickResult(currentVote, isUpvote, isFeedbackModalOpen && currentFeedbackDocId === docId);
+    const currentVote = votes[docId] || 0; // Get current vote status
 
-    if (result.type === "ignore_feedback") {
-      return;
-    }
-    if (result.type === "open_feedback") {
-      setCurrentFeedbackDocId(docId);
-      setIsFeedbackModalOpen(true);
-      logEvent("open_feedback_modal", "Engagement", docId);
-      return;
-    }
+    const runVote = () => {
+      if (isUpvote) {
+        // Upvote logic: uses handleVoteUtil which handles toggling 1 <-> 0
+        if (currentVote === 1) {
+          // If already upvoted, clicking again should clear the vote (set to 0)
+          logEvent("clear_upvote", "Engagement", docId, 0);
+        }
+        handleVoteUtil(docId, isUpvote, votes, setVotes, setVoteError);
+      } else if (currentVote === -1) {
+        // If already downvoted, clicking again should clear the vote (set to 0)
+        handleVoteUtil(docId, isUpvote, votes, setVotes, setVoteError);
+        logEvent("clear_downvote", "Engagement", docId);
+      } else {
+        setCurrentFeedbackDocId(docId);
+        setIsFeedbackModalOpen(true);
+        logEvent("open_feedback_modal", "Engagement", docId);
+      }
+    };
 
-    const nextVote = result.vote;
-    votesRef.current = { ...votesRef.current, [docId]: nextVote };
-    setVotes(votesRef.current);
-    if (isUpvote && currentVote === 1) {
-      logEvent("clear_upvote", "Engagement", docId, 0);
-    } else if (!isUpvote) {
-      logEvent("clear_downvote", "Engagement", docId);
-    } else {
-      logEvent("upvote_answer", "Engagement", docId, nextVote);
-    }
-
-    if (
-      !runWhenDocSaved(docId, () => {
-        const vote = votesRef.current[docId] ?? 0;
-        void postVote(docId, vote, setVoteError);
-      })
-    ) {
+    if (!runWhenDocSaved(docId, runVote)) {
       setVoteError("Could not save this answer. Vote is unavailable.");
       toast.error("Could not save this answer. Vote and share are unavailable.");
     }
@@ -1907,8 +1873,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         setFeedbackSubmitting(false);
       }
     };
-    votesRef.current = { ...votesRef.current, [docId]: -1 };
-    setVotes(votesRef.current);
     setFeedbackSubmitting(true);
     if (
       !runWhenDocSaved(docId, () => {
@@ -2143,11 +2107,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
             }
 
             if (data.docId) {
-              noteAllocatedDocId(data.docId, currentConvIdRef.current ?? undefined);
-              rememberSavedDocId(data.docId);
-              if (currentConvIdRef.current) {
-                bindPendingDocConv(data.docId, currentConvIdRef.current);
-              }
+              noteAllocatedDocId(data.docId);
               setMessageState((prevState) => {
                 const newMessages = [...prevState.messages];
                 newMessages[messageIndex] = {
@@ -2186,9 +2146,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
               const isNewConversation = !currentConvIdRef.current;
               currentConvIdRef.current = data.convId;
               setCurrentConvId(data.convId);
-              if (savedDocIdRef.current) {
-                bindPendingDocConv(savedDocIdRef.current, data.convId);
-              }
 
               if (isNewConversation) {
                 if (siteConfig?.requireLogin) {
@@ -2249,7 +2206,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         });
 
         setLoading(false);
-        flushPendingStreamDoc();
       } catch (error) {
         // Don't show error if user intentionally stopped the request
         const isAbortError = error instanceof DOMException && error.name === "AbortError";
@@ -2259,7 +2215,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
           setError(error instanceof Error ? error.message : "An error occurred while regenerating the answer.");
         }
         setLoading(false);
-        flushPendingStreamDoc();
       }
     },
     [
@@ -2275,8 +2230,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       setError,
       setMessageState,
       autoApplySourceFocusConflict,
-      flushPendingStreamDoc,
-      rememberSavedDocId,
     ]
   );
 
@@ -2368,160 +2321,200 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
           history: newHistory,
         });
 
-        const continueEdit = async () => {
-          // Delete from Firestore if docId exists
-          if (docIdToDelete && currentConvIdRef.current) {
-            try {
-              await fetchWithAuth("/api/deleteFollowUpMessages", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  convId: currentConvIdRef.current,
-                  startAfterDocId: docIdToDelete,
-                }),
-              });
-            } catch (error) {
-              console.error("Error deleting follow-up messages from Firestore:", error);
-              // Continue even if deletion fails
-            }
+        // Delete from Firestore if docId exists
+        if (docIdToDelete && currentConvIdRef.current) {
+          try {
+            await fetchWithAuth("/api/deleteFollowUpMessages", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                convId: currentConvIdRef.current,
+                startAfterDocId: docIdToDelete,
+              }),
+            });
+          } catch (error) {
+            console.error("Error deleting follow-up messages from Firestore:", error);
+            // Continue even if deletion fails
           }
-          // Resubmit the edited question
-          const newAbortController = new AbortController();
-          setAbortController(newAbortController);
-          const ttfbSession = beginBrowserTtfbSession();
-          const response = await fetchWithAuth("/api/chat/v1", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(
-              buildChatApiRequestBody(
-                {
-                  collection,
-                  question: editedText,
-                  history: newHistory,
-                  temporarySession,
-                  mediaTypes,
-                  selectedLibraries: selectedLibrariesRef.current,
-                  titleScope:
-                    isTitleScopeSelectionEnabled && selectedTitleScopeRef.current
-                      ? selectedTitleScopeRef.current
-                      : undefined,
-                  filterExplicitness: buildFilterExplicitnessPayloadFn(),
-                  uuid: getChatUuid(),
-                  convId: currentConvIdRef.current,
-                  metricsId: ttfbSession.metricsId,
-                },
-                streamFollowUpOptionFromSiteFlag(getEnableFollowUpStreaming(siteConfig))
-              )
-            ),
-            signal: newAbortController.signal,
-          });
-          if (!response.ok) {
-            throw new Error(`API error: ${response.status}`);
-          }
-          if (!response.body) {
-            throw new Error("No response body");
-          }
-          setFilterConflict(null);
-          // Add empty API message for streaming
-          streamingAnswerIndexRef.current = messageIndex + 1;
-          pendingStreamModelRef.current = null;
-          setMessageState((prevState) => ({
-            ...prevState,
-            messages: [
-              ...prevState.messages,
+        }
+
+        // Resubmit the edited question
+        const newAbortController = new AbortController();
+        setAbortController(newAbortController);
+
+        const ttfbSession = beginBrowserTtfbSession();
+        const response = await fetchWithAuth("/api/chat/v1", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            buildChatApiRequestBody(
               {
-                type: "apiMessage",
-                message: "",
-                sourceDocs: [],
-                model: pendingStreamModelRef.current ?? undefined,
+                collection,
+                question: editedText,
+                history: newHistory,
+                temporarySession,
+                mediaTypes,
+                selectedLibraries: selectedLibrariesRef.current,
+                titleScope:
+                  isTitleScopeSelectionEnabled && selectedTitleScopeRef.current
+                    ? selectedTitleScopeRef.current
+                    : undefined,
+                filterExplicitness: buildFilterExplicitnessPayloadFn(),
+                uuid: getChatUuid(),
+                convId: currentConvIdRef.current,
+                metricsId: ttfbSession.metricsId,
               },
-            ],
-            history: [...prevState.history, { role: "user", content: editedText }, { role: "assistant", content: "" }],
-          }));
-          // Handle streaming response
-          const reader = response.body.getReader();
-          accumulatedResponseRef.current = "";
-          await readSseStream(reader, (line) => {
-            if (!line.startsWith("data: ")) {
-              return;
-            }
-            try {
-              const data = parseSseDataLine(line) as StreamingResponseData;
-              browserTtfbSessionRef.current?.noteSseData(data);
-              if (data.filterConflict) {
-                const filterConflict = data.filterConflict;
-                if (autoApplySourceFocusConflict(filterConflict)) {
-                  return;
-                }
-                setFilterConflict(filterConflict);
-                setError(null);
-                updateMessageState(filterConflict.summaryMessage, null);
-                setMessageState((prevState) => {
-                  const updatedHistory = [...prevState.history];
-                  if (updatedHistory.length > 0 && updatedHistory[updatedHistory.length - 1].role === "assistant") {
-                    updatedHistory[updatedHistory.length - 1] = {
-                      ...updatedHistory[updatedHistory.length - 1],
-                      content: filterConflict.summaryMessage,
-                    };
-                  }
-                  return { ...prevState, history: updatedHistory };
-                });
+              streamFollowUpOptionFromSiteFlag(getEnableFollowUpStreaming(siteConfig))
+            )
+          ),
+          signal: newAbortController.signal,
+        });
+
+        if (!response.ok) {
+          throw new Error(`API error: ${response.status}`);
+        }
+
+        if (!response.body) {
+          throw new Error("No response body");
+        }
+
+        setFilterConflict(null);
+
+        // Add empty API message for streaming
+        streamingAnswerIndexRef.current = messageIndex + 1;
+        pendingStreamModelRef.current = null;
+        setMessageState((prevState) => ({
+          ...prevState,
+          messages: [
+            ...prevState.messages,
+            {
+              type: "apiMessage",
+              message: "",
+              sourceDocs: [],
+              model: pendingStreamModelRef.current ?? undefined,
+            },
+          ],
+          history: [...prevState.history, { role: "user", content: editedText }, { role: "assistant", content: "" }],
+        }));
+
+        // Handle streaming response
+        const reader = response.body.getReader();
+        accumulatedResponseRef.current = "";
+
+        await readSseStream(reader, (line) => {
+          if (!line.startsWith("data: ")) {
+            return;
+          }
+          try {
+            const data = parseSseDataLine(line) as StreamingResponseData;
+            browserTtfbSessionRef.current?.noteSseData(data);
+
+            if (data.filterConflict) {
+              const filterConflict = data.filterConflict;
+              if (autoApplySourceFocusConflict(filterConflict)) {
+                return;
               }
-              if (data.suggestions && Array.isArray(data.suggestions) && data.suggestions.length > 0) {
+              setFilterConflict(filterConflict);
+              setError(null);
+              updateMessageState(filterConflict.summaryMessage, null);
+              setMessageState((prevState) => {
+                const updatedHistory = [...prevState.history];
+                if (updatedHistory.length > 0 && updatedHistory[updatedHistory.length - 1].role === "assistant") {
+                  updatedHistory[updatedHistory.length - 1] = {
+                    ...updatedHistory[updatedHistory.length - 1],
+                    content: filterConflict.summaryMessage,
+                  };
+                }
+                return { ...prevState, history: updatedHistory };
+              });
+            }
+
+            if (data.suggestions && Array.isArray(data.suggestions) && data.suggestions.length > 0) {
+              setMessageState((prevState) => {
+                const updatedMessages = [...prevState.messages];
+                const lastMessage = updatedMessages[updatedMessages.length - 1];
+                if (lastMessage?.type === "apiMessage") {
+                  updatedMessages[updatedMessages.length - 1] = {
+                    ...lastMessage,
+                    suggestions: data.suggestions,
+                  };
+                }
+                return {
+                  ...prevState,
+                  messages: updatedMessages,
+                };
+              });
+            }
+
+            if (data.model) {
+              applyStreamModel(data.model);
+            }
+
+            if (data.status === "searching_locations") {
+              updateMessageState("Searching locations...", null);
+            }
+
+            if (data.status === "retrieving_more_sources") {
+              accumulatedResponseRef.current = "";
+              updateMessageState("Gathering additional sources...", null);
+            }
+
+            accumulatedResponseRef.current = applyStreamAnswerFrame(accumulatedResponseRef.current, data);
+            if (data.token) {
+              updateMessageState(accumulatedResponseRef.current, null);
+            }
+
+            if (data.sourceDocs) {
+              const immutableSourceDocs = Array.isArray(data.sourceDocs) ? [...data.sourceDocs] : [];
+              setSourceDocs(immutableSourceDocs);
+              if (accumulatedResponseRef.current) {
+                updateMessageState(accumulatedResponseRef.current, immutableSourceDocs);
+              } else {
                 setMessageState((prevState) => {
                   const updatedMessages = [...prevState.messages];
-                  const lastMessage = updatedMessages[updatedMessages.length - 1];
+                  const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
+                  const lastMessage = updatedMessages[targetIndex];
                   if (lastMessage?.type === "apiMessage") {
-                    updatedMessages[updatedMessages.length - 1] = {
+                    updatedMessages[targetIndex] = {
                       ...lastMessage,
-                      suggestions: data.suggestions,
+                      sourceDocs: immutableSourceDocs,
                     };
                   }
-                  return {
-                    ...prevState,
-                    messages: updatedMessages,
-                  };
+                  return { ...prevState, messages: updatedMessages };
                 });
               }
-              if (data.model) {
-                applyStreamModel(data.model);
-              }
-              if (data.status === "searching_locations") {
-                updateMessageState("Searching locations...", null);
-              }
-              if (data.status === "retrieving_more_sources") {
-                accumulatedResponseRef.current = "";
-                updateMessageState("Gathering additional sources...", null);
-              }
-              accumulatedResponseRef.current = applyStreamAnswerFrame(accumulatedResponseRef.current, data);
-              if (data.token) {
-                updateMessageState(accumulatedResponseRef.current, null);
-              }
-              if (data.sourceDocs) {
-                const immutableSourceDocs = Array.isArray(data.sourceDocs) ? [...data.sourceDocs] : [];
-                setSourceDocs(immutableSourceDocs);
-                if (accumulatedResponseRef.current) {
-                  updateMessageState(accumulatedResponseRef.current, immutableSourceDocs);
-                } else {
-                  setMessageState((prevState) => {
-                    const updatedMessages = [...prevState.messages];
-                    const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
-                    const lastMessage = updatedMessages[targetIndex];
-                    if (lastMessage?.type === "apiMessage") {
-                      updatedMessages[targetIndex] = {
-                        ...lastMessage,
-                        sourceDocs: immutableSourceDocs,
-                      };
-                    }
-                    return { ...prevState, messages: updatedMessages };
-                  });
+            }
+
+            if (data.docId) {
+              noteAllocatedDocId(data.docId);
+              setMessageState((prevState) => {
+                const updatedMessages = [...prevState.messages];
+                const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
+                const targetMessage = updatedMessages[targetIndex];
+                if (targetMessage?.type === "apiMessage") {
+                  updatedMessages[targetIndex] = {
+                    ...targetMessage,
+                    docId: data.docId,
+                    saveFailed: false,
+                    ...(pendingStreamModelRef.current && { model: pendingStreamModelRef.current }),
+                  };
                 }
-              }
-              if (data.docId) {
-                noteAllocatedDocId(data.docId, currentConvIdRef.current ?? undefined);
-                if (currentConvIdRef.current) {
-                  bindPendingDocConv(data.docId, currentConvIdRef.current);
-                }
+                return {
+                  ...prevState,
+                  messages: updatedMessages,
+                };
+              });
+              rememberSavedDocId(data.docId);
+            }
+
+            if (data.saved && data.docId) {
+              markDocSaved(data.docId);
+            }
+
+            if (data.saveFailed) {
+              const failedId = data.docId;
+              if (failedId) {
+                markDocSaveFailed(failedId);
                 setMessageState((prevState) => {
                   const updatedMessages = [...prevState.messages];
                   const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
@@ -2529,99 +2522,47 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                   if (targetMessage?.type === "apiMessage") {
                     updatedMessages[targetIndex] = {
                       ...targetMessage,
-                      docId: data.docId,
-                      saveFailed: false,
-                      ...(pendingStreamModelRef.current && { model: pendingStreamModelRef.current }),
+                      saveFailed: true,
                     };
                   }
-                  return {
-                    ...prevState,
-                    messages: updatedMessages,
-                  };
+                  return { ...prevState, messages: updatedMessages };
                 });
-                rememberSavedDocId(data.docId);
+                toast.error("Could not save this answer. Vote and share are unavailable.");
               }
-              if (data.saved && data.docId) {
-                markDocSaved(data.docId);
-              }
-              if (data.saveFailed) {
-                const failedId = data.docId;
-                if (failedId) {
-                  markDocSaveFailed(failedId);
-                  setMessageState((prevState) => {
-                    const updatedMessages = [...prevState.messages];
-                    const targetIndex = streamingAnswerIndexRef.current ?? updatedMessages.length - 1;
-                    const targetMessage = updatedMessages[targetIndex];
-                    if (targetMessage?.type === "apiMessage") {
-                      updatedMessages[targetIndex] = {
-                        ...targetMessage,
-                        saveFailed: true,
-                      };
-                    }
-                    return { ...prevState, messages: updatedMessages };
-                  });
-                  toast.error("Could not save this answer. Vote and share are unavailable.");
-                }
-              }
-              if (data.convId) {
-                currentConvIdRef.current = data.convId;
-                setCurrentConvId(data.convId);
-                if (savedDocIdRef.current) {
-                  bindPendingDocConv(savedDocIdRef.current, data.convId);
-                }
-              }
-              if (data.done) {
-                // Update history with actual assistant response content (critical for reformulation)
-                setMessageState((prevState) => {
-                  const targetIndex = streamingAnswerIndexRef.current ?? prevState.messages.length - 1;
-                  const lastMessage = prevState.messages[targetIndex];
-                  const updatedHistory = [...prevState.history];
-                  if (updatedHistory.length > 0 && lastMessage?.type === "apiMessage" && lastMessage.message) {
-                    // Find the last assistant entry in history and update it
-                    for (let i = updatedHistory.length - 1; i >= 0; i--) {
-                      if (updatedHistory[i].role === "assistant" && updatedHistory[i].content === "") {
-                        updatedHistory[i] = { ...updatedHistory[i], content: lastMessage.message };
-                        break;
-                      }
+            }
+
+            if (data.convId) {
+              setCurrentConvId(data.convId);
+            }
+
+            if (data.done) {
+              // Update history with actual assistant response content (critical for reformulation)
+              setMessageState((prevState) => {
+                const targetIndex = streamingAnswerIndexRef.current ?? prevState.messages.length - 1;
+                const lastMessage = prevState.messages[targetIndex];
+                const updatedHistory = [...prevState.history];
+                if (updatedHistory.length > 0 && lastMessage?.type === "apiMessage" && lastMessage.message) {
+                  // Find the last assistant entry in history and update it
+                  for (let i = updatedHistory.length - 1; i >= 0; i--) {
+                    if (updatedHistory[i].role === "assistant" && updatedHistory[i].content === "") {
+                      updatedHistory[i] = { ...updatedHistory[i], content: lastMessage.message };
+                      break;
                     }
                   }
-                  return { ...prevState, history: updatedHistory };
-                });
-                setLoading(false);
-                accumulatedResponseRef.current = "";
-                streamingAnswerIndexRef.current = null;
-                pendingStreamModelRef.current = null;
-              }
-            } catch (e) {
-              console.error("Error parsing SSE data:", e);
-            }
-          });
-          setLoading(false);
-          flushPendingStreamDoc();
-        };
-        if (docIdToDelete && getDocSaveState(docIdToDelete) === "pending") {
-          if (
-            !runWhenDocSaved(docIdToDelete, () => {
-              void continueEdit().catch((error) => {
-                const isAbortError = error instanceof DOMException && error.name === "AbortError";
-                if (!isAbortError) {
-                  console.error("Error saving edited question:", error);
-                  toast.error("Failed to save edited question. Please try again.");
-                  setError(
-                    error instanceof Error ? error.message : "An error occurred while saving the edited question."
-                  );
                 }
-                setLoading(false);
-                flushPendingStreamDoc();
+                return { ...prevState, history: updatedHistory };
               });
-            })
-          ) {
-            toast.error("Could not save this answer. Edit is unavailable.");
-            setLoading(false);
+              setLoading(false);
+              accumulatedResponseRef.current = "";
+              streamingAnswerIndexRef.current = null;
+              pendingStreamModelRef.current = null;
+            }
+          } catch (e) {
+            console.error("Error parsing SSE data:", e);
           }
-          return;
-        }
-        await continueEdit();
+        });
+
+        setLoading(false);
       } catch (error) {
         // Don't show error if user intentionally stopped the request
         const isAbortError = error instanceof DOMException && error.name === "AbortError";
@@ -2631,7 +2572,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
           setError(error instanceof Error ? error.message : "An error occurred while saving the edited question.");
         }
         setLoading(false);
-        flushPendingStreamDoc();
       }
     },
     [
@@ -2649,7 +2589,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       applyStreamModel,
       setSourceDocs,
       rememberSavedDocId,
-      flushPendingStreamDoc,
       setCurrentConvId,
       isTitleScopeSelectionEnabled,
       buildFilterExplicitnessPayloadFn,
@@ -2660,18 +2599,17 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
 
   // Function to handle copying answer links
   const handleCopyLink = (answerId: string) => {
-    const url = `${window.location.origin}/share/${answerId}`;
-    void navigator.clipboard.writeText(url).then(
-      () => {
+    const copy = () => {
+      const url = `${window.location.origin}/share/${answerId}`;
+      navigator.clipboard.writeText(url).then(() => {
         setLinkCopied(answerId);
         setTimeout(() => setLinkCopied(null), 2000);
         logEvent("copy_link", "Engagement", `Answer ID: ${answerId}`);
-      },
-      (error: unknown) => {
-        console.error("Copy link failed:", error);
-        toast.error("Could not copy the link. Try again.");
-      }
-    );
+      });
+    };
+    if (!runWhenDocSaved(answerId, copy)) {
+      toast.error("Could not save this answer. Vote and share are unavailable.");
+    }
   };
 
   /**

@@ -3,7 +3,6 @@ import { fetchWithAuth } from "@/utils/client/tokenManager";
 import { ensureAnonymousUuidSynced } from "@/utils/client/tokenManager";
 import { ensureProfileUuidSynced } from "@/utils/client/profileUuidSync";
 import { TitleScopeSelection } from "@/types/titleScope";
-import { runWhenConvSaved } from "@/utils/client/pendingDocActions";
 
 export interface ChatHistoryItem {
   id: string;
@@ -232,56 +231,42 @@ export function useChatHistory(limit: number = 20, enabled: boolean = true) {
   // Function to rename a conversation
   const renameConversation = useCallback(
     async (convId: string, newTitle: string) => {
-      updateConversationTitle(convId, newTitle);
-      const apply = async () => {
-        const response = await fetchWithAuth(`/api/conversations/${convId}`, {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ title: newTitle }),
-        });
+      const response = await fetchWithAuth(`/api/conversations/${convId}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ title: newTitle }),
+      });
 
-        if (!response.ok) {
-          const errorData = await response.json();
-          throw new Error(errorData.error || "Failed to rename conversation");
-        }
-
-        return await response.json();
-      };
-      if (
-        !runWhenConvSaved(convId, () => {
-          void apply();
-        })
-      ) {
-        throw new Error("Could not save this answer. Rename is unavailable.");
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || "Failed to rename conversation");
       }
+
+      // Update local state
+      updateConversationTitle(convId, newTitle);
+
+      return await response.json();
     },
     [updateConversationTitle]
   );
 
   // Function to delete a conversation
   const deleteConversation = useCallback(async (convId: string) => {
-    setConversations((prev) => prev.filter((conv) => conv.convId !== convId));
-    const apply = async () => {
-      const response = await fetchWithAuth(`/api/conversations/${convId}`, {
-        method: "DELETE",
-      });
+    const response = await fetchWithAuth(`/api/conversations/${convId}`, {
+      method: "DELETE",
+    });
 
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || "Failed to delete conversation");
-      }
-
-      return await response.json();
-    };
-    if (
-      !runWhenConvSaved(convId, () => {
-        void apply();
-      })
-    ) {
-      throw new Error("Could not save this answer. Delete is unavailable.");
+    if (!response.ok) {
+      const errorData = await response.json();
+      throw new Error(errorData.error || "Failed to delete conversation");
     }
+
+    // Remove from local state
+    setConversations((prev) => prev.filter((conv) => conv.convId !== convId));
+
+    return await response.json();
   }, []);
 
   const refetch = useCallback(() => fetchConversations(false), [fetchConversations]);

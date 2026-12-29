@@ -1,7 +1,7 @@
 import { NextApiRequest, NextApiResponse } from "next";
 import { db } from "@/services/firebase";
 import { getAnswersCollectionName } from "@/utils/server/firestoreUtils";
-import { firestoreQueryGet, firestoreGet, firestoreSet } from "@/utils/server/firestoreRetryUtils";
+import { firestoreQueryGet, firestoreGet } from "@/utils/server/firestoreRetryUtils";
 import { chatSnapshotExists, waitForChatDocument } from "@/utils/server/chatDocumentReady";
 import firebase from "firebase-admin";
 import { verifyToken } from "@/utils/server/jwtUtils";
@@ -58,23 +58,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     );
 
     if (!startDoc.exists) {
-      await firestoreSet(
-        startDocRef,
-        { deleted: true },
-        { merge: true },
-        "tombstone unsaved answer",
-        `docId: ${startAfterDocId}`
-      );
-      return res.status(409).json({
-        error: "Answer is not saved yet. Retry shortly.",
-        retryable: true,
-      });
+      return res.status(404).json({ error: "Start document not found" });
     }
 
     const startDocData = startDoc.data();
-    if (startDocData?.deleted === true) {
-      return res.status(200).json({ message: "Follow-up messages already deleted", deletedCount: 0 });
-    }
     const cutoffTimestamp = startDocData?.timestamp;
 
     if (!cutoffTimestamp) {
@@ -125,7 +112,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const batchDocs = docs.slice(i, i + batchSize);
 
       batchDocs.forEach((doc: firebase.firestore.QueryDocumentSnapshot) => {
-        batch.set(doc.ref, { deleted: true }, { merge: true });
+        batch.delete(doc.ref);
       });
 
       await batch.commit();

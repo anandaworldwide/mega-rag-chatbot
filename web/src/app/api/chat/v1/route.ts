@@ -86,7 +86,7 @@ import type { JwtPayload } from "@/utils/server/jwtUtils";
 import { ChatMessage } from "@/utils/shared/chatHistory";
 import * as corsMiddleware from "@/utils/server/corsMiddleware";
 import { determineActiveMediaTypes } from "@/utils/determineActiveMediaTypes";
-import { firestoreSet, firestoreAdd, firestoreGet, firestoreQueryGet } from "@/utils/server/firestoreRetryUtils";
+import { firestoreSet, firestoreAdd } from "@/utils/server/firestoreRetryUtils";
 import { sendOpsAlert } from "@/utils/server/emailOps";
 import { analyzeFirestoreError, notifyOpsOfIndexError } from "@/utils/server/firestoreIndexErrorHandler";
 import { isNetworkError, analyzeNetworkError } from "@/utils/server/networkErrorUtils";
@@ -599,25 +599,6 @@ async function saveOrUpdateDocument(
   try {
     const answerRef = db.collection(getAnswersCollectionName());
     if (docId) {
-      const existing = await firestoreGet(answerRef.doc(docId), "chat document tombstone check", `docId: ${docId}`);
-      if (existing?.exists && existing.data?.()?.deleted === true) {
-        return null;
-      }
-      if (finalConvId) {
-        const siblings = await firestoreQueryGet(
-          answerRef.where("convId", "==", finalConvId).limit(10),
-          "chat document sibling title",
-          `convId: ${finalConvId}`
-        );
-        const siblingWithTitle = siblings?.docs?.find((doc: { data?: () => { title?: string; deleted?: boolean } }) => {
-          const data = doc.data?.();
-          return Boolean(data?.title) && data?.deleted !== true;
-        });
-        const siblingTitle = siblingWithTitle?.data?.()?.title;
-        if (typeof siblingTitle === "string" && siblingTitle) {
-          dataToSave.title = siblingTitle;
-        }
-      }
       await firestoreSet(
         answerRef.doc(docId),
         dataToSave,
