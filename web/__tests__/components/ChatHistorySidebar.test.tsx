@@ -2,10 +2,6 @@ import React from "react";
 import { render, screen } from "@testing-library/react";
 import ChatHistorySidebar from "@/components/ChatHistorySidebar";
 
-const mockFetchStarredConversations = jest.fn();
-const mockStarConversation = jest.fn();
-const mockUnstarConversation = jest.fn();
-
 jest.mock("next/router", () => ({
   useRouter: () => ({
     push: jest.fn(),
@@ -32,14 +28,6 @@ jest.mock("@/utils/client/tokenManager", () => ({
 jest.mock("@/hooks/useChatHistory", () => ({
   useChatHistory: jest.fn(),
 }));
-
-jest.mock("@/components/StarButton", () => {
-  return jest.fn(({ convId, isStarred }: { convId: string; isStarred: boolean }) => (
-    <button data-testid="star-button" data-conv-id={convId} data-is-starred={String(isStarred)}>
-      star
-    </button>
-  ));
-});
 
 jest.mock("@/components/ConversationMenu", () => ({
   __esModule: true,
@@ -69,7 +57,6 @@ const historyState = {
       title: "First chat",
       lastMessage: { id: "msg-1", question: "Hello", answer: "Hi", timestamp: { seconds: 1 }, collection: "all" },
       messageCount: 1,
-      isStarred: false,
     },
   ],
   hasMore: false,
@@ -80,45 +67,28 @@ const historyState = {
   updateConversationTitle: jest.fn(),
   renameConversation: jest.fn(),
   deleteConversation: jest.fn(),
-  starConversation: mockStarConversation,
-  unstarConversation: mockUnstarConversation,
-  starredConversations: [],
-  starredHasMore: false,
-  starredLoading: false,
-  fetchStarredConversations: mockFetchStarredConversations,
-  refetchStarred: jest.fn(),
-  loadMoreStarred: jest.fn(),
 };
 
-describe("ChatHistorySidebar starring switch", () => {
+describe("ChatHistorySidebar", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockUseChatHistory.mockReturnValue(historyState as ReturnType<typeof useChatHistory>);
   });
 
-  it("shows star UI when starring is on", () => {
-    render(<ChatHistorySidebar isOpen={true} enableConversationStarring={true} />);
+  it("renders conversation titles without a star control", () => {
+    render(<ChatHistorySidebar isOpen={true} />);
 
-    expect(screen.getByTestId("star-button")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /all chats|starred only/i })).toBeInTheDocument();
-  });
-
-  it("hides star UI and does not fetch starred conversations when starring is off", () => {
-    render(<ChatHistorySidebar isOpen={true} enableConversationStarring={false} />);
-
+    expect(screen.getByText("First chat")).toBeInTheDocument();
     expect(screen.queryByTestId("star-button")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^star conversation$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^unstar conversation$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /all chats|starred only/i })).not.toBeInTheDocument();
-    expect(mockFetchStarredConversations).not.toHaveBeenCalled();
-    expect(mockStarConversation).not.toHaveBeenCalled();
-    expect(mockUnstarConversation).not.toHaveBeenCalled();
+    expect(screen.queryByText("★")).not.toBeInTheDocument();
+    expect(screen.queryByText("☆")).not.toBeInTheDocument();
   });
 
-  it("passes the starring switch to useChatHistory", () => {
-    render(<ChatHistorySidebar isOpen={true} enableConversationStarring={false} />);
-    expect(mockUseChatHistory).toHaveBeenCalledWith(10, true, false);
-
-    mockUseChatHistory.mockClear();
-    render(<ChatHistorySidebar isOpen={true} enableConversationStarring={true} />);
-    expect(mockUseChatHistory).toHaveBeenCalledWith(10, true, true);
+  it("calls useChatHistory without a starring switch", () => {
+    render(<ChatHistorySidebar isOpen={true} />);
+    expect(mockUseChatHistory).toHaveBeenCalledWith(10, true);
   });
 });

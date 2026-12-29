@@ -96,7 +96,6 @@ export function mapAnswerDocToAnswer(
     feedbackReason: data.feedbackReason,
     feedbackComment: data.feedbackComment,
     feedbackTimestamp: data.feedbackTimestamp,
-    isStarred: data.isStarred || false,
   } as Answer & Record<string, unknown>;
 
   if (options.includeVisitorFields) {

@@ -115,12 +115,6 @@ export interface SiteConfig {
    */
   enableFollowUpStreaming?: boolean;
   /**
-   * Optional. Default is true when omitted.
-   * When false, the client hides star UI and does not call starring endpoints.
-   * Site config only. No environment variable.
-   */
-  enableConversationStarring?: boolean;
-  /**
    * Optional. Default is false when omitted.
    * When true, content filter controls sit in a closed Advanced drawer.
    * Site config only. No environment variable.

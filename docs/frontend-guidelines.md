@@ -142,7 +142,7 @@ The tips system provides interactive guidance to help users understand key featu
 
 - **Recording Software:** Use [LICEcap](https://www.cockos.com/licecap/) to create animated GIF demonstrations
 - **Recommended Dimensions:** Aim for consistent sizing around 400-550px width for optimal display
-- **File Naming:** Use descriptive names like `tips-[feature].gif` (e.g., `tips-sources.gif`, `tips-stars.gif`)
+- **File Naming:** Use descriptive names like `tips-[feature].gif` (e.g., `tips-sources.gif`, `tips-copy.gif`)
 - **Content Guidelines:** Focus on clear, step-by-step demonstrations of specific features
 - **Visual Separation:** GIFs are automatically styled with card containers and "Demo" badges for clarity
 

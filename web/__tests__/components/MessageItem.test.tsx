@@ -318,6 +318,15 @@ describe("MessageItem", () => {
     expect(screen.queryByText("refresh")).not.toBeInTheDocument();
   });
 
+  it("renders no star control on the answer", () => {
+    renderWithQueryClient(<MessageItem {...defaultProps} />);
+
+    expect(screen.queryByRole("button", { name: /^star conversation$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^unstar conversation$/i })).not.toBeInTheDocument();
+    expect(screen.queryByText("★")).not.toBeInTheDocument();
+    expect(screen.queryByText("☆")).not.toBeInTheDocument();
+  });
+
   it("handles link copy correctly", () => {
     renderWithQueryClient(<MessageItem {...defaultProps} />);
 
