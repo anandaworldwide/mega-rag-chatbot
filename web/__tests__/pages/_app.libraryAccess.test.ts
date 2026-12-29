@@ -36,6 +36,10 @@ jest.mock("nextjs-google-analytics", () => ({
   event: jest.fn(),
 }));
 
+jest.mock("next/web-vitals", () => ({
+  useReportWebVitals: jest.fn(),
+}));
+
 jest.mock("@tanstack/react-query", () => ({
   QueryClientProvider: jest.fn(({ children }) => children),
 }));
