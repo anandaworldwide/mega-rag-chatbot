@@ -31,6 +31,19 @@ settings.
   `weight`, and optional `accessEmailsEnv`. `accessEmailsEnv` names an env var that holds a comma-separated email
   allow list. Emails stay out of git. A library without this field is open to every user. A missing or empty env
   list hides that library.
+- `enableGeographicLocationCheck`: Optional boolean. Default is false. When true, the site starts a
+  location-vs-metaphor check at the same time as retrieval. Real geographic queries stay on the geo path.
+  Metaphorical language (path, nearness, place, inner center) stays on library retrieval. This flag lives in
+  site config only. It has no environment variable.
+- `enableFollowUpStreaming`: Optional boolean. Default is false. When true, the web client and the
+  embed widget send `streamFollowUp: true` on `/api/chat/v1`. The server then streams the follow-up
+  answer. This flag lives in site config only. It has no environment variable.
+- `collapseFiltersInAdvancedDrawer`: Optional boolean. Default is false. When true, content filter
+  controls sit in an Advanced drawer that starts closed. This flag lives in site config only. It has
+  no environment variable.
+- `defaultNumSources`: Optional integer. Default is 4 when omitted. The chat API uses this count for
+  every question. A client `sourceCount` field is ignored. This flag lives in site config only. It
+  has no environment variable.
 - `enableSuggestedQueries`: Boolean to enable/disable suggested queries
 - `enableMediaTypeSelection`: Boolean to enable/disable media type selection
 - `enableAuthorSelection`: Boolean to enable/disable author selection
@@ -89,11 +102,23 @@ When `enableAutoAuthorScope` is enabled:
   Pinecone author names plus explicit `author_mappings.json` variants. It does not auto-derive first names or surnames.
   Manual `authorAliases` in config still override generated tokens. The index refreshes weekly via GitHub Actions
   (`.github/workflows/library-stats.yml` running `bin/vector_db_stats.py --site ananda --env prod --write-firestore`).
+- `accessRequestReminders`: Optional reminder schedule for pending access-request emails. Site config only.
+  No environment variable. `firstDelayHours` is the wait before reminder 1 (default 24). `secondDelayHours`
+  is the wait before reminder 2 (default 72). `maxCount` is the cap on reminders (default 2). Reminder 1
+  goes to the assigned admin. Reminder 2 goes to the assigned admin and copies site superusers. After
+  `maxCount` the job stops. Login-required sites inherit the defaults when this object is absent.
 - `accessControl`: Optional site-specific access hierarchy. When enabled, `levels` defines numeric access values,
   `defaultLevel` defines public/default access, `superuserLevel` defines the highest local role level, and
   `salesforceOnlyLevels` can reserve levels for Salesforce-derived access.
+- `downvoteFeedbackHint`: Optional short line next to the downvote comment field. The default is
+  "Your comments help us fix search results." A site can set its own wording in `config.json`.
 - `loginImage`: Image to display on the login screen
 - `happyPathCheck`: Optional login happy-path check. Set `enabled` to `true` for a login site to run the scheduled check. Put the production URL in `productionBaseUrl`, extra production host names in `productionHosts`, the automated-test requester name in `requesterName`, and the full name of the expected approver in `expectedApproverName`. An enabled site needs `expectedApproverName`. Optional `testEmail` uses the generic default when it is absent. Other sites stay off unless this object has `enabled: true`.
+- `footer.links`: Optional footer links. Each item has `label`, optional `url`, and optional `icon`. Put `{year}` in a
+  `label` to insert the current calendar year at render time. Example: `Copyright © {year} Example`. The renderer
+  replaces every `{year}` token with `new Date().getFullYear()`. Labels without `{year}` stay unchanged. The helper
+  runs the same way on the server and the client. A year change between SSR and hydration is rare; the year text
+  node uses `suppressHydrationWarning` in that case.
 
 ## Prompts
 

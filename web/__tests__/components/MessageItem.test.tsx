@@ -82,6 +82,7 @@ jest.mock("@/components/CopyButton", () => {
 // Mock logEvent to prevent analytics during tests
 jest.mock("@/utils/client/analytics", () => ({
   logEvent: jest.fn(),
+  logSuggestionPillLaneShown: jest.fn(),
 }));
 
 // Mock the next/router
@@ -285,11 +286,45 @@ describe("MessageItem", () => {
     expect(screen.getByTestId("copy-button")).toBeInTheDocument();
   });
 
+  it("keeps thumbs in the action bar and does not render an extra feedback prompt", () => {
+    renderWithQueryClient(<MessageItem {...defaultProps} />);
+
+    expect(screen.getByLabelText("Upvote this answer")).toBeInTheDocument();
+    expect(screen.getByLabelText("Downvote (provide feedback)")).toBeInTheDocument();
+    expect(screen.queryByText("How did we do?")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Answer feedback" })).not.toBeInTheDocument();
+  });
+
+  it("calls the vote function when thumbs up is clicked", () => {
+    renderWithQueryClient(<MessageItem {...defaultProps} />);
+
+    fireEvent.click(screen.getByLabelText("Upvote this answer"));
+
+    expect(defaultProps.handleVote).toHaveBeenCalledWith("123", true);
+  });
+
+  it("calls the vote function when thumbs down is clicked", () => {
+    renderWithQueryClient(<MessageItem {...defaultProps} />);
+
+    fireEvent.click(screen.getByLabelText("Downvote (provide feedback)"));
+
+    expect(defaultProps.handleVote).toHaveBeenCalledWith("123", false);
+  });
+
   it("does not show a regenerate answer button", () => {
     renderWithQueryClient(<MessageItem {...defaultProps} />);
 
     expect(screen.queryByTitle("Regenerate this answer")).not.toBeInTheDocument();
     expect(screen.queryByText("refresh")).not.toBeInTheDocument();
+  });
+
+  it("renders no star control on the answer", () => {
+    renderWithQueryClient(<MessageItem {...defaultProps} />);
+
+    expect(screen.queryByRole("button", { name: /^star conversation$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^unstar conversation$/i })).not.toBeInTheDocument();
+    expect(screen.queryByText("★")).not.toBeInTheDocument();
+    expect(screen.queryByText("☆")).not.toBeInTheDocument();
   });
 
   it("handles link copy correctly", () => {
@@ -301,30 +336,27 @@ describe("MessageItem", () => {
     expect(defaultProps.handleCopyLink).toHaveBeenCalledWith("123");
   });
 
-  it("displays sources above message content when showSourcesBelow is false", () => {
-    const { container } = renderWithQueryClient(<MessageItem {...defaultProps} showSourcesBelow={false} />);
+  it("renders answer, then follow-up pills, then sources", () => {
+    const messageWithSuggestions: ExtendedAIMessage = {
+      ...aiMessage,
+      suggestions: [
+        { id: "s1", text: "How do I practice this?", type: "deeper" },
+        { id: "s2", text: "What else is related?", type: "broader" },
+      ],
+    };
 
-    // Check that sources are rendered before message content in the DOM
-    const sourcesDiv = screen.getByTestId("sources-list").parentElement;
-    const markdownDiv = container.querySelector(".markdownanswer");
+    renderWithQueryClient(<MessageItem {...defaultProps} message={messageWithSuggestions} />);
 
-    if (sourcesDiv && markdownDiv) {
-      // Compare the DOM positions
-      expect(sourcesDiv.compareDocumentPosition(markdownDiv)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    }
-  });
+    const answer = screen.getByTestId("react-markdown");
+    const pills = screen.getByTestId("suggestion-pills");
+    const sources = screen.getByTestId("sources-list");
 
-  it("displays sources below message content when showSourcesBelow is true", () => {
-    const { container } = renderWithQueryClient(<MessageItem {...defaultProps} showSourcesBelow={true} />);
-
-    // Check that sources are rendered after message content in the DOM
-    const sourcesDiv = screen.getByTestId("sources-list").parentElement;
-    const markdownDiv = container.querySelector(".markdownanswer");
-
-    if (sourcesDiv && markdownDiv) {
-      // Compare the DOM positions
-      expect(sourcesDiv.compareDocumentPosition(markdownDiv)).toBe(Node.DOCUMENT_POSITION_PRECEDING);
-    }
+    expect(answer.compareDocumentPosition(pills) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+    expect(pills.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
   });
 
   it("converts GETHUMAN links to Ananda contact page links for ananda-public site", () => {

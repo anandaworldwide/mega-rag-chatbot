@@ -4,6 +4,7 @@ import type { GetServerSideProps } from "next";
 import { SiteConfig } from "@/types/siteConfig";
 import { getSiteName, getTagline } from "@/utils/client/siteConfig";
 import { fetchWithAuth } from "@/utils/client/tokenManager";
+import { firstQueryValue, safePrefillEmail } from "@/utils/client/magicLoginClient";
 import { safeInternalPath } from "@/utils/safeInternalPath";
 import AdminApproverSelector from "@/components/AdminApproverSelector";
 import AuthLayout from "@/components/AuthLayout";
@@ -99,6 +100,15 @@ export default function Login({ siteConfig, contactEmail }: LoginProps) {
       setInfo("Your session has ended. Please sign in again.");
     }
   }, [router.isReady, router.query.reason]);
+
+  // Prefill email from a recovery link when the value is a valid address.
+  useEffect(() => {
+    if (!router.isReady) return;
+    const emailFromQuery = safePrefillEmail(firstQueryValue(router.query.email));
+    if (emailFromQuery) {
+      setEmail(emailFromQuery);
+    }
+  }, [router.isReady, router.query.email]);
 
   // Desktop-only autofocus for the password field when on password step
   useEffect(() => {

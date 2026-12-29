@@ -56,6 +56,20 @@ export const getEnableAuthorSelection = (siteConfig: SiteConfig | null) => siteC
 export const getEnableAutoAuthorScope = (siteConfig: SiteConfig | null) =>
   siteConfig?.enableAutoAuthorScope === true;
 
+// Check if follow-up answer streaming is enabled (defaults to false)
+export const getEnableFollowUpStreaming = (siteConfig: SiteConfig | null) =>
+  siteConfig?.enableFollowUpStreaming === true;
+
+// Content filters stay in the options row when the flag is omitted (current behavior)
+export const getCollapseFiltersInAdvancedDrawer = (siteConfig: SiteConfig | null) =>
+  siteConfig?.collapseFiltersInAdvancedDrawer === true;
+
+// True when the site exposes at least one FilterDropdown control
+export const getHasContentFilters = (siteConfig: SiteConfig | null): boolean => {
+  const libraries = siteConfig?.includedLibraries || [];
+  return getEnableMediaTypeSelection(siteConfig) || getEnableAuthorSelection(siteConfig) || libraries.length > 1;
+};
+
 // Default collection key when auto author scope is enabled
 export const getDefaultCollectionKey = (siteConfig: SiteConfig | null): string => {
   if (getEnableAutoAuthorScope(siteConfig)) {

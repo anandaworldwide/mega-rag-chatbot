@@ -6,6 +6,71 @@
 import { Document } from "@langchain/core/documents";
 import { DocMetadata } from "@/types/DocMetadata";
 
+const UNSAFE_HREF_SCHEMES = ["javascript:", "data:", "vbscript:", "file:", "blob:"];
+
+/**
+ * Host-like: a dot before the first slash, and no leading slash.
+ * "example.com/talk" qualifies; "relative/path" does not.
+ */
+function isHostLikeHref(value: string): boolean {
+  if (value.startsWith("/") || value.startsWith("\\")) {
+    return false;
+  }
+  const pathIndex = value.search(/[\\/]/);
+  const hostPart = pathIndex === -1 ? value : value.slice(0, pathIndex);
+  return hostPart.includes(".");
+}
+
+/**
+ * Allow only http: and https: hrefs. Prefix https:// only for host-like values
+ * (same rule as SourcesList, which uses this helper). Show no link for relative paths.
+ */
+export function toSafeHttpHref(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (UNSAFE_HREF_SCHEMES.some((scheme) => lower.startsWith(scheme))) {
+    return null;
+  }
+  if (trimmed.startsWith("//") || trimmed.startsWith("/") || trimmed.startsWith("\\") || trimmed.startsWith(".")) {
+    return null;
+  }
+
+  let candidate = trimmed;
+  if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+    if (!isHostLikeHref(trimmed)) {
+      return null;
+    }
+    candidate = `https://${trimmed}`;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (!parsed.hostname) {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+export function getCitationSourceHref(sourceDoc?: Document<DocMetadata>): string | null {
+  if (!sourceDoc) {
+    return null;
+  }
+  return toSafeHttpHref(sourceDoc.metadata.source || sourceDoc.metadata.url);
+}
+
 /**
  * Generates a stable, unique identifier for a source document
  * This ID is used in URL hash fragments for deep linking

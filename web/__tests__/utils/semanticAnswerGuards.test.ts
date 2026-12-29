@@ -2,7 +2,9 @@ import {
   GENERIC_REDIRECT_RESPONSES,
   GENERIC_REDIRECT_SIMILARITY_LIMIT,
   hasLahiriScopedNegation,
+  hasNamedAnandaCenter,
   hasNamedGroupOrCenter,
+  hasNegativeCenterConfirmation,
   isGenericRedirectOnly,
   LOCATION_ASK_REDIRECT_MARGIN,
   LOCATION_ASK_RESPONSES,
@@ -492,6 +494,32 @@ describe("semanticAnswerGuards", () => {
           "A long unrelated aside follows here so the later author name sits far from the negation phrase. " +
           "Still later the text names Lahiri Mahasaya without a nearby miss clause."
       )
+    ).toBe(false);
+  });
+
+  it("treats Beaverton Teaching Center as a named center", () => {
+    expect(hasNamedAnandaCenter("Beaverton Teaching Center")).toBe(true);
+    expect(hasNamedGroupOrCenter("The nearest site is the Beaverton Teaching Center.")).toBe(true);
+  });
+
+  it("accepts English confirm-miss phrasing for no nearby center", () => {
+    expect(hasNegativeCenterConfirmation("I couldn't confirm an Ananda center in Antarctica.")).toBe(true);
+    expect(hasNegativeCenterConfirmation("I could not confirm an Ananda center there.")).toBe(true);
+    expect(hasNegativeCenterConfirmation("There is no confirmed Ananda center in that region.")).toBe(true);
+    expect(hasNegativeCenterConfirmation("Unable to confirm a center nearby.")).toBe(true);
+    expect(hasNegativeCenterConfirmation("There are no Ananda centers in that area.")).toBe(true);
+    expect(hasNegativeCenterConfirmation("The nearest Ananda group is far away.")).toBe(true);
+    expect(hasNegativeCenterConfirmation("You can join online or virtual events on the website.")).toBe(true);
+  });
+
+  it("accepts Spanish confirm-miss phrasing for no nearby center", () => {
+    expect(hasNegativeCenterConfirmation("No pude confirmar un centro de Ananda en la Antártida.")).toBe(true);
+    expect(hasNegativeCenterConfirmation("No hay centros de Ananda cerca de esa ubicación.")).toBe(true);
+  });
+
+  it("rejects a named-center listing as a negative confirmation", () => {
+    expect(
+      hasNegativeCenterConfirmation("Here are Ananda centers near Portland: Beaverton Teaching Center at a local address.")
     ).toBe(false);
   });
 });

@@ -1,0 +1,155 @@
+[
+  {
+    "name": "clean long",
+    "events": [
+      {
+        "model": "grok-4.5"
+      },
+      {
+        "siteId": "default"
+      },
+      {
+        "token": "Fetching more of the Brindaban account and other AY story passages.",
+        "timing": {
+          "present": true
+        }
+      },
+      {
+        "status": "retrieving_more_sources"
+      },
+      {
+        "sourceDocs": 2
+      },
+      {
+        "status": "retrieving_more_sources"
+      },
+      {
+        "token": "# Practice\nDaily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a",
+        "timing": {
+          "present": true
+        }
+      },
+      {
+        "done": true,
+        "timing": {
+          "present": true
+        }
+      }
+    ],
+    "fullResponse": "# Practice\nDaily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a"
+  },
+  {
+    "name": "short under 80",
+    "events": [
+      {
+        "model": "grok-4.5"
+      },
+      {
+        "siteId": "default"
+      },
+      {
+        "token": "Fetching more of the Brindaban account and other AY story passages.",
+        "timing": {
+          "present": true
+        }
+      },
+      {
+        "status": "retrieving_more_sources"
+      },
+      {
+        "sourceDocs": 2
+      },
+      {
+        "status": "retrieving_more_sources"
+      },
+      {
+        "token": "# Practice\nDaily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the",
+        "timing": {
+          "present": true
+        }
+      },
+      {
+        "done": true,
+        "timing": {
+          "present": true
+        }
+      }
+    ],
+    "fullResponse": "# Practice\nDaily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the"
+  },
+  {
+    "name": "late tool",
+    "events": [
+      {
+        "model": "grok-4.5"
+      },
+      {
+        "siteId": "default"
+      },
+      {
+        "token": "Fetching more of the Brindaban account and other AY story passages.",
+        "timing": {
+          "present": true
+        }
+      },
+      {
+        "status": "retrieving_more_sources"
+      },
+      {
+        "sourceDocs": 2
+      },
+      {
+        "status": "retrieving_more_sources"
+      },
+      {
+        "status": "retrieving_more_sources"
+      },
+      {
+        "token": "# Stories\nHere are three stories from a practice journal, including the quiet sit and the morning walk.",
+        "timing": {
+          "present": true
+        }
+      },
+      {
+        "done": true,
+        "timing": {
+          "present": true
+        }
+      }
+    ],
+    "fullResponse": "# Stories\nHere are three stories from a practice journal, including the quiet sit and the morning walk."
+  },
+  {
+    "name": "narration",
+    "events": [
+      {
+        "model": "grok-4.5"
+      },
+      {
+        "siteId": "default"
+      },
+      {
+        "token": "I'll pull stronger sources for this question.",
+        "timing": {
+          "present": true
+        }
+      },
+      {
+        "status": "retrieving_more_sources"
+      },
+      {
+        "token": "# Practice\nDaily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a",
+        "timing": {
+          "present": true
+        }
+      },
+      {
+        "done": true,
+        "timing": {
+          "present": true
+        }
+      }
+    ],
+    "fullResponse": "# Practice\nDaily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a quiet path that taught students to sit with a calm breath because the lesson means steady effort Daily practice is a"
+  }
+]

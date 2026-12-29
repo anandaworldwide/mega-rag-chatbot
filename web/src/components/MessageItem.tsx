@@ -31,12 +31,10 @@ interface MessageItemProps {
   siteConfig: SiteConfig | null;
   handleCopyLink: (answerId: string) => void;
   handleVote?: (docId: string, isUpvote: boolean) => void;
-  hideVoteButtons?: boolean;
   lastMessageRef: React.RefObject<HTMLDivElement> | null;
   messageKey: string;
   voteError?: string | null;
   allowAllAnswersPage: boolean;
-  showSourcesBelow?: boolean;
   onSuggestionClick?: (suggestion: TypedSuggestion, position: number) => void;
   readOnly?: boolean; // New prop to disable interactive elements
   onEditQuestion?: (messageIndex: number, originalText: string) => void; // New prop for editing question
@@ -50,7 +48,6 @@ interface MessageItemProps {
   activeTitleScope?: TitleScopeSelection | null;
   onFocusSourceScope?: (scope: TitleScopeSelection) => void;
   timingMetricsDisplay?: React.ReactNode; // Timing metrics to display before suggestions
-  answerFeedbackPrompt?: React.ReactNode; // Soft feedback nudge below action bar, above suggestion pills
   isAdminOrSuperuser?: boolean; // For login-required sites: whether user is admin/superuser
 }
 
@@ -68,10 +65,8 @@ const MessageItem: React.FC<MessageItemProps> = ({
   siteConfig,
   handleCopyLink,
   handleVote,
-  hideVoteButtons = false,
   lastMessageRef,
   messageKey,
-  showSourcesBelow = false,
   onSuggestionClick,
   readOnly = false,
   onEditQuestion,
@@ -85,7 +80,6 @@ const MessageItem: React.FC<MessageItemProps> = ({
   activeTitleScope = null,
   onFocusSourceScope,
   timingMetricsDisplay,
-  answerFeedbackPrompt,
   isAdminOrSuperuser = false,
 }) => {
   const { isSudoUser } = useSudo();
@@ -103,7 +97,7 @@ const MessageItem: React.FC<MessageItemProps> = ({
   const renderSources = () => {
     if (message.sourceDocs && message.sourceDocs.length > 0) {
       return (
-        <div className={showSourcesBelow ? "mt-2" : "mb-2"}>
+        <div className="mt-4">
           <SourcesList
             sources={message.sourceDocs}
             collectionName={collectionChanged && hasMultipleCollections ? message.collection : null}
@@ -123,7 +117,7 @@ const MessageItem: React.FC<MessageItemProps> = ({
   };
 
   const renderVoteButtons = (docId: string) => {
-    if (!docId || hideVoteButtons) return null;
+    if (!docId) return null;
 
     const vote = votes[docId] || 0;
 
@@ -261,7 +255,6 @@ const MessageItem: React.FC<MessageItemProps> = ({
         ) : (
           // AI messages: left-aligned with 85% width for detailed responses
           <div className="max-w-[85%]">
-            {!showSourcesBelow && renderSources()}
             {(() => {
               const trimmedStatus = message.message.trim();
               const isStatusLoadingMessage =
@@ -320,11 +313,10 @@ const MessageItem: React.FC<MessageItemProps> = ({
                 model: {message.model}
               </div>
             )}
-            {showSourcesBelow && renderSources()}
 
             {/* Action buttons for AI messages */}
             {message.type === "apiMessage" && index !== 0 && (!loading || !isLastMessage) && (
-              <div className="mt-2 flex items-center space-x-2">
+              <div className="mt-2 flex items-center space-x-2" data-testid="message-actions">
                 {/* Copy content button always shown when message is complete */}
                 <CopyButton
                   markdown={message.message}
@@ -354,7 +346,6 @@ const MessageItem: React.FC<MessageItemProps> = ({
                     </button>
 
                     {!readOnly &&
-                      !hideVoteButtons &&
                       (message.docId ? (
                         renderVoteButtons(message.docId)
                       ) : (
@@ -386,8 +377,6 @@ const MessageItem: React.FC<MessageItemProps> = ({
               </div>
             )}
 
-            {answerFeedbackPrompt}
-
             {/* Timing metrics - display before suggestions */}
             {timingMetricsDisplay && isLastMessage && message.type === "apiMessage" && (
               <div className="mt-2">{timingMetricsDisplay}</div>
@@ -405,6 +394,7 @@ const MessageItem: React.FC<MessageItemProps> = ({
                   loading={loading}
                 />
               )}
+            {renderSources()}
           </div>
         )}
       </div>

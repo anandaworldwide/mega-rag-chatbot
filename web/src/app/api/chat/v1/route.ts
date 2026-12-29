@@ -3,7 +3,6 @@
  *
  * Core functionality:
  * - Implements server-sent events (SSE) for real-time streaming
- * - Optional conversation-sticky model A/B assignment when enabled (Grok + Fable holdout)
  * - Manages rate limiting per user/IP
  * - Validates and sanitizes all inputs
  * - Integrates with Pinecone for vector search
@@ -69,6 +68,7 @@ import {
   getSafeErrorMessage,
   sanitizeErrorForLogging,
 } from "@/utils/server/errorSanitization";
+import { readLlmCallModel } from "@/utils/server/llmApiKeyIdentity";
 import { SiteConfig } from "@/types/siteConfig";
 import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { getClientIp } from "@/utils/server/ipUtils";
@@ -106,7 +106,6 @@ import {
 } from "@/utils/server/titleCatalog";
 import { buildTitleScopeForPersistence } from "@/utils/server/titleScopePersistence";
 import { TitleScopeSelection } from "@/types/titleScope";
-import { resolveClaudeAbTestModel } from "@/utils/server/claudeAbTest";
 import { TypedSuggestion } from "@/types/Suggestion";
 import { buildPineconeAccessFilterClauses, resolveEffectiveAccessLevelForEmail } from "@/utils/server/accessLevelUtils";
 import { applyLibraryAccessGate } from "@/utils/server/libraryAccess";
@@ -190,12 +189,14 @@ interface ChatRequestBody {
   mediaTypes?: Partial<MediaTypes>;
   selectedLibraries?: string[]; // selected content libraries to search
   titleScope?: TitleScopeSelection;
+  /** Ignored. Old clients still send this. The server uses defaultNumSources. */
   sourceCount?: number;
   siteId?: string;
   uuid: string; // required client UUID (persisted regardless of auth)
   convId?: string; // conversation ID for follow-up messages
   clientRequestId?: string; // optional idempotency key for retried POST requests
   metricsId?: string; // chat-page join id for [TTFB_METRICS]; does not turn on the request lock
+  streamFollowUp?: boolean; // optional; a non-boolean value is ignored
   filterExplicitness?: {
     collection?: boolean;
     libraries?: boolean;
@@ -307,6 +308,8 @@ async function validateAndPreprocessInput(
     return corsMiddleware.addCorsHeaders(response, req, siteConfig);
   }
   const sanitizedMetricsId = rawMetricsId;
+  const streamFollowUp =
+    typeof requestBody.streamFollowUp === "boolean" ? requestBody.streamFollowUp : undefined;
 
   const titleScope: unknown = requestBody.titleScope;
   if (titleScope !== undefined && titleScope !== null) {
@@ -380,6 +383,7 @@ async function validateAndPreprocessInput(
       uuid: sanitizedUuid,
       clientRequestId: sanitizedClientRequestId,
       metricsId: sanitizedMetricsId,
+      streamFollowUp,
       filterExplicitness,
     },
     displayQuestion,
@@ -531,8 +535,7 @@ async function saveOrUpdateDocument(
   suggestions?: TypedSuggestion[], // Accept typed suggestions for saving
   model?: string | undefined, // Model used for this response
   temperature?: number | undefined, // Temperature used for this response
-  abTestModel?: string | undefined, // Sticky A/B arm for this conversation
-  isLocationQuery?: boolean // Geo-awareness path; exclude from A/B when model !== abTestModel
+  isLocationQuery?: boolean // Geo-awareness path
 ): Promise<string | null> {
   if (!db) {
     return null;
@@ -580,9 +583,6 @@ async function saveOrUpdateDocument(
   }
   if (temperature !== undefined) {
     dataToSave.temperature = temperature;
-  }
-  if (abTestModel !== undefined) {
-    dataToSave.abTestModel = abTestModel;
   }
   if (isLocationQuery) {
     dataToSave.isLocationQuery = true;
@@ -660,7 +660,7 @@ async function patchDocumentSuggestions(docId: string, suggestions: TypedSuggest
 }
 
 // Function for handling errors and sending appropriate error messages
-function handleError(error: unknown, sendData: (data: StreamingResponseData) => void) {
+function handleError(error: unknown, sendData: (data: StreamingResponseData) => void, modelName?: string) {
   if (!(error instanceof Error)) {
     sendData({ error: "An unknown error occurred" });
     return;
@@ -720,7 +720,7 @@ Error details: ${error.message}`,
     return;
   }
 
-  const llmFailure = classifyLlmProviderChatFailure(error);
+  const llmFailure = classifyLlmProviderChatFailure(error, readLlmCallModel(error) ?? modelName);
   if (llmFailure) {
     sendData({
       error: llmFailure.userMessage,
@@ -735,6 +735,8 @@ Error details: ${error.message}`,
       code: sanitizedError.code,
       type: sanitizedError.type,
       provider: llmFailure.provider,
+      apiKeyEnv: llmFailure.apiKeyEnv,
+      apiKeySuffix: llmFailure.apiKeySuffix,
       errorType: llmFailure.errorType,
       apiEndpoint: "/api/chat/v1",
       timestamp: new Date().toISOString(),
@@ -748,6 +750,8 @@ Error details: ${error.message}`,
           context: {
             errorType: llmFailure.errorType,
             provider: llmFailure.provider,
+            apiKeyEnv: llmFailure.apiKeyEnv,
+            apiKeySuffix: llmFailure.apiKeySuffix,
             kind: llmFailure.kind,
             timestamp: new Date().toISOString(),
             apiEndpoint: "/api/chat/v1",
@@ -895,58 +899,41 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
     );
   }
 
-  let effectiveModelName = modelName;
-  let abTestModel: string | undefined;
-  const sourceCount = sanitizedInput.sourceCount || 4;
+  const sourceCount = siteConfig.defaultNumSources || 4;
   const clientIP = getClientIp(req);
   const clientRequestId = sanitizedInput.clientRequestId;
   const metricsId = sanitizedInput.metricsId;
 
-  // A/B and UUID can overlap. Take the request lock only after both succeed
+  // Take the request lock only after UUID checks succeed
   // so a 4xx or throw cannot hold the lock for the 300s TTL.
-  const [abAssignment, uuidBundle] = await Promise.all([
-    resolveClaudeAbTestModel({
-      enabled: siteConfig.enableClaudeAbTest === true && sanitizedInput.temporarySession !== true,
-      controlModel: modelName,
-      convId: sanitizedInput.convId,
-    }),
-    spans.measure("uuid", async () => {
-      let persistUuidResult;
-      let verifiedAnonymousUuid: string | null = null;
-      if (siteConfig.requireLogin === true) {
-        persistUuidResult = await resolvePersistUuidForRequest(true, token, sanitizedInput.uuid);
-      } else {
-        const identity = resolveAnonymousVisitorIdentity(
-          collectUuidCookieValuesFromAppRequest(req),
-          req.headers.get("x-visitor-token")
-        );
-        if (identity.status === "invalid") {
-          return { ok: false as const, identity, persistUuidResult: null, verifiedAnonymousUuid };
-        }
-        if (identity.status === "verified") {
-          verifiedAnonymousUuid = identity.uuid;
-          persistUuidResult = await resolvePersistUuidForRequest(
-            false,
-            token,
-            sanitizedInput.uuid,
-            identity.uuid,
-            identity.uuid
-          );
-        } else {
-          persistUuidResult = { success: true as const, uuid: uuidv4() };
-        }
+  const uuidBundle = await spans.measure("uuid", async () => {
+    let persistUuidResult;
+    let verifiedAnonymousUuid: string | null = null;
+    if (siteConfig.requireLogin === true) {
+      persistUuidResult = await resolvePersistUuidForRequest(true, token, sanitizedInput.uuid);
+    } else {
+      const identity = resolveAnonymousVisitorIdentity(
+        collectUuidCookieValuesFromAppRequest(req),
+        req.headers.get("x-visitor-token")
+      );
+      if (identity.status === "invalid") {
+        return { ok: false as const, identity, persistUuidResult: null, verifiedAnonymousUuid };
       }
-      return { ok: true as const, persistUuidResult, verifiedAnonymousUuid };
-    }),
-  ]);
-
-  if (abAssignment) {
-    effectiveModelName = abAssignment.model;
-    abTestModel = abAssignment.abTestModel;
-    console.log(
-      `Model A/B assignment: model=${effectiveModelName} convId=${sanitizedInput.convId || "new"}`
-    );
-  }
+      if (identity.status === "verified") {
+        verifiedAnonymousUuid = identity.uuid;
+        persistUuidResult = await resolvePersistUuidForRequest(
+          false,
+          token,
+          sanitizedInput.uuid,
+          identity.uuid,
+          identity.uuid
+        );
+      } else {
+        persistUuidResult = { success: true as const, uuid: uuidv4() };
+      }
+    }
+    return { ok: true as const, persistUuidResult, verifiedAnonymousUuid };
+  });
 
   if (!uuidBundle.ok) {
     return corsMiddleware.addCorsHeaders(
@@ -1199,12 +1186,13 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
               sanitizedInput.temporarySession || false,
               req,
               timingMetrics,
-              effectiveModelName,
+              modelName,
               sanitizedInput.selectedLibraries,
               sanitizedInput.collection || "whole_library",
               resolvedTitleScope.selection?.displayTitle,
               effectiveAccess.level,
-              promptCacheKey
+              promptCacheKey,
+              { streamFollowUp: sanitizedInput.streamFollowUp }
             )
           );
         // --- End of Encapsulated Call ---
@@ -1250,7 +1238,6 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
               undefined,
               model,
               temperature,
-              abTestModel,
               isLocationQuery
             ).then((savedDocId) => {
               if (savedDocId) {
@@ -1327,7 +1314,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
           sendData({ error: error.message });
           return;
         }
-        handleError(error, sendData);
+        handleError(error, sendData, modelName);
       } finally {
         timingMetrics.totalTime = Date.now() - timingMetrics.startTime;
         if (timingMetrics.totalCharacters === undefined) {
@@ -1353,7 +1340,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
         }
 
         const performanceContext: ModelPerformanceRecordContext = {
-          modelName: effectiveModelName,
+          modelName,
           siteId: siteConfig.siteId || "unknown",
           collection: sanitizedInput.collection || "whole_library",
           sourceCount,

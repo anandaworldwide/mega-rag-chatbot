@@ -162,15 +162,15 @@
       "links": []
     },
     "queriesPerUserPerDay": 200,
-    "enableClaudeAbTest": false,
-    "enableAnswerFeedbackPrompt": true,
-    "showSourceCountSelector": true,
     "enableWhatsNew": true,
     "enableApplySuggestions": true,
     "temperature": 0.4,
     "modelName": "grok-4.5",
     "enableGeoAwareness": true,
+    "enableGeographicLocationCheck": true,
     "enableRetrievalTools": true,
+    "enableFollowUpStreaming": true,
+    "collapseFiltersInAdvancedDrawer": true,
     "feedbackIcon": "michael.jpeg",
     "redirectMappings": {
       "mg": {
@@ -205,6 +205,11 @@
         "paragraphs": ["Any Ananda devotee can use Luca if they are a regular participant. That means they've at least come to a Sunday service or a meditation group several times, or have had other recurring participation. Access is at the discretion of the center leaders. You are not required to have taken discipleship to use Luca.", "To request access, enter your email address on this page. If your email isn't recognized yet, you'll be asked for your full name and to choose an admin from your region to review your request."], "pragma: allowlist secret": true
       },
       "showContactUs": true
+    },
+    "accessRequestReminders": {
+      "firstDelayHours": 24,
+      "secondDelayHours": 72,
+      "maxCount": 2
     },
     "happyPathCheck": {
       "enabled": true,
@@ -281,13 +286,13 @@
       ]
     },
     "queriesPerUserPerDay": 100,
-    "enableClaudeAbTest": false,
-    "showSourceCountSelector": false,
     "hideSources": true,
     "temperature": 0.3,
-    "modelName": "gpt-4.1-mini",
+    "modelName": "gpt-6-luna",
     "showRelatedQuestions": false,
     "enableGeoAwareness": true,
+    "enableGeographicLocationCheck": true,
+    "enableFollowUpStreaming": true,
     "feedbackIcon": "michael.jpeg"
   },
   "jairam": {
@@ -328,17 +333,16 @@
     "footer": {
       "links": [
         {
-          "label": "Copyright © 2025 Joe Hunt",
+          "label": "Copyright © {year} Joe Hunt",
           "url": null
         }
       ]
     },
     "queriesPerUserPerDay": 100,
-    "enableClaudeAbTest": false,
-    "showSourceCountSelector": true,
     "temperature": 0.2,
     "modelName": "grok-4.5",
     "enableRetrievalTools": true,
+    "enableFollowUpStreaming": true,
     "feedbackIcon": "michael.jpeg",
     "accessRequestNoteLabel": "Please let us know the name of someone on the Free Joe Hunt team who knows you.",
     "accessRequestConfig": {
@@ -351,6 +355,11 @@
           "required": true
         }
       }
+    },
+    "accessRequestReminders": {
+      "firstDelayHours": 24,
+      "secondDelayHours": 72,
+      "maxCount": 2
     }
   },
   "crystal": {
@@ -381,6 +390,7 @@
     "enableApplySuggestions": true,
     "enableMediaTypeSelection": false,
     "enableAuthorSelection": false,
+    "enableFollowUpStreaming": true,
     "allowTemporarySessions": false,
     "allowAllAnswersPage": false,
     "requireLogin": false,
@@ -392,14 +402,12 @@
     "footer": {
       "links": [
         {
-          "label": "Copyright © Crystal Clarity Publishers, 2025",
+          "label": "Copyright © Crystal Clarity Publishers, {year}",
           "url": null
         }
       ]
     },
     "queriesPerUserPerDay": 40,
-    "enableClaudeAbTest": false,
-    "showSourceCountSelector": false,
     "temperature": 0.2,
     "modelName": "gpt-4o-mini",
     "feedbackIcon": "bot-image.png"
@@ -425,6 +433,11 @@
     "requireLogin": true,
     "allowTemporarySessions": true,
     "allowAllAnswersPage": true,
+    "accessRequestReminders": {
+      "firstDelayHours": 24,
+      "secondDelayHours": 72,
+      "maxCount": 2
+    },
     "header": {
       "logo": "photo-logo.png",
       "navItems": [{ "label": "Home", "path": "/" }]
@@ -433,11 +446,10 @@
       "links": []
     },
     "queriesPerUserPerDay": 150,
-    "enableClaudeAbTest": false,
-    "showSourceCountSelector": true,
     "temperature": 0.4,
     "modelName": "gpt-4o",
     "enableGeoAwareness": false,
+    "enableFollowUpStreaming": true,
     "feedbackIcon": "michael.jpeg"
   }
 }

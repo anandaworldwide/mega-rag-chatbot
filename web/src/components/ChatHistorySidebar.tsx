@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useChatHistory, ConversationGroup } from "@/hooks/useChatHistory";
 import { useRouter } from "next/router";
@@ -6,7 +6,6 @@ import { logEvent } from "@/utils/client/analytics";
 import ConversationMenu from "./ConversationMenu";
 import RenameConversationModal from "./RenameConversationModal";
 import DeleteConversationModal from "./DeleteConversationModal";
-import StarButton from "./StarButton";
 import { initializeTokenManager, isAuthenticated } from "@/utils/client/tokenManager";
 
 export type SidebarRefetch = () => void;
@@ -23,7 +22,6 @@ interface ChatHistorySidebarProps {
   currentConvId?: string | null;
   onGetSidebarFunctions?: (functions: SidebarFunctions, refetch: () => void) => void;
   onConversationDeleted?: (deletedConvId: string) => void;
-  onStarChange?: (convId: string, isStarred: boolean) => Promise<void>;
   enabled?: boolean; // Control whether to fetch chat history
 }
 
@@ -34,7 +32,6 @@ export default function ChatHistorySidebar({
   currentConvId,
   onGetSidebarFunctions,
   onConversationDeleted,
-  onStarChange,
   enabled = true,
 }: ChatHistorySidebarProps) {
   const {
@@ -48,98 +45,11 @@ export default function ChatHistorySidebar({
     refetch,
     renameConversation,
     deleteConversation,
-    starConversation,
-    unstarConversation,
-    // Starred conversations state
-    starredConversations,
-    starredHasMore,
-    starredLoading,
-    fetchStarredConversations,
-    loadMoreStarred,
   } = useChatHistory(10, enabled);
   const router = useRouter();
 
-  // Filter state
-  const [filterMode, setFilterMode] = useState<"all" | "starred">("all");
-
   // Admin role state for showing admin dashboard link
   const [isAdminRole, setIsAdminRole] = useState(false);
-
-  // Track whether we've attempted to load starred conversations
-  const [starredAttempted, setStarredAttempted] = useState<boolean>(false);
-
-  // Track delayed loading state for starred conversations (show spinner only after 3 seconds)
-  const [showStarredSpinner, setShowStarredSpinner] = useState<boolean>(false);
-
-  // Loading state for filter mode changes to prevent empty state flash
-
-  // Memoized boolean for cleaner conditions and to avoid TypeScript unreachable-branch lint
-  const isStarredMode = filterMode === "starred";
-
-  // Fetch appropriate conversations when switching modes
-  useEffect(() => {
-    if (isStarredMode && starredConversations.length === 0) {
-      // Fetch starred conversations in background
-      fetchStarredConversations(false);
-      setStarredAttempted(true);
-    }
-  }, [isStarredMode, starredConversations.length, fetchStarredConversations]);
-
-  // Handle delayed spinner for starred mode (show spinner only after 3 seconds)
-  useEffect(() => {
-    let timer: NodeJS.Timeout;
-
-    if (isStarredMode && !starredAttempted) {
-      // Start 3-second timer to show spinner
-      timer = setTimeout(() => {
-        setShowStarredSpinner(true);
-      }, 3000);
-    } else {
-      // Reset spinner state when not in starred mode or when attempt is complete
-      setShowStarredSpinner(false);
-    }
-
-    return () => {
-      if (timer) {
-        clearTimeout(timer);
-      }
-    };
-  }, [isStarredMode, starredAttempted]);
-
-  // Handle filter mode changes to refresh data when needed
-  const handleFilterModeChange = useCallback(
-    (newMode: "all" | "starred") => {
-      setFilterMode(newMode);
-
-      // Track filter toggle usage
-      logEvent(
-        "conversation_filter_toggle",
-        "Conversation Management",
-        `Switch to ${newMode}`,
-        newMode === "starred" ? 1 : 0
-      );
-
-      // Refresh data when switching modes to ensure star states are current
-      // Use silent mode to avoid showing loading spinners for quick toggles
-      if (newMode === "all") {
-        refetch(); // Refresh regular conversations
-        setStarredAttempted(false); // Reset starred attempted flag
-        setShowStarredSpinner(false); // Reset spinner state
-      } else {
-        // Always refetch starred conversations to get current state
-        fetchStarredConversations(false);
-        setStarredAttempted(true);
-        setShowStarredSpinner(false); // Reset spinner state since we're loading silently
-      }
-    },
-    [refetch, fetchStarredConversations]
-  );
-
-  // Use appropriate conversation list based on filter mode
-  const displayConversations = isStarredMode ? starredConversations : conversations;
-  const displayHasMore = isStarredMode ? starredHasMore : hasMore;
-  const displayLoading = isStarredMode ? starredLoading : loading;
-  const displayLoadMore = isStarredMode ? loadMoreStarred : loadMore;
 
   // Check if user is admin/superuser for showing admin dashboard link
   useEffect(() => {
@@ -392,20 +302,6 @@ export default function ChatHistorySidebar({
               <span className="material-icons text-gray-500">close</span>
             </button>
           </div>
-          {/* Filter toggle positioned further right to avoid three-dot menu overlap */}
-          <div className="absolute right-8 top-4">
-            <button
-              onClick={() => handleFilterModeChange(filterMode === "all" ? "starred" : "all")}
-              className={`px-2 py-1 text-xs rounded-xl transition-colors duration-200 ${
-                filterMode === "starred"
-                  ? "bg-yellow-100 text-yellow-700 hover:bg-yellow-200"
-                  : "bg-gray-100 text-gray-600 hover:bg-gray-200"
-              }`}
-              title={filterMode === "all" ? "Show starred conversations only" : "Show all conversations"}
-            >
-              {filterMode === "all" ? "☆ All Chats" : "★ Starred Only"}
-            </button>
-          </div>
         </div>
 
         {/* Content - Fixed height with independent scrolling */}
@@ -420,28 +316,21 @@ export default function ChatHistorySidebar({
               <span className="material-icons mb-2">error</span>
               <p className="text-sm">{error}</p>
             </div>
-          ) : displayConversations.length === 0 ? (
-            // Show loading spinner if we're loading regular conversations, or if we're in starred mode and should show delayed spinner
-            displayLoading || (isStarredMode && showStarredSpinner) ? (
+          ) : conversations.length === 0 ? (
+            loading ? (
               <div className="p-4 text-center text-gray-500">
                 <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-blue-500 mx-auto mb-2" />
                 Loading conversations...
               </div>
             ) : (
               <div className="p-4 text-center text-gray-500">
-                <span className="material-icons text-4xl mb-2 text-gray-300">
-                  {isStarredMode ? "star_border" : "chat_bubble_outline"}
-                </span>
-                <p className="text-sm">
-                  {isStarredMode
-                    ? "Star conversations to see them here"
-                    : "Start a conversation to see your history here"}
-                </p>
+                <span className="material-icons text-4xl mb-2 text-gray-300">chat_bubble_outline</span>
+                <p className="text-sm">Start a conversation to see your history here</p>
               </div>
             )
           ) : (
             <div className="py-2">
-              {displayConversations.map((conversation) => {
+              {conversations.map((conversation) => {
                 const isCurrentConversation = currentConvId === conversation.convId;
                 return (
                   <div
@@ -452,28 +341,6 @@ export default function ChatHistorySidebar({
                     style={undefined}
                   >
                     <div className="flex items-center py-2 relative">
-                      {/* Star button positioned in left margin */}
-                      <div className="absolute -left-6 flex-shrink-0">
-                        <StarButton
-                          convId={conversation.convId}
-                          isStarred={conversation.isStarred || false}
-                          onStarChange={async (convId, isStarred) => {
-                            // Update sidebar's own state
-                            if (isStarred) {
-                              await starConversation(convId);
-                            } else {
-                              await unstarConversation(convId);
-                            }
-                            // Also update main page's state if handler provided (don't await - it's instant)
-                            if (onStarChange) {
-                              onStarChange(convId, isStarred);
-                            }
-                          }}
-                          size="sm"
-                          location="sidebar"
-                        />
-                      </div>
-
                       {/* Title area (clickable) - aligned exactly with "Chats" header */}
                       <button
                         onClick={() => handleConversationClick(conversation)}
@@ -508,20 +375,18 @@ export default function ChatHistorySidebar({
               })}
 
               {/* Load more button */}
-              {displayHasMore && (
+              {hasMore && (
                 <div className="px-4">
                   <button
-                    onClick={displayLoadMore}
-                    disabled={displayLoading}
+                    onClick={loadMore}
+                    disabled={loading}
                     className="w-full p-3 text-sm text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded-xl border border-blue-200 hover:border-blue-300 transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {displayLoading ? (
+                    {loading ? (
                       <div className="flex items-center justify-center">
                         <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-500 mr-2"></div>
                         Loading...
                       </div>
-                    ) : isStarredMode ? (
-                      "Load more starred conversations"
                     ) : (
                       "Load more conversations"
                     )}

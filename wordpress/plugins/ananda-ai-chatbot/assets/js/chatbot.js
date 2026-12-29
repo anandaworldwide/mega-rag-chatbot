@@ -71,6 +71,84 @@ if (typeof window !== "undefined") {
   window.aichatbotBuildErrorEmailPayload = buildErrorEmailPayload;
 }
 
+/**
+ * Apply one SSE answer frame to the widget buffer.
+ * A frame with replace=true sets the text to the token. It does not append.
+ * A retrieving_more_sources status also clears the buffer.
+ * Unknown status and unknown fields are ignored.
+ * Zero-leak rule: use replace only when the client has no visible answer prose yet.
+ */
+function applyWidgetAnswerFrame(accumulatedResponse, jsonData) {
+  var next = typeof accumulatedResponse === "string" ? accumulatedResponse : "";
+  if (jsonData && (jsonData.replace === true || jsonData.status === "retrieving_more_sources")) {
+    next = "";
+  }
+  if (jsonData && typeof jsonData.token === "string" && jsonData.token) {
+    next += jsonData.token;
+  }
+  return next;
+}
+
+function shouldRedraw(jsonData) {
+  if (!jsonData) {
+    return false;
+  }
+  if (jsonData.status === "retrieving_more_sources") {
+    return true;
+  }
+  if (jsonData.replace === true) {
+    return true;
+  }
+  if (typeof jsonData.token === "string" && jsonData.token) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Apply one SSE answer frame and render markdown once.
+ * Order: one reset, then one append when a token exists, then one redraw.
+ * A replace frame with no token still redraws so the old text does not stay on screen.
+ * Do not render twice for a replace+token frame.
+ */
+function renderWidgetAnswerFrame(accumulatedResponse, jsonData, renderMarkdown) {
+  var next = applyWidgetAnswerFrame(accumulatedResponse, jsonData);
+  var html = null;
+  if (shouldRedraw(jsonData) && typeof renderMarkdown === "function") {
+    html = renderMarkdown(next);
+  }
+  return { accumulatedResponse: next, html: html };
+}
+
+if (typeof window !== "undefined") {
+  window.aichatbotApplyWidgetAnswerFrame = applyWidgetAnswerFrame;
+  window.aichatbotRenderWidgetAnswerFrame = renderWidgetAnswerFrame;
+}
+
+/**
+ * true sends streamFollowUp. false and omitted leave the field off.
+ */
+function shouldSendStreamFollowUp(flag) {
+  return flag === true;
+}
+
+function applyStreamFollowUpToBody(body, flag) {
+  if (shouldSendStreamFollowUp(flag)) {
+    body.streamFollowUp = true;
+  }
+  return body;
+}
+
+function readEnableFollowUpStreamingFromFlags(data) {
+  return shouldSendStreamFollowUp(data && data.enableFollowUpStreaming);
+}
+
+if (typeof window !== "undefined") {
+  window.aichatbotShouldSendStreamFollowUp = shouldSendStreamFollowUp;
+  window.aichatbotApplyStreamFollowUpToBody = applyStreamFollowUpToBody;
+  window.aichatbotReadEnableFollowUpStreamingFromFlags = readEnableFollowUpStreamingFromFlags;
+}
+
 function initChatbot() {
   // A JS-delay optimizer (e.g. FlyingPress) can replay this script; never
   // initialize twice or we'd build duplicate UI and event listeners.
@@ -82,6 +160,7 @@ function initChatbot() {
     CHAT: "/api/chat/v1",
     VOTE: "/api/vote",
     NPS: "/api/submitNpsSurvey",
+    SITE_FLAGS: "/api/siteFlags",
   };
 
   // Default base URL
@@ -95,6 +174,71 @@ function initChatbot() {
     const configuredUrl = aichatbotData.vercelUrl || DEFAULT_BASE_URL;
     return configuredUrl.replace(/\/+$/, "");
   }
+
+  let enableFollowUpStreaming = false;
+  // Limit GET /api/siteFlags to 2500 ms. Chat POSTs still run after a stall or error.
+  const SITE_FLAGS_FETCH_TIMEOUT_MS = 2500;
+
+  async function loadSiteFlags() {
+    if (typeof fetch !== "function") {
+      return;
+    }
+
+    let timeoutId = null;
+    let controller = null;
+    const fetchOptions = {};
+
+    if (typeof AbortController === "function") {
+      try {
+        controller = new AbortController();
+        fetchOptions.signal = controller.signal;
+      } catch (_error) {
+        controller = null;
+      }
+    }
+
+    try {
+      let pending;
+      try {
+        pending = fetch(getBaseUrl() + API_PATHS.SITE_FLAGS, fetchOptions);
+      } catch (_error) {
+        enableFollowUpStreaming = false;
+        return;
+      }
+      if (!pending || typeof pending.then !== "function") {
+        return;
+      }
+
+      const result = await new Promise(function (resolve, reject) {
+        timeoutId = setTimeout(function () {
+          if (controller) {
+            try {
+              controller.abort();
+            } catch (_abortError) {
+              // Ignore abort errors.
+            }
+          }
+          reject(new Error("siteFlags timeout"));
+        }, SITE_FLAGS_FETCH_TIMEOUT_MS);
+        pending.then(resolve, reject);
+      });
+
+      if (!result || !result.ok) {
+        enableFollowUpStreaming = false;
+        return;
+      }
+      const data = await result.json();
+      enableFollowUpStreaming = readEnableFollowUpStreamingFromFlags(data);
+    } catch (_error) {
+      enableFollowUpStreaming = false;
+    } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
+    }
+  }
+
+  const siteFlagsPromise = loadSiteFlags();
 
   // Simple UUID generator (needed by original script and NPS)
   function generateUUID() {
@@ -1378,7 +1522,7 @@ function initChatbot() {
       }
 
       function buildChatRequestBody(uuid) {
-        return JSON.stringify({
+        const body = {
           question: message,
           clientRequestId,
           history: chatHistory
@@ -1398,7 +1542,9 @@ function initChatbot() {
           mediaTypes: mediaTypes,
           sourceCount: sourceCount,
           uuid: uuid,
-        });
+        };
+        applyStreamFollowUpToBody(body, enableFollowUpStreaming);
+        return JSON.stringify(body);
       }
 
       function sendChatRequest(uuid) {
@@ -1413,6 +1559,7 @@ function initChatbot() {
         });
       }
 
+      await siteFlagsPromise;
       let requestUuid = visitorUuidForChat();
       let response = await sendChatRequest(requestUuid);
       if (response.status === 403) {
@@ -1490,38 +1637,44 @@ function initChatbot() {
                   );
                 }
 
-                // Replace-frame: clear prior visible answer, then apply this frame's token.
-                // Same order as web/src/pages/index.tsx handleStreamingResponse.
-                if (jsonData.status === "retrieving_more_sources") {
-                  accumulatedResponse = "";
-                }
+                // Handle token updates. replace=true sets the buffer. It does not append.
+                // retrieving_more_sources also clears the buffer, also with no token.
+                if (
+                  jsonData.replace === true ||
+                  jsonData.status === "retrieving_more_sources" ||
+                  jsonData.token
+                ) {
+                  const frameResult = renderWidgetAnswerFrame(
+                    accumulatedResponse,
+                    jsonData,
+                    renderMarkdown
+                  );
+                  accumulatedResponse = frameResult.accumulatedResponse;
 
-                // Handle token updates (and re-render after a replace-frame clear)
-                if (jsonData.status === "retrieving_more_sources" || jsonData.token) {
                   if (jsonData.token) {
-                    accumulatedResponse += jsonData.token;
-                  }
+                    // Check if we have actual visible content (not just whitespace)
+                    hasContent = accumulatedResponse.trim().length > 0;
 
-                  // Check if we have actual visible content (not just whitespace)
-                  hasContent = accumulatedResponse.trim().length > 0;
+                    // Only add bot message to DOM and remove typing indicator if we have actual visible content
+                    if (hasContent && !firstTokenReceived) {
+                      // Make sure we're not just receiving metadata or whitespace
+                      const actualContent = accumulatedResponse.replace(/\s+/g, "").length > 0;
+                      if (actualContent) {
+                        // Add the bot message to DOM now that we have content
+                        messages.appendChild(currentBotMessage);
 
-                  // Only add bot message to DOM and remove typing indicator if we have actual visible content
-                  if (hasContent && !firstTokenReceived) {
-                    // Make sure we're not just receiving metadata or whitespace
-                    const actualContent = accumulatedResponse.replace(/\s+/g, "").length > 0;
-                    if (actualContent) {
-                      // Add the bot message to DOM now that we have content
-                      messages.appendChild(currentBotMessage);
-
-                      if (messages.contains(typingIndicator)) {
-                        messages.removeChild(typingIndicator);
+                        if (messages.contains(typingIndicator)) {
+                          messages.removeChild(typingIndicator);
+                        }
+                        firstTokenReceived = true;
                       }
-                      firstTokenReceived = true;
                     }
                   }
 
-                  // Render markdown for the accumulated response
-                  messageContent.innerHTML = renderMarkdown(accumulatedResponse);
+                  // One redraw after reset and optional append. Also runs when replace has no token.
+                  if (frameResult.html !== null) {
+                    messageContent.innerHTML = frameResult.html;
+                  }
 
                   // Update the last history item with the current accumulated response
                   const lastItem = chatHistory[chatHistory.length - 1];
@@ -1529,7 +1682,7 @@ function initChatbot() {
                     // Back-compat: old array format [userMsg, botMsg]
                     lastItem[1] = accumulatedResponse;
                     if (lastItem[1].length % 100 === 0) saveChatState();
-                  } else {
+                  } else if (lastItem) {
                     // New object format { userMessage, botMessage, … }
                     lastItem.botMessage = accumulatedResponse;
                     if (lastItem.botMessage.length % 100 === 0) saveChatState();

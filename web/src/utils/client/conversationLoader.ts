@@ -26,12 +26,10 @@ export interface LoadedConversation {
   history: ChatMessage[];
   title?: string;
   convId?: string;
-  isStarred?: boolean;
   filters?: {
     collection?: string | null;
     mediaTypes?: { text?: boolean; audio?: boolean; youtube?: boolean } | null;
     selectedLibraries?: string[] | null;
-    sourceCount?: number | null;
     titleScope?: TitleScopeSelection | null;
   };
 }
@@ -169,9 +167,6 @@ export async function loadConversationByConvId(
     const titleChat = sortedChats.find((c) => !!c.title) ?? sortedChats[0];
 
     const title = titleChat?.title;
-    
-    // Extract star state from the first chat item (all items in a conversation share the same star state)
-    const isStarred = sortedChats.length > 0 ? sortedChats[0].isStarred || false : false;
 
     const lastChat = sortedChats[sortedChats.length - 1];
     const filters = lastChat
@@ -179,7 +174,6 @@ export async function loadConversationByConvId(
           collection: lastChat.collection,
           mediaTypes: lastChat.mediaTypes || null,
           selectedLibraries: lastChat.selectedLibraries || null,
-          sourceCount: lastChat.sourceCount || null,
           titleScope: lastChat.titleScope || null,
         }
       : undefined;
@@ -189,7 +183,6 @@ export async function loadConversationByConvId(
       history,
       title,
       convId,
-      isStarred,
       filters,
     };
   } catch (error) {

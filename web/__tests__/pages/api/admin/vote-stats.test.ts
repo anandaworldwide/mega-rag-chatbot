@@ -94,7 +94,7 @@ describe("/api/admin/vote-stats", () => {
             data: {
               question: "Where is Ananda Village?",
               vote: -1,
-              model: "gpt-4.1-mini",
+              model: "gpt-6-luna",
               abTestModel: "claude-fable-5",
               isLocationQuery: true,
               feedbackReason: "Incorrect Information",

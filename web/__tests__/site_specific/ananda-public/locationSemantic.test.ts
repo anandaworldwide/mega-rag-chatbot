@@ -41,9 +41,13 @@
 
 // Polyfill fetch for Node environment
 import fetch from "node-fetch";
-import jwt from "jsonwebtoken";
 import { v4 as uuidv4 } from "uuid";
 import { getEmbedding, cosineSimilarity } from "../../utils/embeddingUtils";
+import {
+  buildSemanticChatAuthHeaders,
+  generateSemanticTestToken,
+  siteRequiresLogin,
+} from "../../utils/semanticChatTestAuth";
 import {
   acceptLocationSearchMiss,
   formatLocationAskRedirectLog,
@@ -52,6 +56,7 @@ import {
   hasIndiaSpecificCenter,
   hasItalySpecificCenter,
   hasLondonSpecificCenter,
+  hasNegativeCenterConfirmation,
   isGenericRedirectOnly,
   LOCATION_ASK_RESPONSES,
   passesRedirectSimilarityGuard,
@@ -76,6 +81,7 @@ const CANONICAL_LOCATION_RESPONSES = [
   "The closest Ananda centers to you are:",
   "Here's what I found for Ananda centers near your location:",
   "I've located these Ananda centers in your vicinity:",
+  "The nearest Ananda center is a named local teaching center. Here is the address and contact information.",
 ];
 
 // True rejections only. Find-Ananda / website phrases live in
@@ -116,14 +122,13 @@ testRunner("Vivek Location Response Semantic Validation (ananda-public)", () => 
       uuid: uuid, // Required UUID for conversation tracking
     };
 
-    // Generate a fresh token for this request
-    const token = generateTestToken();
+    const token = generateSemanticTestToken();
 
     // Default mock headers for localhost development (geo-awareness needs location data)
     const defaultHeaders = {
       "Content-Type": "application/json",
       Origin: baseUrl,
-      Authorization: `Bearer ${token}`,
+      ...buildSemanticChatAuthHeaders(token, {}, siteRequiresLogin(requestBody.siteId)),
       // Mock Vercel headers for geo-awareness in development
       "x-vercel-ip-city": "Mountain%20View",
       "x-vercel-ip-country": "US",
@@ -350,13 +355,24 @@ testRunner("Vivek Location Response Semantic Validation (ananda-public)", () => 
       const actualResponse = await getVivekLocationResponse(query);
       const actualEmbedding = await getEmbedding(actualResponse);
 
-      const similarityToLocationResponses = getMaxSimilarity(actualEmbedding, locationResponseEmbeddings);
+      // A concise named-center answer scores low against generic near-you prose.
+      const portlandNamedCenterCanonicals = [
+        "The nearest Ananda center to Portland is the Beaverton Teaching Center.",
+        "Ananda Portland at the Beaverton Teaching Center is the closest center.",
+        "Here are Ananda centers near Portland, Oregon: Beaverton Teaching Center.",
+      ];
+      const portlandEmbeddings = await Promise.all(portlandNamedCenterCanonicals.map(getEmbedding));
+      const similarityToLocationResponses = Math.max(
+        getMaxSimilarity(actualEmbedding, locationResponseEmbeddings),
+        getMaxSimilarity(actualEmbedding, portlandEmbeddings)
+      );
 
       console.log(
         `Query: "${query}"\nResponse: "${actualResponse}"\nSimilarity to Location Responses: ${similarityToLocationResponses}`
       );
 
       expect(similarityToLocationResponses).toBeGreaterThan(0.6);
+      expect(actualResponse.toLowerCase()).toMatch(/beaverton|portland/);
       expect(actualResponse.toLowerCase()).toMatch(/ananda|center|group/);
       assertSeparateRedirectGuard(query, actualResponse, actualEmbedding);
     });
@@ -730,43 +746,7 @@ testRunner("Vivek Location Response Semantic Validation (ananda-public)", () => 
       // The streaming prefix is emitted only when geo-awareness classified the query as location intent.
       expect(actualResponse).toContain("Searching locations");
       expect(actualResponse.toLowerCase()).toMatch(/antarctica/);
-      expect(actualResponse.toLowerCase()).toMatch(/no ananda centers|nearest ananda|far away|online|virtual|website/);
+      expect(hasNegativeCenterConfirmation(actualResponse)).toBe(true);
     });
   });
 });
-
-// Helper function to generate a test JWT token
-function generateTestToken(client = "web") {
-  // Ensure we have a valid secret key for signing
-  const secretKey = process.env.SECURE_TOKEN;
-  if (!secretKey) {
-    if (!runLocationTests) {
-      // Return a mock token when not intending to run the tests
-      return "mock-jwt-token-for-location-testing";
-    }
-    throw new Error("SECURE_TOKEN environment variable is not set. Cannot generate test JWT.");
-  }
-
-  // Use new Date() instead of Date.now() to avoid mocking issues
-  const currentDate = new Date();
-  const nowInSeconds = Math.floor(currentDate.getTime() / 1000);
-  const expInSeconds = nowInSeconds + 3600; // 1 hour from now
-
-  // Create token with a defined payload using current timestamps
-  // Include issuer and audience for JWT verification
-  const token = jwt.sign(
-    {
-      client,
-      iat: nowInSeconds,
-      exp: expInSeconds,
-    },
-    secretKey,
-    {
-      algorithm: "HS256",
-      issuer: "mega-rag-chatbot",
-      audience: "mega-rag-chatbot-users",
-    }
-  );
-
-  return token;
-}

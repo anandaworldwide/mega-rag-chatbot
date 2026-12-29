@@ -138,6 +138,7 @@ describe("/api/cron/processReengagementEmails", () => {
       siteId: "ananda",
       name: "Ananda",
       requireLogin: true,
+      enableReengagementEmails: true,
     } as any);
 
     mockLoadReengagementTemplate.mockResolvedValue({
@@ -238,6 +239,26 @@ describe("/api/cron/processReengagementEmails", () => {
       expect(mockFirestoreQueryGet).not.toHaveBeenCalled();
     });
 
+    it("sends nothing when enableReengagementEmails is false", async () => {
+      mockLoadSiteConfig.mockResolvedValue({
+        siteId: "test-site",
+        name: "Test Site",
+        requireLogin: true,
+        enableReengagementEmails: false,
+      } as any);
+
+      const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+        method: "POST",
+      });
+
+      await handler(req, res);
+
+      expect(res.statusCode).toBe(200);
+      expect(res._getJSONData()).toMatchObject({ processed: 0, sent: 0, errors: 0 });
+      expect(mockFirestoreQueryGet).not.toHaveBeenCalled();
+      expect(mockSendReengagementEmail).not.toHaveBeenCalled();
+    });
+
     it("should skip sites without templates", async () => {
       mockLoadReengagementTemplate.mockResolvedValue(null);
 
@@ -257,7 +278,7 @@ describe("/api/cron/processReengagementEmails", () => {
     const now = Date.now();
     const twentyFiveDaysAgo = now - 25 * 24 * 60 * 60 * 1000;
 
-    it("should send email to eligible user (25 days inactive)", async () => {
+    it("sends when enableReengagementEmails is true", async () => {
       const mockDoc = {
         id: "test@example.com",
         data: () => ({

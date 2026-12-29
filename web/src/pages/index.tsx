@@ -19,16 +19,13 @@ import { ChatInput } from "@/components/ChatInput";
 import MessageItem from "@/components/MessageItem";
 import DownvoteFeedbackModal from "@/components/DownvoteFeedbackModal";
 import ChatHistorySidebar from "@/components/ChatHistorySidebar";
-import AnswerFeedbackPrompt from "@/components/AnswerFeedbackPrompt";
 import ConversationTitleBar from "@/components/ConversationTitleBar";
-import StarButton from "@/components/StarButton";
 
 // Hook imports
 import usePopup from "@/hooks/usePopup";
 import { useSuggestedQueries } from "@/hooks/useSuggestedQueries";
 import { useChat } from "@/hooks/useChat";
 import { useMultipleCollections } from "@/hooks/useMultipleCollections";
-import { useChatHistory } from "@/hooks/useChatHistory";
 
 // Utility imports
 import { logEvent } from "@/utils/client/analytics";
@@ -43,6 +40,7 @@ import {
   getEnableAuthorSelection,
   getEnabledMediaTypes,
   getDefaultCollectionKey,
+  getEnableFollowUpStreaming,
 } from "@/utils/client/siteConfig";
 import { Document } from "@langchain/core/documents";
 import { libraryEntryName } from "@/utils/libraryEntries";
@@ -71,6 +69,9 @@ import {
 } from "@/types/titleScope";
 import { parseSseDataLine, readSseStream } from "@/utils/client/sseLineBuffer";
 import {
+  applyStreamAnswerFrame,
+  buildChatApiRequestBody,
+  streamFollowUpOptionFromSiteFlag,
   buildFilterExplicitnessPayload,
   formatTimingMetricsDisplay,
   generateChatPageTitle,
@@ -219,7 +220,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     () => (siteConfig?.includedLibraries || []).map(libraryEntryName),
     [siteConfig?.includedLibraries]
   );
-  const defaultSourceCount = siteConfig?.defaultNumSources || 4;
   const selectedTitleScopeRef = useRef<TitleScopeSelection | null>(selectedTitleScope);
   useEffect(() => {
     selectedTitleScopeRef.current = selectedTitleScope;
@@ -341,17 +341,10 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     loadingRef.current = loading;
   }, [loading]);
 
-  // Chat history hook for star/unstar functionality
-  const { starConversation, unstarConversation, conversations } = useChatHistory(20, !!siteConfig?.requireLogin);
-
   // Track current conversation ID for follow-up messages
   const [currentConvId, setCurrentConvId] = useState<string | null>(null);
   const currentConvIdRef = useRef<string | null>(null);
 
-  // Soft "How did we do?" prompt — once per conversation after first streamed answer
-  const [answerFeedbackPromptDocId, setAnswerFeedbackPromptDocId] = useState<string | null>(null);
-  const answerFeedbackPromptConsumedRef = useRef(false);
-  const maybeShowAnswerFeedbackPromptRef = useRef<(docId: string | null | undefined) => void>(() => {});
   // Cleared synchronously on new query so stream `done` cannot stamp a prior answer's docId
   const savedDocIdRef = useRef<string | null>(null);
   const clearSavedDocId = useCallback(() => {
@@ -409,41 +402,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     sidebarRefetchRef.current = refetch;
   }, []);
 
-  // Track if star change is coming from sidebar (to avoid duplicate API calls)
-  const isStarChangeFromSidebarRef = useRef<boolean>(false);
-
-  // Handler for star/unstar conversation
-  const handleStarChange = useCallback(
-    async (convId: string, newStarState: boolean) => {
-      const isFromSidebar = isStarChangeFromSidebarRef.current;
-      isStarChangeFromSidebarRef.current = false; // Reset flag
-
-      try {
-        // Only call API if NOT from sidebar (sidebar already called it)
-        if (!isFromSidebar) {
-          if (newStarState) {
-            await starConversation(convId);
-          } else {
-            await unstarConversation(convId);
-          }
-        }
-
-        // Update local state immediately for title bar
-        setIsCurrentConversationStarred(newStarState);
-
-        // Refetch sidebar in background to sync star state (if action came from title bar)
-        // Don't await - useChatHistory already updated state optimistically
-        if (!isFromSidebar) {
-          sidebarRefetchRef.current();
-        }
-      } catch (error) {
-        console.error("Failed to update star status:", error);
-        toast.error("Failed to update star status. Please try again.");
-      }
-    },
-    [starConversation, unstarConversation]
-  );
-
   // (Removed pushedConvIdRef – no longer needed now that we update URL via
   // window.history.replaceState without triggering navigation.)
 
@@ -452,7 +410,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
   const [linkCopied, setLinkCopied] = useState<string | null>(null);
   const [sourceLinkCopied, setSourceLinkCopied] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
-  const [isCurrentConversationStarred, setIsCurrentConversationStarred] = useState<boolean>(false);
   const sourceExpandedRef = useRef<Set<number>>(new Set());
   const handledHashRef = useRef<string | null>(null);
 
@@ -523,12 +480,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       return newSelection;
     });
   };
-  const [sourceCount, _setSourceCount] = useState<number>(siteConfig?.defaultNumSources || 4);
-  const sourceCountRef = useRef<number>(siteConfig?.defaultNumSources || 4); // Ref mirror for immediate access in async contexts
-  const setSourceCount = (count: number) => {
-    sourceCountRef.current = count;
-    _setSourceCount(count);
-  };
   const clearLegacyFilterStorage = useCallback(() => {
     if (typeof window === "undefined") {
       return;
@@ -543,16 +494,14 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     setCollectionChanged(false);
     setMediaTypes(defaultMediaTypes);
     setSelectedLibraries(defaultLibraries);
-    setSourceCount(defaultSourceCount);
     handleTitleScopeChange(null);
     setPendingConflictRetry(false);
-  }, [defaultCollection, defaultLibraries, defaultMediaTypes, defaultSourceCount, handleTitleScopeChange]);
+  }, [defaultCollection, defaultLibraries, defaultMediaTypes, handleTitleScopeChange]);
   const restoreConversationFilters = useCallback(
     (filters?: {
       collection?: string | null;
       mediaTypes?: { text?: boolean; audio?: boolean; youtube?: boolean } | null;
       selectedLibraries?: string[] | null;
-      sourceCount?: number | null;
       titleScope?: TitleScopeSelection | null;
     }) => {
       const collectionsConfig = getCollectionsConfig(siteConfig);
@@ -565,18 +514,15 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       };
       const restoredLibraries =
         filters?.selectedLibraries?.filter((library) => defaultLibraries.includes(library)) || defaultLibraries;
-      const restoredSourceCount =
-        typeof filters?.sourceCount === "number" && filters.sourceCount > 0 ? filters.sourceCount : defaultSourceCount;
 
       setCollection(restoredCollection);
       setCollectionChanged(restoredCollection !== defaultCollection);
       setMediaTypes(restoredMediaTypes);
       setSelectedLibraries(restoredLibraries.length > 0 ? restoredLibraries : defaultLibraries);
-      setSourceCount(restoredSourceCount);
       handleTitleScopeChange(filters?.titleScope || null);
       setPendingConflictRetry(false);
     },
-    [defaultCollection, defaultLibraries, defaultMediaTypes, defaultSourceCount, handleTitleScopeChange, siteConfig]
+    [defaultCollection, defaultLibraries, defaultMediaTypes, handleTitleScopeChange, siteConfig]
   );
 
   // Helper function to load conversation content without URL updates
@@ -621,18 +567,11 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
           }
         }
 
-        // Set star state from loaded conversation
-        setIsCurrentConversationStarred(loadedConversation.isStarred || false);
-
         // Restore the retrieval context that was active for the latest message in this conversation.
         restoreConversationFilters(loadedConversation.filters);
 
         // Log analytics event
         logEvent("chat_history_conversation_loaded", "Chat History", convId, loadedConversation.messages.length);
-
-        // Don't show first-answer feedback prompt for already-started conversations
-        setAnswerFeedbackPromptDocId(null);
-        answerFeedbackPromptConsumedRef.current = true;
 
         /**
          * Deep linking: Hash fragment handling is done in the separate useEffect below
@@ -695,9 +634,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         setCurrentConvId(null);
         setCurrentQuestion("");
         setConversationTitle(null); // Clear conversation title
-        setIsCurrentConversationStarred(false); // Clear star state
-        setAnswerFeedbackPromptDocId(null);
-        answerFeedbackPromptConsumedRef.current = false;
         savedDocIdRef.current = null;
         resetRetrievalFiltersToDefaults();
         setMessageState({
@@ -876,8 +812,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     setCurrentConvId(null);
     setConversationTitle(null);
     setCurrentQuestion("");
-    setAnswerFeedbackPromptDocId(null);
-    answerFeedbackPromptConsumedRef.current = false;
     savedDocIdRef.current = null;
     resetRetrievalFiltersToDefaults();
     setMessageState({
@@ -918,9 +852,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     setCurrentConvId(null);
     setCurrentQuestion("");
     setConversationTitle(null);
-    setIsCurrentConversationStarred(false);
-    setAnswerFeedbackPromptDocId(null);
-    answerFeedbackPromptConsumedRef.current = false;
     savedDocIdRef.current = null;
     resetRetrievalFiltersToDefaults();
     setMessageState({
@@ -1268,8 +1199,8 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         updateMessageState("Gathering additional sources...", null);
       }
 
+      accumulatedResponseRef.current = applyStreamAnswerFrame(accumulatedResponseRef.current, data);
       if (data.token) {
-        accumulatedResponseRef.current += data.token;
         updateMessageState(accumulatedResponseRef.current, null);
 
         // Any new content should reset the scroll state
@@ -1331,9 +1262,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         // Save the docId in a separate state variable for later reference
         // This ensures we have it even if the message object wasn't ready when it arrived
         rememberSavedDocId(data.docId);
-
-        // docId often arrives after stream `done`; attempt prompt here so we don't miss it
-        maybeShowAnswerFeedbackPromptRef.current(data.docId);
       }
 
       // Handle convId separately from docId (convId comes earlier in the stream)
@@ -1419,24 +1347,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         streamingAnswerIndexRef.current = null;
         pendingStreamModelRef.current = null;
 
-        // Soft feedback nudge after the first completed answer of this conversation.
-        // Only use the just-finished API message's docId — never an older answer's.
-        setTimeout(() => {
-          setMessageState((prevState) => {
-            let apiMessage = prevState.messages[prevState.messages.length - 1];
-            if (apiMessage?.type !== "apiMessage") {
-              for (let i = prevState.messages.length - 1; i >= 0; i--) {
-                if (prevState.messages[i].type === "apiMessage") {
-                  apiMessage = prevState.messages[i];
-                  break;
-                }
-              }
-            }
-            maybeShowAnswerFeedbackPromptRef.current(apiMessage?.docId);
-            return prevState;
-          });
-        }, 0);
-
         // After streaming ends, check scroll position and keep button visible if user is not at bottom
         setTimeout(() => {
           const messageList = messageListRef.current;
@@ -1514,7 +1424,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     [
       updateMessageState,
       applyStreamModel,
-      sourceCount,
       setLoading,
       setError,
       setErrorType,
@@ -1572,13 +1481,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     // Check if this is the second question or later (more than 2 messages = greeting + first Q&A)
     const isSecondQuestionOrLater = messageState.messages.length > 2;
     const newUserMessageIndex = messageState.messages.length;
-
-    // Fresh chat (greeting only): allow the first-answer feedback prompt even if a prior
-    // /chat/... load left the consumed flag set without going through New Chat.
-    if (messageState.messages.length <= 1) {
-      answerFeedbackPromptConsumedRef.current = false;
-      setAnswerFeedbackPromptDocId(null);
-    }
 
     // Add user message to the state
     setMessageState((prevState) => {
@@ -1644,20 +1546,24 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          question: submittedQuery,
-          history: historyRef.current,
-          collection,
-          temporarySession,
-          mediaTypes,
-          selectedLibraries: selectedLibrariesRef.current,
-          titleScope: requestTitleScope,
-          filterExplicitness: buildFilterExplicitnessPayloadFn(),
-          sourceCount: sourceCountRef.current,
-          uuid: getChatUuid(),
-          convId: currentConvIdRef.current, // Pass current conversation ID for follow-ups
-          metricsId: ttfbSession.metricsId,
-        }),
+        body: JSON.stringify(
+          buildChatApiRequestBody(
+            {
+              question: submittedQuery,
+              history: historyRef.current,
+              collection,
+              temporarySession,
+              mediaTypes,
+              selectedLibraries: selectedLibrariesRef.current,
+              titleScope: requestTitleScope,
+              filterExplicitness: buildFilterExplicitnessPayloadFn(),
+              uuid: getChatUuid(),
+              convId: currentConvIdRef.current, // Pass current conversation ID for follow-ups
+              metricsId: ttfbSession.metricsId,
+            },
+            streamFollowUpOptionFromSiteFlag(getEnableFollowUpStreaming(siteConfig))
+          )
+        ),
         signal: newAbortController.signal,
       });
 
@@ -1875,39 +1781,10 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
   const [feedbackSubmitError, setFeedbackSubmitError] = useState<string | null>(null);
   const [feedbackSubmitting, setFeedbackSubmitting] = useState<boolean>(false);
 
-  // Soft "How did we do?" prompt helpers
-  const dismissAnswerFeedbackPrompt = useCallback(() => {
-    setAnswerFeedbackPromptDocId(null);
-    answerFeedbackPromptConsumedRef.current = true;
-  }, []);
-
-  const maybeShowAnswerFeedbackPrompt = useCallback(
-    (docId: string | undefined | null) => {
-      if (
-        !docId ||
-        siteConfig?.enableAnswerFeedbackPrompt !== true ||
-        temporarySession ||
-        viewOnlyMode ||
-        answerFeedbackPromptConsumedRef.current
-      ) {
-        return;
-      }
-      answerFeedbackPromptConsumedRef.current = true;
-      setAnswerFeedbackPromptDocId(docId);
-      logEvent("answer_feedback_prompt_shown", "Engagement", docId);
-    },
-    [siteConfig?.enableAnswerFeedbackPrompt, temporarySession, viewOnlyMode]
-  );
-  maybeShowAnswerFeedbackPromptRef.current = maybeShowAnswerFeedbackPrompt;
-
   // Function to handle voting on answers - MODIFIED
   const handleVote = (docId: string, isUpvote: boolean) => {
     setVoteError(null); // Clear previous errors
     setFeedbackSubmitError(null); // Clear feedback error
-
-    if (answerFeedbackPromptDocId === docId) {
-      dismissAnswerFeedbackPrompt();
-    }
 
     const currentVote = votes[docId] || 0; // Get current vote status
 
@@ -2008,21 +1885,27 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         const response = await fetchWithAuth("/api/chat/v1", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            question: userMessage.message,
-            history: historyRef.current.slice(0, messageIndex - 1), // Include conversation history before this Q&A pair
-            collection: apiMessage.collection || collection,
-            mediaTypes: mediaTypes,
-            selectedLibraries: selectedLibrariesRef.current,
-            titleScope:
-              isTitleScopeSelectionEnabled && selectedTitleScopeRef.current ? selectedTitleScopeRef.current : undefined,
-            filterExplicitness: buildFilterExplicitnessPayloadFn(),
-            sourceCount: apiMessage.sourceDocs?.length || sourceCountRef.current,
-            temporarySession: temporarySession,
-            uuid: getChatUuid(),
-            convId: currentConvIdRef.current,
-            metricsId: ttfbSession.metricsId,
-          }),
+          body: JSON.stringify(
+            buildChatApiRequestBody(
+              {
+                question: userMessage.message,
+                history: historyRef.current.slice(0, messageIndex - 1), // Include conversation history before this Q&A pair
+                collection: apiMessage.collection || collection,
+                mediaTypes: mediaTypes,
+                selectedLibraries: selectedLibrariesRef.current,
+                titleScope:
+                  isTitleScopeSelectionEnabled && selectedTitleScopeRef.current
+                    ? selectedTitleScopeRef.current
+                    : undefined,
+                filterExplicitness: buildFilterExplicitnessPayloadFn(),
+                temporarySession: temporarySession,
+                uuid: getChatUuid(),
+                convId: currentConvIdRef.current,
+                metricsId: ttfbSession.metricsId,
+              },
+              streamFollowUpOptionFromSiteFlag(getEnableFollowUpStreaming(siteConfig))
+            )
+          ),
           signal: newAbortController.signal,
         });
 
@@ -2153,8 +2036,8 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
               });
             }
 
+            accumulatedResponseRef.current = applyStreamAnswerFrame(accumulatedResponseRef.current, data);
             if (data.token) {
-              accumulatedResponseRef.current += data.token;
               setMessageState((prevState) => {
                 const newMessages = [...prevState.messages];
                 newMessages[messageIndex] = {
@@ -2280,7 +2163,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       temporarySession,
       isTitleScopeSelectionEnabled,
       buildFilterExplicitnessPayloadFn,
-      siteConfig?.requireLogin,
+      siteConfig,
       setLoading,
       setError,
       setMessageState,
@@ -2401,21 +2284,27 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
         const response = await fetchWithAuth("/api/chat/v1", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            collection,
-            question: editedText,
-            history: newHistory,
-            temporarySession,
-            mediaTypes,
-            selectedLibraries: selectedLibrariesRef.current,
-            titleScope:
-              isTitleScopeSelectionEnabled && selectedTitleScopeRef.current ? selectedTitleScopeRef.current : undefined,
-            filterExplicitness: buildFilterExplicitnessPayloadFn(),
-            sourceCount: sourceCountRef.current,
-            uuid: getChatUuid(),
-            convId: currentConvIdRef.current,
-            metricsId: ttfbSession.metricsId,
-          }),
+          body: JSON.stringify(
+            buildChatApiRequestBody(
+              {
+                collection,
+                question: editedText,
+                history: newHistory,
+                temporarySession,
+                mediaTypes,
+                selectedLibraries: selectedLibrariesRef.current,
+                titleScope:
+                  isTitleScopeSelectionEnabled && selectedTitleScopeRef.current
+                    ? selectedTitleScopeRef.current
+                    : undefined,
+                filterExplicitness: buildFilterExplicitnessPayloadFn(),
+                uuid: getChatUuid(),
+                convId: currentConvIdRef.current,
+                metricsId: ttfbSession.metricsId,
+              },
+              streamFollowUpOptionFromSiteFlag(getEnableFollowUpStreaming(siteConfig))
+            )
+          ),
           signal: newAbortController.signal,
         });
 
@@ -2508,8 +2397,8 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
               updateMessageState("Gathering additional sources...", null);
             }
 
+            accumulatedResponseRef.current = applyStreamAnswerFrame(accumulatedResponseRef.current, data);
             if (data.token) {
-              accumulatedResponseRef.current += data.token;
               updateMessageState(accumulatedResponseRef.current, null);
             }
 
@@ -2616,6 +2505,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       isTitleScopeSelectionEnabled,
       buildFilterExplicitnessPayloadFn,
       autoApplySourceFocusConflict,
+      siteConfig,
     ]
   );
 
@@ -2792,17 +2682,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     }
   }, [currentConvId]);
 
-  // Sync star state when conversation or conversations list changes
-  useEffect(() => {
-    if (currentConvId) {
-      const currentConv = conversations.find((c) => c.convId === currentConvId);
-      const newStarState = currentConv?.isStarred || false;
-      setIsCurrentConversationStarred(newStarState);
-    } else {
-      setIsCurrentConversationStarred(false);
-    }
-  }, [currentConvId, conversations]);
-
   // Keep fresh-chat state aligned with site defaults and clear any legacy filter persistence.
   useEffect(() => {
     const isActuallyFreshChat = messageState.messages.length <= 1 && messageState.history.length === 0;
@@ -2814,7 +2693,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
       setCollectionChanged(false);
       setMediaTypes(defaultMediaTypes);
       setSelectedLibraries(defaultLibraries);
-      setSourceCount(defaultSourceCount);
       handleTitleScopeChange(null);
       setPendingConflictRetry(false);
     }
@@ -2826,7 +2704,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
     defaultCollection,
     defaultLibraries,
     defaultMediaTypes,
-    defaultSourceCount,
     isLoadingQueries,
     loading,
     messageState.history.length,
@@ -3078,10 +2955,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                 });
               }}
               onConversationDeleted={handleConversationDeleted}
-              onStarChange={async (convId: string, isStarred: boolean) => {
-                isStarChangeFromSidebarRef.current = true;
-                await handleStarChange(convId, isStarred);
-              }}
             />
           )}
 
@@ -3106,14 +2979,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                       <h2 className="min-w-0 flex-1 truncate text-sm font-medium text-gray-700">
                         {conversationTitle || "Untitled Conversation"}
                       </h2>
-                      <StarButton
-                        convId={currentConvId}
-                        isStarred={isCurrentConversationStarred}
-                        onStarChange={handleStarChange}
-                        size="sm"
-                        location="title_bar"
-                        className="flex-shrink-0"
-                      />
                     </div>
                   ) : (
                     <h1 className="md:hidden text-lg font-semibold text-gray-900">Chat</h1>
@@ -3125,12 +2990,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
               {/* Conversation title row stays its own line from md up to lg. Mobile merges it above. */}
               {siteConfig?.requireLogin && (
                 <div className="flex-shrink-0 max-md:hidden">
-                  <ConversationTitleBar
-                    convId={currentConvId}
-                    title={conversationTitle}
-                    isStarred={isCurrentConversationStarred}
-                    onStarChange={handleStarChange}
-                  />
+                  <ConversationTitleBar convId={currentConvId} title={conversationTitle} />
                 </div>
               )}
               {/* Temporary session banner */}
@@ -3188,8 +3048,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                           isNearBottom={isNearBottom}
                           setIsNearBottom={setIsNearBottom}
                           isLoadingQueries={isLoadingQueries}
-                          sourceCount={sourceCount}
-                          setSourceCount={setSourceCount}
                           selectedTitleScope={selectedTitleScope}
                           setSelectedTitleScope={handleTitleScopeChange}
                           titleScopeSuggestions={titleScopeSuggestions}
@@ -3249,9 +3107,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                                 siteConfig={siteConfig}
                                 handleCopyLink={handleCopyLink}
                                 handleVote={handleVote}
-                                hideVoteButtons={
-                                  Boolean(message.docId) && answerFeedbackPromptDocId === message.docId
-                                }
                                 lastMessageRef={lastMessageRef}
                                 voteError={voteError}
                                 allowAllAnswersPage={siteConfig?.allowAllAnswersPage ?? false}
@@ -3275,26 +3130,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                                     <div className="text-xs text-gray-500 p-2 bg-gray-50 rounded m-2">
                                       {formatTimingMetrics()}
                                     </div>
-                                  ) : undefined
-                                }
-                                answerFeedbackPrompt={
-                                  message.type === "apiMessage" &&
-                                  message.docId &&
-                                  answerFeedbackPromptDocId === message.docId &&
-                                  !loading ? (
-                                    <AnswerFeedbackPrompt
-                                      docId={message.docId}
-                                      onUpvote={(docId) => handleVote(docId, true)}
-                                      onDownvote={(docId) => handleVote(docId, false)}
-                                      onDismiss={() => {
-                                        dismissAnswerFeedbackPrompt();
-                                        logEvent(
-                                          "answer_feedback_prompt_dismissed",
-                                          "Engagement",
-                                          message.docId || ""
-                                        );
-                                      }}
-                                    />
                                   ) : undefined
                                 }
                               />
@@ -3356,8 +3191,6 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
                         isNearBottom={isNearBottom}
                         setIsNearBottom={setIsNearBottom}
                         isLoadingQueries={isLoadingQueries}
-                        sourceCount={sourceCount}
-                        setSourceCount={setSourceCount}
                         selectedTitleScope={selectedTitleScope}
                         setSelectedTitleScope={handleTitleScopeChange}
                         titleScopeSuggestions={titleScopeSuggestions}
@@ -3389,6 +3222,7 @@ export default function Home({ siteConfig }: { siteConfig: SiteConfig | null }) 
           onCancel={cancelFeedback}
           error={feedbackSubmitError} // Pass feedback-specific error
           isSubmitting={feedbackSubmitting}
+          commentHint={siteConfig?.downvoteFeedbackHint}
         />
 
       </Layout>

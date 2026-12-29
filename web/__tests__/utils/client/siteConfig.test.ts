@@ -23,6 +23,9 @@ import {
   getShowRelatedQuestions,
   getEnableAutoAuthorScope,
   getDefaultCollectionKey,
+  getEnableFollowUpStreaming,
+  getCollapseFiltersInAdvancedDrawer,
+  getHasContentFilters,
 } from "@/utils/client/siteConfig";
 import { SiteConfig } from "@/types/siteConfig";
 
@@ -91,6 +94,9 @@ describe("siteConfig utils", () => {
       expect(getShowRelatedQuestions(null)).toBe(true);
       expect(getEnableAutoAuthorScope(null)).toBe(false);
       expect(getDefaultCollectionKey(null)).toBe("whole_library");
+      expect(getEnableFollowUpStreaming(null)).toBe(false);
+      expect(getCollapseFiltersInAdvancedDrawer(null)).toBe(false);
+      expect(getHasContentFilters(null)).toBe(false);
     });
   });
 
@@ -157,6 +163,56 @@ describe("siteConfig utils", () => {
 
       expect(getEnableAutoAuthorScope(config)).toBe(false);
       expect(getDefaultCollectionKey(config)).toBe("master_swami");
+    });
+  });
+
+  describe("follow-up streaming flag", () => {
+    it("returns true only when enableFollowUpStreaming is true", () => {
+      expect(getEnableFollowUpStreaming({ ...mockSiteConfig, enableFollowUpStreaming: true })).toBe(true);
+      expect(getEnableFollowUpStreaming({ ...mockSiteConfig, enableFollowUpStreaming: false })).toBe(false);
+      expect(getEnableFollowUpStreaming({ ...mockSiteConfig, enableFollowUpStreaming: undefined })).toBe(false);
+      expect(getEnableFollowUpStreaming(mockSiteConfig)).toBe(false);
+    });
+  });
+
+  describe("collapse filters in Advanced drawer flag", () => {
+    it("defaults to off when omitted so current sites keep filters in the options row", () => {
+      expect(getCollapseFiltersInAdvancedDrawer(null)).toBe(false);
+      expect(getCollapseFiltersInAdvancedDrawer(mockSiteConfig)).toBe(false);
+      expect(
+        getCollapseFiltersInAdvancedDrawer({ ...mockSiteConfig, collapseFiltersInAdvancedDrawer: undefined })
+      ).toBe(false);
+      expect(getCollapseFiltersInAdvancedDrawer({ ...mockSiteConfig, collapseFiltersInAdvancedDrawer: false })).toBe(
+        false
+      );
+      expect(getCollapseFiltersInAdvancedDrawer({ ...mockSiteConfig, collapseFiltersInAdvancedDrawer: true })).toBe(
+        true
+      );
+    });
+  });
+
+  describe("has content filters", () => {
+    it("is true when media, author, or extra libraries is on", () => {
+      expect(getHasContentFilters(mockSiteConfig)).toBe(true);
+      expect(
+        getHasContentFilters({
+          ...mockSiteConfig,
+          enableMediaTypeSelection: false,
+          enableAuthorSelection: false,
+          includedLibraries: ["a", "b"],
+        })
+      ).toBe(true);
+    });
+
+    it("is false when the site has no FilterDropdown controls", () => {
+      expect(
+        getHasContentFilters({
+          ...mockSiteConfig,
+          enableMediaTypeSelection: false,
+          enableAuthorSelection: false,
+          includedLibraries: ["one"],
+        })
+      ).toBe(false);
     });
   });
 

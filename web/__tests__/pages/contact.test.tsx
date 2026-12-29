@@ -71,8 +71,6 @@ const mockSiteConfig: SiteConfig = {
   header: { logo: "ananda-logo.png", navItems: [] },
   footer: { links: [] },
   queriesPerUserPerDay: 200,
-  enableClaudeAbTest: true,
-  showSourceCountSelector: true,
   temperature: 0.4,
   modelName: "gpt-4o",
   enableGeoAwareness: true,

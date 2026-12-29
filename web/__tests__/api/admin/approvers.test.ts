@@ -1,8 +1,13 @@
 import { createMocks } from "node-mocks-http";
 import type { NextApiRequest, NextApiResponse } from "next";
 import handler from "@/pages/api/admin/approvers";
+import { sendOpsAlert } from "@/utils/server/emailOps";
 
 // Mock dependencies
+jest.mock("@/utils/server/emailOps", () => ({
+  sendOpsAlert: jest.fn().mockResolvedValue(true),
+}));
+
 jest.mock("@/utils/server/redisUtils", () => ({
   getFromCache: jest.fn(),
   setInCache: jest.fn(),
@@ -40,10 +45,30 @@ describe("/api/admin/approvers", () => {
   const loadSiteConfig = jest.requireMock("@/utils/server/loadSiteConfig");
   const { firestoreQueryGet } = jest.requireMock("@/utils/server/firestoreRetryUtils");
   const { db } = jest.requireMock("@/services/firebase");
+  const mockSendOpsAlert = sendOpsAlert as jest.MockedFunction<typeof sendOpsAlert>;
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockSendOpsAlert.mockResolvedValue(true);
   });
+
+  function expectOpsAlert(siteId: string, reasonPart: string, throttleSuffix: string) {
+    expect(mockSendOpsAlert).toHaveBeenCalledWith(
+      "Admin approver list failure",
+      expect.stringContaining(`site ${siteId}`),
+      expect.objectContaining({
+        context: expect.objectContaining({
+          siteId,
+          endpoint: "/api/admin/approvers",
+          reason: expect.stringContaining(reasonPart),
+        }),
+      }),
+      expect.objectContaining({
+        throttleKey: `admin-approvers:${siteId}:${throttleSuffix}`,
+        throttleMs: 15 * 60 * 1000,
+      })
+    );
+  }
 
   it("should return 405 for non-GET requests", async () => {
     const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
@@ -87,6 +112,7 @@ describe("/api/admin/approvers", () => {
     expect(res.statusCode).toBe(200);
     expect(res._getJSONData()).toEqual(mockData);
     expect(firestoreQueryGet).not.toHaveBeenCalled();
+    expect(mockSendOpsAlert).not.toHaveBeenCalled();
   });
 
   it("should fetch from Firestore when cache is empty", async () => {
@@ -158,6 +184,7 @@ describe("/api/admin/approvers", () => {
     expect(res.statusCode).toBe(403);
     expect(res._getJSONData()).toEqual({ error: "Admin approver list is not available for this site" });
     expect(redisUtils.getFromCache).not.toHaveBeenCalled();
+    expect(mockSendOpsAlert).not.toHaveBeenCalled();
   });
 
   it("should return 500 when site config is unavailable", async () => {
@@ -172,6 +199,7 @@ describe("/api/admin/approvers", () => {
 
     expect(res.statusCode).toBe(500);
     expect(res._getJSONData()).toEqual({ error: "Site configuration not available" });
+    expectOpsAlert("unknown", "Site configuration is missing.", "missing-site-config");
   });
 
   it("should return fallback admin approver when no approvers found and CONTACT_EMAIL is set", async () => {
@@ -216,6 +244,7 @@ describe("/api/admin/approvers", () => {
       expect.objectContaining({ regions: expect.any(Array) }),
       60
     );
+    expectOpsAlert("ananda", "CONTACT_EMAIL fallback is in use.", "zero-firestore-approvers");
 
     // Restore original env var
     process.env.CONTACT_EMAIL = originalContactEmail;
@@ -250,6 +279,7 @@ describe("/api/admin/approvers", () => {
     expect(res._getJSONData()).toEqual({
       error: "No approvers configured for this site and CONTACT_EMAIL not configured",
     });
+    expectOpsAlert("ananda", "CONTACT_EMAIL is not set.", "zero-firestore-approvers");
 
     // Restore original env var
     process.env.CONTACT_EMAIL = originalContactEmail;
@@ -491,6 +521,7 @@ describe("/api/admin/approvers", () => {
 
     expect(res.statusCode).toBe(503);
     expect(res._getJSONData()).toEqual({ error: "Database not available" });
+    expectOpsAlert("ananda", "Database is not available.", "database-unavailable");
 
     // Restore db
     Object.defineProperty(firebaseModule, "db", {
@@ -523,5 +554,61 @@ describe("/api/admin/approvers", () => {
 
     expect(res.statusCode).toBe(500);
     expect(res._getJSONData()).toEqual({ error: "Internal server error" });
+    expectOpsAlert("ananda", "Handler or Firestore query failed.", "handler-error");
+  });
+
+  it("still returns 500 when sendOpsAlert rejects after a query error", async () => {
+    genericRateLimiter.mockResolvedValue(true);
+    loadSiteConfig.loadSiteConfig.mockResolvedValue({ siteId: "[REDACTED]", requireLogin: true });
+    redisUtils.getFromCache.mockResolvedValue(null);
+    firestoreQueryGet.mockRejectedValue(new Error("Firestore error"));
+    mockSendOpsAlert.mockRejectedValueOnce(new Error("SES down"));
+
+    const mockCollection = jest.fn(() => ({
+      where: jest.fn(() => ({
+        where: jest.fn(() => ({
+          where: jest.fn(),
+        })),
+      })),
+    }));
+    db.collection = mockCollection;
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "GET",
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(500);
+    expect(res._getJSONData()).toEqual({ error: "Internal server error" });
+  });
+
+  it("still returns 404 when sendOpsAlert rejects after zero approvers", async () => {
+    genericRateLimiter.mockResolvedValue(true);
+    loadSiteConfig.loadSiteConfig.mockResolvedValue({ siteId: "[REDACTED]", requireLogin: true });
+    redisUtils.getFromCache.mockResolvedValue(null);
+    firestoreQueryGet.mockResolvedValue({ docs: [] });
+    mockSendOpsAlert.mockRejectedValueOnce(new Error("SES down"));
+
+    const mockCollection = jest.fn(() => ({
+      where: jest.fn(() => ({
+        where: jest.fn(() => ({
+          where: jest.fn(),
+        })),
+      })),
+    }));
+    db.collection = mockCollection;
+
+    const originalContactEmail = process.env.CONTACT_EMAIL;
+    delete process.env.CONTACT_EMAIL;
+
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: "GET",
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(404);
+    process.env.CONTACT_EMAIL = originalContactEmail;
   });
 });

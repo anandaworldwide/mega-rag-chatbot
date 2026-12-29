@@ -1,3 +1,6 @@
+/** Default line next to the downvote comment field. Sites can override in config.json. */
+export const DEFAULT_DOWNVOTE_FEEDBACK_HINT = "Your comments help us fix search results.";
+
 export interface HeaderConfig {
   logo: string;
   navItems: Array<{ label: string; path: string }>;
@@ -100,17 +103,35 @@ export interface SiteConfig {
   showVoting: boolean;
   includedLibraries?: LibraryConfigEntry[];
   enabledMediaTypes?: ("text" | "audio" | "youtube")[];
-  enableClaudeAbTest?: boolean;
-  /** Soft "How did we do?" thumbs prompt after the first answer of a conversation */
-  enableAnswerFeedbackPrompt?: boolean;
-  showSourceCountSelector?: boolean;
+  /**
+   * Short line next to the downvote comment field.
+   * Default: "Your comments help us fix search results."
+   */
+  downvoteFeedbackHint?: string;
   hideSources?: boolean;
   defaultNumSources?: number;
   temperature?: number; // Added for LLM temperature setting
   modelName?: string; // Added for LLM model selection
   showRelatedQuestions?: boolean; // Added to control visibility of related questions
   enableGeoAwareness?: boolean; // Added for geo-awareness functionality
+  /**
+   * Run a location-vs-metaphor check in parallel with retrieval.
+   * Site config only. No env var override.
+   */
+  enableGeographicLocationCheck?: boolean;
   enableRetrievalTools?: boolean; // Allow the answer model to request adjacent/additional RAG sources
+  /**
+   * Optional. Default is false when omitted.
+   * Clients send streamFollowUp on /api/chat/v1 when this flag is true.
+   * Site config only. No environment variable.
+   */
+  enableFollowUpStreaming?: boolean;
+  /**
+   * Optional. Default is false when omitted.
+   * When true, content filter controls sit in a closed Advanced drawer.
+   * Site config only. No environment variable.
+   */
+  collapseFiltersInAdvancedDrawer?: boolean;
   feedbackIcon?: string; // Site-specific feedback button icon
   redirectMappings?: {
     // Added for code-based redirect tracking
@@ -141,6 +162,16 @@ export interface SiteConfig {
   };
   adminAccessGuidelines?: string; // Site-specific guidelines for who can access the chatbot (shown in admin panel)
   loginHelp?: LoginHelpConfig; // Optional sign-in access copy and Contact us links
+  /**
+   * Reminder schedule for pending access-request emails.
+   * Site config only. No environment variable.
+   * Defaults: firstDelayHours 24, secondDelayHours 72, maxCount 2.
+   */
+  accessRequestReminders?: {
+    firstDelayHours?: number;
+    secondDelayHours?: number;
+    maxCount?: number;
+  };
   enableNpsSurveyEmail?: boolean; // Whether to send NPS survey emails to users (requires requireLogin: true)
   enableOnboardingEmails?: boolean; // Whether to send onboarding drip emails (requires requireLogin: true)
   enableReengagementEmails?: boolean; // Whether to send re-engagement emails (requires requireLogin: true)

@@ -12,6 +12,7 @@ import {
   pickCountryBox,
   selectCountryOnlyNearestCandidates,
   COUNTRY_PROXIMITY_RESPONSE_GUIDANCE,
+  COUNTRY_PROXIMITY_WITH_DOMESTIC_GUIDANCE,
   COUNTRY_PROXIMITY_EMPTY_FALLBACK,
 } from "../../../../src/utils/server/tools/locationLogic";
 import { HaversineDistanceCalculator } from "../../../../src/utils/server/tools/services";
@@ -120,6 +121,8 @@ describe("country-only selection contract", () => {
       expect(names).toHaveLength(8);
       const domesticInResult = names.filter((name) => name.startsWith("Domestic"));
       expect(domesticInResult).toEqual(["Domestic 1", "Domestic 2", "Domestic 3"]);
+      expect(COUNTRY_PROXIMITY_WITH_DOMESTIC_GUIDANCE).toMatch(/Name the returned centers first/i);
+      expect(COUNTRY_PROXIMITY_WITH_DOMESTIC_GUIDANCE).toMatch(/Include the directory link as an extra/i);
     });
   });
 

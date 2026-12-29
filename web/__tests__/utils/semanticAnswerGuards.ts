@@ -110,6 +110,7 @@ export const NAMED_ANANDA_CENTERS = [
   "ananda village",
   "ananda palo alto",
   "ananda portland",
+  "beaverton teaching center",
   "ananda sacramento",
   "ananda berkeley",
   "ananda san francisco",
@@ -215,6 +216,16 @@ export function hasNamedGroupOrCenter(text: string): boolean {
  */
 export function hasLocationSearchOutcome(text: string): boolean {
   return /(?:searching locations|could(?: not|n't) find|no ananda (?:centers?|centres?|groups?)(?: found| listed)?|there are (?:currently )?no ananda (?:centers?|centres?)|(?:unable|not able|was(?: not|n't) able|could(?: not|n't)|cannot|can'?t) (?:to )?determine .{0,24}location)/i.test(
+    text
+  );
+}
+
+/**
+ * True when the answer reports no nearby center, or points to online or website options.
+ * Covers confirm-miss phrasing such as "could not confirm".
+ */
+export function hasNegativeCenterConfirmation(text: string): boolean {
+  return /no ananda centers|nearest ananda|far away|online|virtual|website|could(?: not|n't) confirm|cannot confirm|can'?t confirm|unable to confirm|no confirmed|could(?: not|n't) find|no pude confirmar|no pudo confirmar|no hay centros/i.test(
     text
   );
 }

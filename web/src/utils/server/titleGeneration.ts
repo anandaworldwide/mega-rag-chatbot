@@ -7,6 +7,7 @@
 
 import { ChatOpenAI } from "@langchain/openai";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
+import { OPENAI_FAST_MODEL, openaiGpt6ChatCompletionsKwargs } from "@/utils/server/llmModelIds";
 import { firestoreUpdate } from "@/utils/server/firestoreRetryUtils";
 import { getAnswersCollectionName } from "@/utils/server/firestoreUtils";
 import { db } from "@/services/firebase";
@@ -34,10 +35,10 @@ async function generateAITitle(question: string): Promise<string | null> {
 
     // Use fast model for title generation
     const model = new ChatOpenAI({
-      modelName: "gpt-4.1-mini",
+      model: OPENAI_FAST_MODEL,
       temperature: 0.1,
-      maxTokens: 40, // Allow up to ~9 words comfortably
       timeout: 10000, // 10 second timeout
+      modelKwargs: openaiGpt6ChatCompletionsKwargs(40),
     });
 
     // Chat model: language rule in the system message. Examples end in English.

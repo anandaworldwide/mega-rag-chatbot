@@ -17,10 +17,10 @@ import { genericRateLimiter } from "@/utils/server/genericRateLimiter";
 import { getSafeErrorMessage } from "@/utils/server/errorSanitization";
 import { sanitizeName } from "@/utils/server/inputSanitization";
 import { isEmailBlacklisted } from "@/utils/server/blacklist";
-import {
-  buildAccessLevelResponseFields,
-  validateManualAccessLevel,
-} from "@/utils/server/accessLevelUtils";
+import { buildAccessLevelResponseFields, validateManualAccessLevel } from "@/utils/server/accessLevelUtils";
+import { resolveEmailPreferences } from "@/utils/server/emailPreferenceUtils";
+import type { EmailCategory, EmailPreferences } from "@/types/user";
+import type { SiteConfig } from "@/types/siteConfig";
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   // Apply rate limiting
@@ -122,8 +122,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           entitlements: data.entitlements || {},
           firstName: typeof (data as any)?.firstName === "string" ? (data as any).firstName : null,
           lastName: typeof (data as any)?.lastName === "string" ? (data as any).lastName : null,
-          newsletterSubscribed:
-            typeof (data as any)?.newsletterSubscribed === "boolean" ? (data as any).newsletterSubscribed : false,
+          ...getEmailPreferenceResponseFields(data),
           conversationCount,
           addedBy,
           addedAt,
@@ -135,6 +134,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           isBlacklisted,
           ...buildAccessLevelResponseFields(data, siteConfig),
         },
+        enabledEmailTypes: getEnabledEmailTypesFromConfig(siteConfig),
       });
     } catch (err: any) {
       const safeMessage = getSafeErrorMessage(err, "Failed to fetch user");
@@ -150,6 +150,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         firstName?: string;
         lastName?: string;
         newsletterSubscribed?: boolean;
+        emailPreferences?: {
+          newsletters?: boolean;
+          onboarding?: boolean;
+          reengagement?: boolean;
+          specialDay?: boolean;
+          nps?: boolean;
+        };
         isApprover?: boolean;
         approverLocation?: string;
         approverRegion?: string;
@@ -203,12 +210,53 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         }
       }
 
-      // Newsletter subscription update
+      // Load current prefs before merge of email preference updates.
+      let currentUserData: any = null;
+      if (body.emailPreferences !== undefined || body.newsletterSubscribed !== undefined) {
+        const currentUserDoc = await db.collection(usersCol).doc(currentId).get();
+        if (!currentUserDoc.exists) {
+          return res.status(404).json({ error: "User not found" });
+        }
+        currentUserData = currentUserDoc.data() || {};
+      }
+
+      let providedEmailPreferences: Partial<EmailPreferences> | undefined;
+      if (body.emailPreferences !== undefined) {
+        if (
+          typeof body.emailPreferences !== "object" ||
+          body.emailPreferences === null ||
+          Array.isArray(body.emailPreferences)
+        ) {
+          return res.status(400).json({ error: "Invalid emailPreferences value" });
+        }
+
+        for (const category of EMAIL_PREFERENCE_CATEGORIES) {
+          if (body.emailPreferences[category] !== undefined && typeof body.emailPreferences[category] !== "boolean") {
+            return res.status(400).json({ error: `Invalid emailPreferences.${category} value` });
+          }
+        }
+
+        providedEmailPreferences = pickProvidedEmailPreferences(body.emailPreferences);
+      }
+
+      // Keep legacy newsletterSubscribed in sync when clients still send it.
       if (body.newsletterSubscribed !== undefined) {
         if (typeof body.newsletterSubscribed !== "boolean") {
           return res.status(400).json({ error: "Invalid newsletter subscription value" });
         }
-        updates.newsletterSubscribed = body.newsletterSubscribed;
+      }
+
+      if (providedEmailPreferences !== undefined || body.newsletterSubscribed !== undefined) {
+        // Merge from resolved prefs so a missing newsletters field keeps the legacy opt-out.
+        const nextPreferences: EmailPreferences = {
+          ...resolveEmailPreferences(currentUserData || {}),
+          ...providedEmailPreferences,
+        };
+        if (body.newsletterSubscribed !== undefined) {
+          nextPreferences.newsletters = body.newsletterSubscribed;
+        }
+        updates.emailPreferences = nextPreferences;
+        updates.newsletterSubscribed = nextPreferences.newsletters;
       }
 
       if (body.manualAccessLevel !== undefined) {
@@ -250,11 +298,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
             const currentUserRole = currentUserData.role || "user";
 
             if (currentUserRole !== "admin" && currentUserRole !== "superuser") {
-              console.warn(`[PATCH /admin/users] 400: approver settings on non-admin role. userId=${currentId}, currentRole=${currentUserRole}`);
+              console.warn(
+                `[PATCH /admin/users] 400: approver settings on non-admin role. userId=${currentId}, currentRole=${currentUserRole}`
+              );
               return res.status(400).json({ error: "Approver settings can only be set on admin or superuser roles" });
             }
           } else if (effectiveRole !== "admin" && effectiveRole !== "superuser") {
-            console.warn(`[PATCH /admin/users] 400: approver settings with new role="${effectiveRole}". userId=${currentId}`);
+            console.warn(
+              `[PATCH /admin/users] 400: approver settings with new role="${effectiveRole}". userId=${currentId}`
+            );
             return res.status(400).json({ error: "Approver settings can only be set on admin or superuser roles" });
           }
         }
@@ -310,7 +362,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       // If only role/name update (no email change)
       if (!body.email || body.email.toLowerCase() === currentId) {
         if (Object.keys(updates).length === 0) {
-          console.warn(`[PATCH /admin/users] 400: no updates. userId=${currentId}, bodyKeys=${JSON.stringify(Object.keys(req.body || {}))}, bodyType=${typeof req.body}`);
+          console.warn(
+            `[PATCH /admin/users] 400: no updates. userId=${currentId}, bodyKeys=${JSON.stringify(Object.keys(req.body || {}))}, bodyType=${typeof req.body}`
+          );
           return res.status(400).json({ error: "No updates provided" });
         }
         updates.updatedAt = now;
@@ -336,6 +390,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         if (updates.role) {
           await writeAuditLog(req, "admin_change_role", currentId, {
             role: updates.role,
+            outcome: "success",
+          });
+        }
+
+        if (updates.emailPreferences !== undefined) {
+          await writeAuditLog(req, "admin_update_email_preferences", currentId, {
+            emailPreferences: updates.emailPreferences,
+            newsletterSubscribed: updates.newsletterSubscribed,
             outcome: "success",
           });
         }
@@ -372,8 +434,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
             entitlements: data.entitlements || {},
             firstName: typeof (data as any)?.firstName === "string" ? (data as any).firstName : null,
             lastName: typeof (data as any)?.lastName === "string" ? (data as any).lastName : null,
-            newsletterSubscribed:
-              typeof (data as any)?.newsletterSubscribed === "boolean" ? (data as any).newsletterSubscribed : false,
+            ...getEmailPreferenceResponseFields(data),
             conversationCount,
             isApprover: typeof (data as any)?.isApprover === "boolean" ? (data as any).isApprover : false,
             approverLocation:
@@ -427,6 +488,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         newEmail,
         outcome: "success",
       });
+
+      if (updates.emailPreferences !== undefined) {
+        await writeAuditLog(req, "admin_update_email_preferences", currentId, {
+          emailPreferences: updates.emailPreferences,
+          newsletterSubscribed: updates.newsletterSubscribed,
+          newEmail,
+          outcome: "success",
+        });
+      }
 
       // Check if admin is changing their own email and update JWT cookie if so
       try {
@@ -527,8 +597,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           entitlements: out.entitlements || {},
           firstName: typeof (out as any)?.firstName === "string" ? (out as any).firstName : null,
           lastName: typeof (out as any)?.lastName === "string" ? (out as any).lastName : null,
-          newsletterSubscribed:
-            typeof (out as any)?.newsletterSubscribed === "boolean" ? (out as any).newsletterSubscribed : false,
+          ...getEmailPreferenceResponseFields(out),
           conversationCount,
           isApprover: typeof (out as any)?.isApprover === "boolean" ? (out as any).isApprover : false,
           approverLocation: typeof (out as any)?.approverLocation === "string" ? (out as any).approverLocation : null,
@@ -640,6 +709,59 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   return res.status(405).json({ error: "Method not allowed" });
+}
+
+const EMAIL_PREFERENCE_CATEGORIES: Array<keyof EmailPreferences> = [
+  "newsletters",
+  "onboarding",
+  "reengagement",
+  "specialDay",
+  "nps",
+];
+
+function pickProvidedEmailPreferences(input: {
+  newsletters?: boolean;
+  onboarding?: boolean;
+  reengagement?: boolean;
+  specialDay?: boolean;
+  nps?: boolean;
+}): Partial<EmailPreferences> {
+  const picked: Partial<EmailPreferences> = {};
+  for (const category of EMAIL_PREFERENCE_CATEGORIES) {
+    if (input[category] !== undefined) {
+      picked[category] = input[category];
+    }
+  }
+  return picked;
+}
+
+function getEmailPreferenceResponseFields(data: any) {
+  const emailPreferences = resolveEmailPreferences(data || {});
+  return {
+    newsletterSubscribed: emailPreferences.newsletters,
+    emailPreferences,
+  };
+}
+
+function getEnabledEmailTypesFromConfig(siteConfig: SiteConfig | null | undefined): EmailCategory[] {
+  const enabledEmailTypes: EmailCategory[] = [];
+  if (!siteConfig?.requireLogin) {
+    return enabledEmailTypes;
+  }
+  enabledEmailTypes.push("newsletters");
+  if (siteConfig.enableOnboardingEmails) {
+    enabledEmailTypes.push("onboarding");
+  }
+  if (siteConfig.enableReengagementEmails) {
+    enabledEmailTypes.push("reengagement");
+  }
+  if (siteConfig.enableSpecialDayEmails) {
+    enabledEmailTypes.push("specialDay");
+  }
+  if (siteConfig.enableNpsSurveyEmail) {
+    enabledEmailTypes.push("nps");
+  }
+  return enabledEmailTypes;
 }
 
 function getRequesterEmail(req: NextApiRequest): string | null {

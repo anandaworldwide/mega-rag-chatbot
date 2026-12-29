@@ -4,6 +4,7 @@ import { DownvoteFeedbackEvent, DOWNVOTE_TRIAGE_CATEGORIES } from "@/types/downv
 import { DownvoteFeedbackService } from "@/utils/server/downvoteFeedbackService";
 import { getAnswersCollectionName, getDownvoteFeedbackEventsCollectionName } from "@/utils/server/firestoreUtils";
 import { firestoreGet, firestoreQueryGet, firestoreUpdate } from "@/utils/server/firestoreRetryUtils";
+import { OPENAI_FAST_MODEL } from "@/utils/server/llmModelIds";
 
 type TriageResult = Pick<
   DownvoteFeedbackEvent,
@@ -72,9 +73,10 @@ export class DownvoteFeedbackTriageService {
 
     try {
       const completion = await this.openaiClient.chat.completions.create({
-        model: process.env.DOWNVOTE_TRIAGE_MODEL || "gpt-4.1-mini",
+        model: process.env.DOWNVOTE_TRIAGE_MODEL || OPENAI_FAST_MODEL,
         temperature: 0.1,
-        max_tokens: 300,
+        max_completion_tokens: 300,
+        reasoning_effort: "none",
         response_format: { type: "json_object" } as any,
         messages: [
           {

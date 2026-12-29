@@ -10,6 +10,7 @@ import crypto from "crypto";
 import { libraryAccessCookieHeader } from "@/utils/server/libraryAccess";
 import { applyComputedLibraryAccessOverrides } from "@/utils/server/libraryAccessMiddlewareGate";
 import { cookieValuesNamed } from "@/utils/server/cookieHeader";
+import { notifyAdminApproversAuthRejection } from "@/utils/server/adminApproversOpsAlert";
 
 /** Cookie-header tokens that are attributes, not cookie names. */
 const COOKIE_ATTRIBUTE_NAMES = new Set([
@@ -400,7 +401,7 @@ export function pathMatchesAccessMiddleware(pathname: string): boolean {
   return !/^(?:api\/auth|_next\/static|_next\/image|favicon\.ico|robots\.txt|images\/|fonts\/)/.test(rest);
 }
 
-// Main proxy function for /web (Next.js 16 request interceptor)
+// Main proxy function for /web (Next.js 16 Node interceptor, not Edge)
 export function proxy(req: NextRequest) {
   const nonce = createCspNonce();
   const siteId = process.env.SITE_ID || "default";
@@ -411,6 +412,11 @@ export function proxy(req: NextRequest) {
   // Perform security checks
   const securityResult = performSecurityChecks(req, url);
   if (securityResult.block) {
+    void notifyAdminApproversAuthRejection({
+      pathname: url.pathname,
+      status: 403,
+      reason: "Proxy rejected the request with status 403.",
+    });
     return withLibraryAccessCookie(new NextResponse("Forbidden", { status: 403 }), allowedNames);
   }
 
@@ -499,6 +505,11 @@ export function proxy(req: NextRequest) {
       if (authFailed) {
         // For API routes within /web/src/pages/api, return a 401
         if (url.pathname.startsWith("/api")) {
+          void notifyAdminApproversAuthRejection({
+            pathname: url.pathname,
+            status: 401,
+            reason: "Proxy rejected the request with status 401.",
+          });
           const apiResponse = new NextResponse(
             JSON.stringify({
               success: false,

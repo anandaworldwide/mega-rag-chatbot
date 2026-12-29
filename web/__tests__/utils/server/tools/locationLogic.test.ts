@@ -18,6 +18,9 @@ import {
   isCountryOnlyProvidedLocation,
   isCountryOnlyLocationQuery,
   selectCountryOnlyNearestCandidates,
+  COUNTRY_PROXIMITY_WITH_DOMESTIC_GUIDANCE,
+  COUNTRY_PROXIMITY_RESPONSE_GUIDANCE,
+  countryProximityResponseGuidance,
 } from "../../../../src/utils/server/tools/locationLogic";
 import { LocationResult, CenterResult } from "../../../../src/utils/server/tools";
 
@@ -776,6 +779,25 @@ describe("LocationLogic - Pure Business Logic Functions", () => {
       expect(isCountryOnlyLocationQuery("Montevideo", "Cual es el centro Ananda mas cercano en Montevideo?")).toBe(
         false
       );
+    });
+  });
+
+  describe("COUNTRY_PROXIMITY_WITH_DOMESTIC_GUIDANCE", () => {
+    it("tells the model to name returned centers first and treat the directory link as extra", () => {
+      expect(COUNTRY_PROXIMITY_WITH_DOMESTIC_GUIDANCE).toMatch(/Name the returned centers first/i);
+      expect(COUNTRY_PROXIMITY_WITH_DOMESTIC_GUIDANCE).toMatch(/Include the directory link as an extra/i);
+      expect(COUNTRY_PROXIMITY_WITH_DOMESTIC_GUIDANCE).not.toMatch(/no center is listed in that country/i);
+    });
+
+    it("keeps the extra line generic", () => {
+      const extraLine = "Name the returned centers first. Include the directory link as an extra.";
+      expect(COUNTRY_PROXIMITY_WITH_DOMESTIC_GUIDANCE.endsWith(extraLine)).toBe(true);
+      expect(extraLine).not.toMatch(/Luca|Vivek|Ananda|Crystal|Jairam/i);
+    });
+
+    it("uses domestic guidance when domestic rows exist", () => {
+      expect(countryProximityResponseGuidance(1)).toBe(COUNTRY_PROXIMITY_WITH_DOMESTIC_GUIDANCE);
+      expect(countryProximityResponseGuidance(0)).toBe(COUNTRY_PROXIMITY_RESPONSE_GUIDANCE);
     });
   });
 

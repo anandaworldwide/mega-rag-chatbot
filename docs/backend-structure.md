@@ -220,22 +220,6 @@ API endpoints are defined in `pages/api/` and `app/api/`. Most endpoints are pro
     `answer`, and related display fields). The response does not include `uuid`
     or `history`.
 
-**Star Functionality:**
-
-- **`POST /api/conversations/star`** (`pages/api/conversations/star.ts`)
-  - **Purpose:** Stars or unstars entire conversations for quick access.
-  - **Auth:** Requires JWT authentication (owner verification).
-  - **Logic:** Batch updates all documents in a conversation with `isStarred` field, validates conversation ownership.
-  - **Request:** `{ convId: string, action: "star" | "unstar" }`
-  - **Response:** Success confirmation with documents updated count.
-- **`GET /api/conversations/starred`** (`pages/api/conversations/starred.ts`)
-  - **Purpose:** Retrieves user's starred conversations with pagination.
-  - **Auth:** Requires JWT authentication.
-  - **Logic:** Queries Firestore for conversations with `isStarred: true`, groups by `convId`, supports cursor-based
-    pagination.
-  - **Query Params:** `limit` (max 100), `cursor` (timestamp for pagination)
-  - **Response:** Array of starred conversations with pagination metadata (`hasMore`, `nextCursor`).
-
 - **`POST /api/contact`** (`pages/api/contact.ts`)
   - **Purpose:** Handles contact form submissions.
   - **Auth:** Likely open or uses basic CSRF protection.
@@ -266,11 +250,15 @@ API endpoints are defined in `pages/api/` and `app/api/`. Most endpoints are pro
 **Admin Approver Selection System:**
 
 - **`GET /api/admin/approvers`** (`pages/api/admin/approvers.ts`)
-  - **Purpose:** Retrieves admin approver lists from S3 for self-provisioning flow.
+  - **Purpose:** Retrieves admin approver lists from Firestore for self-provisioning flow.
   - **Auth:** Public at the proxy (`alwaysPublicApis`). Handler uses skipAuth: true for self-provisioning
     on login-required sites. Rate-limited. Returns 403 when `siteConfig.requireLogin` is not true.
-  - **Logic:** Loads site configuration, fetches approver data from S3 using site-specific keys
-    (`{envPrefix}{siteId}-admin-approvers.json`), caches results for 5 minutes.
+    The Next.js 16 proxy runs on Node, not Edge. If the proxy or JWT layer returns 401 or 403
+    for this path on a login site, it sends a throttled ops alert. Alert failure does not change
+    the response.
+  - **Logic:** Loads site configuration, queries Firestore for `isApprover` admins, caches results
+    for 5 minutes. Sends a throttled ops alert when site config is missing, the database is down,
+    the query fails, or Firestore returns zero approvers on a login site (fallback and 404).
   - **Response:** JSON structure with lastUpdated timestamp and regional admin groupings.
 - **`POST /api/admin/requestApproval`** (`pages/api/admin/requestApproval.ts`)
   - **Purpose:** Processes self-provisioning approval requests and sends notification emails.
@@ -335,13 +323,17 @@ API endpoints are defined in `pages/api/` and `app/api/`. Most endpoints are pro
   - **Schedule:** 15:00 UTC on 1 January, 1 April, 1 July, and 1 October (`vercel.json`). Morning Pacific time.
   - **Logic:** Sends only when `SITE_ID` is `ananda`. Other deployments that share this cron return without emailing.
 - **`GET|POST /api/cron/nagPendingAccessRequests`** (`pages/api/cron/nagPendingAccessRequests.ts`)
-  - **Purpose:** Reminds admins about access requests still pending after three days, then every three days until
-    handled.
+  - **Purpose:** Reminds admins about pending access requests on a fixed schedule, then stops.
   - **Auth:** Requires Cron Secret or JWT authentication (hybrid auth).
   - **Schedule:** Daily at 1:20 PM UTC (configured in `vercel.json`).
   - **Logic:** On login-required sites, queries `*_admin_approval_requests` for `status == pending` with
-    `createdAt` at least three days old. Sends a NAG email when `lastNaggedAt` is missing or at least three days old,
-    then updates `lastNaggedAt` / `nagCount` on the request document.
+    `createdAt` at least `accessRequestReminders.firstDelayHours` old (default 24 hours). Reminder 1 goes to the
+    assigned admin. Reminder 2 (default 72 hours after the request) goes to the assigned admin and copies site
+    superusers. If the assigned admin is no longer an approver, reminder 2 goes to superusers only. The job claims
+    reminder N on the request document, sends the email, then writes `nagCount` / `lastNaggedAt`. A failed send
+    releases the claim so the next run can retry. A failed success write retries a few times. The claim lease is
+    longer than the daily cron so a later run does not resend. Existing `nagCount` is reminder history. After
+    `maxCount` (default 2) the job stops.
 
 **Middleware:**
 
@@ -372,8 +364,7 @@ Data is stored across multiple services:
     - **`title`**: AI-generated conversation title (~4-5 words) stored only on the first message of each conversation.
       Follow-up messages reference the initial title.
     - **`uuid`**: User identifier for cross-device conversation sync and ownership verification.
-    - **`isStarred`**: Boolean indicating if the conversation is starred by the user. Applied to all documents in a
-      conversation for consistent querying and filtering.
+    - **`isStarred`**: Unused stored boolean on some chat log documents. The app does not read or write this field.
     - (Other potential fields: feedback, model used, etc.)
   - **`answers` (Collection):** Possibly stores standalone answers or references chat logs for voting/retrieval. Schema
     likely overlaps significantly with `chatLogs`.

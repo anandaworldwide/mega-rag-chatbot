@@ -44,6 +44,24 @@ describe("generateFollowUpSuggestions", () => {
     }));
   });
 
+  it("uses gpt-6-luna with Chat Completions extras for suggestions", async () => {
+    await generateFollowUpSuggestions(
+      "What did Master teach about peace?",
+      "Master taught inner calm during conflict.",
+      [],
+      sourceDocuments,
+      "[REDACTED]",
+      false
+    );
+
+    expect(ChatOpenAI).toHaveBeenCalledWith({
+      model: "gpt-6-luna",
+      temperature: 0.7,
+      modelKwargs: { reasoning_effort: "none", max_completion_tokens: 200 },
+    });
+    expect((ChatOpenAI as jest.Mock).mock.calls[0][0].maxTokens).toBeUndefined();
+  });
+
   it("includes apply suggestions when enableApplySuggestions is true", async () => {
     const suggestions = await generateFollowUpSuggestions(
       "What did Master teach about peace?",

@@ -4017,6 +4017,125 @@ class TestChatbotFiltering(BaseWebsiteCrawlerTest):
         assert "chat groups" in result
         assert "chat sessions" in result
 
+    def test_decomposed_child_tag_has_no_attrs_dict(self):
+        """Test that a child tag loses attrs after the parent is removed."""
+        from bs4 import BeautifulSoup
+
+        soup = BeautifulSoup(
+            '<div class="chat-widget" style="display:none"><span id="inner">Hi</span></div>',
+            "html.parser",
+        )
+        parent = soup.div
+        child = soup.span
+        assert parent is not None
+        assert child is not None
+        parent.decompose()
+
+        self.assertFalse(WebsiteCrawler._is_usable_tag(child))
+        self.assertIsNone(child.__dict__.get("attrs"))
+        with self.assertRaises(AttributeError) as exc_info:
+            child.get("style", "")
+        self.assertIn("has no attribute 'get'", str(exc_info.exception))
+        self.assertEqual(WebsiteCrawler._tag_attr(child, "style", ""), "")
+        self.assertEqual(WebsiteCrawler._tag_attr(None, "id", ""), "")
+
+    def test_nested_hidden_widget_does_not_raise(self):
+        """Test that nested hidden widget children do not raise AttributeError."""
+        crawler = WebsiteCrawler(self.site_id, self.site_config)
+
+        html_with_nested_hidden_widget = """
+        <html>
+        <body>
+            <main>
+                <h1>Talk title</h1>
+                <p>Visible talk transcript.</p>
+            </main>
+            <div class="chat-widget" style="display:none">
+                <div class="inner-panel">
+                    <p>Hidden bot greeting.</p>
+                </div>
+            </div>
+        </body>
+        </html>
+        """
+
+        result = crawler.clean_content(html_with_nested_hidden_widget)
+
+        assert "Talk title" in result
+        assert "Visible talk transcript" in result
+        assert "Hidden bot greeting" not in result
+
+    def test_video_page_html_extracts_without_crash(self):
+        """Test that video page HTML extracts without a NoneType crash."""
+        crawler = WebsiteCrawler(self.site_id, self.site_config)
+
+        html_video_page = """
+        <html>
+        <head>
+            <title>Evening kirtan</title>
+            <script type="application/ld+json">
+            {"@type": "VideoObject", "name": "Evening kirtan"}
+            </script>
+        </head>
+        <body>
+            <header>
+                <nav><a href="/">Home</a></nav>
+            </header>
+            <article class="post">
+                <h1>Evening kirtan</h1>
+                <div class="entry-content">
+                    <figure class="wp-block-embed is-type-video">
+                        <div class="wp-block-embed__wrapper">
+                            <iframe src="https://www.youtube.com/embed/abc123"></iframe>
+                        </div>
+                    </figure>
+                    <p>This talk covers service and devotion in daily life.</p>
+                </div>
+                <div class="video-widget" style="display:none">
+                    <div class="player-frame">
+                        <video>
+                            <source src="https://cdn.example.com/talk.mp4" type="video/mp4">
+                        </video>
+                        <p>Hidden player chrome.</p>
+                    </div>
+                </div>
+            </article>
+            <footer>Site footer</footer>
+        </body>
+        </html>
+        """
+
+        result = crawler.clean_content(html_video_page)
+
+        assert "Evening kirtan" in result
+        assert "service and devotion" in result
+        assert "Hidden player chrome" not in result
+        assert "Site footer" not in result
+
+    def test_hidden_widget_with_blank_id_does_not_raise(self):
+        """Test that a hidden widget with a blank id does not raise."""
+        crawler = WebsiteCrawler(self.site_id, self.site_config)
+
+        html_blank_id = """
+        <html>
+        <body>
+            <main>
+                <h1>Page title</h1>
+                <p>Visible body text.</p>
+            </main>
+            <div class="chat-widget" id style="display: none">
+                <span aria-label>Hidden label text.</span>
+            </div>
+        </body>
+        </html>
+        """
+
+        result = crawler.clean_content(html_blank_id)
+
+        assert "Page title" in result
+        assert "Visible body text" in result
+        assert "Hidden label text" not in result
+
 
 class TestUrlNormalizationAndTracking(BaseWebsiteCrawlerTest):
     """Tests for URL normalization and tracking parameter stripping."""

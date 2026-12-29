@@ -729,4 +729,92 @@ describe("Token Manager", () => {
       await expect(tokenManager.initializeTokenManager()).rejects.toThrow();
     });
   });
+
+  describe("audio URL auth identity", () => {
+    it("keeps audio fetch state and subscribers across a first anonymous token and same-identity refresh", async () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const guard = require("@/utils/client/audioUrlFetchGuard");
+      const audioId = "token-keep";
+      const handler = {
+        onSuccess: jest.fn(),
+        onFailure: jest.fn(),
+        onLoading: jest.fn(),
+        onReset: jest.fn(),
+      };
+      guard.registerAudioUrlFetchUiHandler(audioId, handler);
+      expect(guard.beginAudioUrlFetchAttempt(audioId)).toBe(true);
+      guard.completeAudioUrlFetchAttempt(audioId, new TypeError("Failed to fetch"), (error: unknown) =>
+        error instanceof Error ? error.message : "fail"
+      );
+      expect(guard.getAudioUrlFetchGuardState(audioId).failedAttempts).toBe(1);
+
+      fetchMock.mockResponseOnce(JSON.stringify({ token: createJwtToken(900) }));
+      await tokenManager.initializeTokenManager();
+      expect(guard.getAudioUrlFetchUiHandlerCount(audioId)).toBe(1);
+      expect(guard.getAudioUrlFetchGuardState(audioId).failedAttempts).toBe(1);
+      expect(handler.onReset).not.toHaveBeenCalled();
+
+      fetchMock
+        .mockResponseOnce("", { status: 401 })
+        .mockResponseOnce(JSON.stringify({ token: createJwtToken(900) }))
+        .mockResponseOnce(JSON.stringify({ data: "ok" }));
+      await tokenManager.fetchWithAuth("/api/test");
+
+      expect(guard.getAudioUrlFetchUiHandlerCount(audioId)).toBe(1);
+      expect(guard.getAudioUrlFetchGuardState(audioId).failedAttempts).toBe(1);
+      expect(handler.onReset).not.toHaveBeenCalled();
+    });
+
+    it("resets audio fetch state when identity changes from anonymous to logged-in", async () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const guard = require("@/utils/client/audioUrlFetchGuard");
+      const audioId = "token-change";
+      const handler = {
+        onSuccess: jest.fn(),
+        onFailure: jest.fn(),
+        onLoading: jest.fn(),
+        onReset: jest.fn(),
+      };
+      guard.registerAudioUrlFetchUiHandler(audioId, handler);
+      expect(guard.beginAudioUrlFetchAttempt(audioId)).toBe(true);
+      guard.completeAudioUrlFetchAttempt(audioId, new TypeError("Failed to fetch"), (error: unknown) =>
+        error instanceof Error ? error.message : "fail"
+      );
+      expect(guard.getAudioUrlFetchGuardState(audioId).failedAttempts).toBe(1);
+
+      fetchMock.mockResponseOnce(JSON.stringify({ token: createJwtToken(900) }));
+      await tokenManager.initializeTokenManager();
+      expect(handler.onReset).not.toHaveBeenCalled();
+
+      Date.now = jest.fn(() => 1000000000 + 20 * 60 * 1000);
+      fetchMock.mockResponseOnce(JSON.stringify({ token: createJwtToken(900, "user@example.com") }));
+      await tokenManager.initializeTokenManager();
+
+      expect(handler.onReset).toHaveBeenCalledTimes(1);
+      expect(guard.getAudioUrlFetchUiHandlerCount(audioId)).toBe(1);
+      expect(guard.getAudioUrlFetchGuardState(audioId).failedAttempts).toBe(0);
+      expect(guard.beginAudioUrlFetchAttempt(audioId)).toBe(true);
+    });
+
+    it("ignores a stale in-flight audio result after identity change", async () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const guard = require("@/utils/client/audioUrlFetchGuard");
+      fetchMock.mockResponseOnce(JSON.stringify({ token: createJwtToken(900) }));
+      await tokenManager.initializeTokenManager();
+
+      const audioId = "token-stale";
+      const epoch = guard.getAudioUrlFetchEpoch();
+      expect(guard.beginAudioUrlFetchAttempt(audioId)).toBe(true);
+
+      Date.now = jest.fn(() => 1000000000 + 20 * 60 * 1000);
+      fetchMock.mockResponseOnce(JSON.stringify({ token: createJwtToken(900, "user@example.com") }));
+      await tokenManager.initializeTokenManager();
+
+      expect(guard.beginAudioUrlFetchAttempt(audioId)).toBe(true);
+      const stale = guard.completeAudioUrlFetchAttempt(audioId, null, () => "ok", epoch);
+      expect(stale.outcome).toBe("stale");
+      expect(guard.getAudioUrlFetchGuardState(audioId).inFlight).toBe(true);
+      expect(guard.getAudioUrlFetchGuardState(audioId).failedAttempts).toBe(0);
+    });
+  });
 });

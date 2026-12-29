@@ -1,6 +1,20 @@
 import { ChatOpenAI } from "@langchain/openai";
 import { ChatAnthropic } from "@langchain/anthropic";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import {
+  isAnthropicModel,
+  isGrokModel,
+  isOpenAiGpt6Model,
+  openaiGpt6ChatCompletionsKwargs,
+} from "@/utils/server/llmModelIds";
+
+export {
+  isAnthropicModel,
+  isGrokModel,
+  isOpenAiGpt6Model,
+  openaiGpt6ChatCompletionsKwargs,
+  OPENAI_FAST_MODEL,
+} from "@/utils/server/llmModelIds";
 
 export type ChatModelOptions = {
   model: string;
@@ -34,14 +48,6 @@ const ANTHROPIC_NO_SAMPLING_PREFIXES = [
   "claude-opus-4-7",
   "claude-opus-4-8",
 ] as const;
-
-export function isAnthropicModel(model: string): boolean {
-  return model.toLowerCase().startsWith("claude");
-}
-
-export function isGrokModel(model: string): boolean {
-  return model.toLowerCase().startsWith("grok");
-}
 
 export function anthropicSupportsSamplingTemperature(model: string): boolean {
   const normalized = model.toLowerCase();
@@ -114,6 +120,16 @@ export function getChatModel(options: ChatModelOptions): BaseChatModel {
         ...(serviceTier ? { service_tier: serviceTier } : {}),
       },
       ...(maxTokens !== undefined ? { maxTokens } : {}),
+    });
+  }
+
+  // gpt-6: do not pass maxTokens. Installed @langchain/openai 1.4.7 maps it to max_tokens.
+  if (isOpenAiGpt6Model(model)) {
+    return new ChatOpenAI({
+      model,
+      temperature,
+      streaming,
+      modelKwargs: openaiGpt6ChatCompletionsKwargs(maxTokens),
     });
   }
 

@@ -87,7 +87,6 @@ describe("SingleAnswer page", () => {
     welcome_popup_heading: "Welcome",
     other_visitors_reference: "Others",
     loginImage: null,
-    showSourceCountSelector: false,
     temperature: 0.7,
     modelName: "gpt-3.5-turbo",
     enabledMediaTypes: ["text", "audio", "youtube"],

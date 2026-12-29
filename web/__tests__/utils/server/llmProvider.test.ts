@@ -59,6 +59,22 @@ describe("llmProvider", () => {
         opts: expect.objectContaining({ model: "gpt-4o", temperature: 0.4, streaming: true }),
       })
     );
+    expect((ChatOpenAI as unknown as jest.Mock).mock.calls[0][0].modelKwargs).toBeUndefined();
+  });
+
+  test("getChatModel passes gpt-6-luna extras through modelKwargs", () => {
+    getChatModel({ model: "gpt-6-luna", temperature: 0.3, streaming: true, maxTokens: 128 });
+    expect(ChatOpenAI).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: "gpt-6-luna",
+        temperature: 0.3,
+        streaming: true,
+        modelKwargs: { reasoning_effort: "none", max_completion_tokens: 128 },
+      })
+    );
+    const call = (ChatOpenAI as unknown as jest.Mock).mock.calls[0][0];
+    expect(call.maxTokens).toBeUndefined();
+    expect(call.maxCompletionTokens).toBeUndefined();
   });
 
   test("getChatModel routes Grok to xAI with low reasoning effort by default", () => {

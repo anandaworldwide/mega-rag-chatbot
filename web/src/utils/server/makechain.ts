@@ -11,7 +11,7 @@
  * - Proportional document retrieval across knowledge bases
  * - Model comparison capabilities for A/B testing different LLMs
  * - Streaming support for real-time responses
- * - Performance optimization: Uses efficient model (gpt-4.1-mini) for question rephrasing
+ * - Performance optimization: Uses efficient model (gpt-6-luna) for question rephrasing
  *
  * The system uses a multi-stage pipeline:
  * 1. Question processing - Converts follow-ups into standalone questions
@@ -29,6 +29,12 @@
 import { ChatOpenAI } from "@langchain/openai";
 import { getChatModel, isAnthropicModel } from "@/utils/server/llmProvider";
 import {
+  isOpenAiGpt6Model,
+  OPENAI_FAST_MODEL,
+  openaiGpt6ChatCompletionsKwargs,
+} from "@/utils/server/llmModelIds";
+import { attachLlmCallModel } from "@/utils/server/llmApiKeyIdentity";
+import {
   inferProviderFromModel,
   runWithLlmCapacityRetry,
   type CachedRagContext,
@@ -43,9 +49,6 @@ import { markSpanEnd, markSpanStart } from "@/utils/server/requestSpanRecorder";
 import { computeStreamRate } from "@/utils/server/streamRate";
 import { consumeHedgedStream, HEDGE_FIRST_TOKEN_MS, type HedgeDecision } from "@/utils/server/firstTokenHedge";
 import { runWithQueryEmbeddingCache } from "@/utils/server/queryEmbedding";
-
-/** Fast OpenAI model used for geo tool selection + formatting when the primary model is Anthropic. */
-export const GEO_FAST_MODEL = "gpt-4.1-mini";
 
 function recordHedgeDecision(timingMetrics: Record<string, unknown> | undefined, decision: HedgeDecision): void {
   if (!timingMetrics) {
@@ -127,10 +130,6 @@ export async function streamHedgedAnswer(
   return assembled;
 }
 
-const GEO_ANSWER_SYSTEM_PROMPT =
-  "You are answering a location/geo question about Ananda meditation centers and related locations. " +
-  "Use ONLY the tool results provided. Do not invent centers, addresses, websites, or phone numbers. " +
-  "Write a clear, helpful answer based only on those results.";
 import { ChatPromptTemplate } from "@langchain/core/prompts";
 import { RunnableSequence, RunnablePassthrough, RunnableLambda } from "@langchain/core/runnables";
 import { StringOutputParser } from "@langchain/core/output_parsers";
@@ -144,7 +143,18 @@ import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 import { Readable } from "stream";
 import { StreamingResponseData } from "@/types/StreamingResponseData";
 import { initializeLocationIntentDetector, hasLocationIntentAsync } from "@/utils/server/locationIntentDetector";
+import {
+  classifyGeographicLocation,
+  isGeographicLocationCheckEnabled,
+  runLocationCheckWithRetrieval,
+  type GeographicLocationCheckResult,
+} from "@/utils/server/geographicLocationCheck";
 import { TechniqueRefusalStreamFilter } from "@/utils/server/techniqueRefusal";
+import {
+  FirstPassCleanupHold,
+  FollowUpStreamGate,
+  namesFromToolDefinitions,
+} from "@/utils/server/followUpStreamGate";
 import { PineconeStore } from "@langchain/pinecone";
 import { TypedSuggestion } from "@/types/Suggestion";
 import { v4 as uuidv4 } from "uuid";
@@ -167,6 +177,7 @@ import {
   stripLeadingRetrievalNarration,
   MAX_RETRIEVAL_TOOL_ITERATIONS,
   parseCompleteListFlag,
+  RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE,
   RETRIEVAL_TOOL_DEFINITIONS,
   RetrievalToolContext,
   shouldAllowAnotherRetrievalRound,
@@ -231,6 +242,47 @@ const IN_PLACE_CUE = /\bin\s+[A-Z][A-Za-z]+/;
 
 function hasExplicitPlaceCue(question: string): boolean {
   return EXPLICIT_PLACE_CUE.test(question) || IN_PLACE_CUE.test(question);
+}
+
+type BindableChatModel = {
+  bindTools: (tools: unknown[], kwargs?: Record<string, unknown>) => unknown;
+};
+
+/** Native Chat Completions named-function tool_choice. @langchain/openai 1.4.7 sends this object unchanged. */
+const GET_USER_LOCATION_TOOL_CHOICE = {
+  type: "function" as const,
+  function: { name: "get_user_location" },
+};
+
+function includesGetUserLocationTool(tools: unknown[]): boolean {
+  return tools.some((tool) => {
+    if (!tool || typeof tool !== "object") {
+      return false;
+    }
+    const record = tool as { name?: unknown; function?: { name?: unknown } };
+    return record.name === "get_user_location" || record.function?.name === "get_user_location";
+  });
+}
+
+/**
+ * Bind tools for the first answer turn.
+ * Force get_user_location on confirmed OpenAI geo turns.
+ * Skip this force when geo tools are absent or the model is Anthropic.
+ */
+function bindFirstAnswerTurnTools(
+  model: { bindTools?: unknown },
+  tools: unknown[],
+  modelName: string
+): unknown {
+  if (typeof model.bindTools !== "function") {
+    throw new Error(`Chat model "${modelName}" does not support tool binding`);
+  }
+  const bindable = model as BindableChatModel;
+  const forceGetUserLocation = includesGetUserLocationTool(tools) && !isAnthropicModel(modelName);
+  if (forceGetUserLocation) {
+    return bindable.bindTools(tools, { tool_choice: GET_USER_LOCATION_TOOL_CHOICE });
+  }
+  return bindable.bindTools(tools);
 }
 
 /**
@@ -662,7 +714,7 @@ export const makeChain = async (
   sendData?: (data: StreamingResponseData) => void,
   resolveDocs?: (docs: Document[]) => void,
   rephraseModelConfig: ModelConfig = {
-    model: "gpt-4.1-mini",
+    model: OPENAI_FAST_MODEL,
     temperature: 0.1,
   },
   temporarySession: boolean = false,
@@ -685,7 +737,10 @@ export const makeChain = async (
   const { model, temperature, label, serviceTier } = modelConfig;
   let answerModel: BaseLanguageModel; // Renamed for clarity
   let rephraseModel: BaseLanguageModel; // New model for rephrasing
+  let activeInitModel = rephraseModelConfig.model;
   let isLocationQuery = false; // Flag to track if this is a location query
+  let pendingLocationCheck: Promise<GeographicLocationCheckResult> | null = null;
+  let confirmDeferredGeoPath: (() => void) | null = null;
   const isDraftingQuery = isDraftingOrTranslationQuery(originalQuestion);
   let capturedAuthorScopeHint: AuthorScopeHint = "default";
   // Current user utterance captured before rephrase, so named-author detection cannot
@@ -733,6 +788,9 @@ export const makeChain = async (
       temperature: rephraseModelConfig.temperature,
       model: rephraseModelConfig.model,
       streaming: false, // No need for streaming here
+      ...(isOpenAiGpt6Model(rephraseModelConfig.model)
+        ? { modelKwargs: openaiGpt6ChatCompletionsKwargs() }
+        : {}),
     }) as BaseLanguageModel;
 
     if (originalQuestion) {
@@ -799,21 +857,27 @@ export const makeChain = async (
       }
     }
 
-    // Anthropic adaptive thinking makes geo tool turns ~6-15s with no streamable text.
-    // Run the entire geo path on a fast OpenAI model; keep sticky A/B arm separate (route persists it).
-    // Grok and OpenAI primaries stay on-model for geo (no Anthropic handoff).
-    const useGeoFastModel = shouldUseGeoTools && isAnthropicModel(model);
-    const answerModelName = useGeoFastModel ? GEO_FAST_MODEL : model;
-    const answerTemperature = useGeoFastModel ? 0.3 : temperature;
+    let candidateLocationQuery = shouldUseGeoTools;
+    if (
+      candidateLocationQuery &&
+      isGeographicLocationCheckEnabled(siteConfig) &&
+      (englishRetrievalQuery || originalQuestion)
+    ) {
+      // Start the check now so it overlaps retrieval. Do not bind geo tools yet.
+      pendingLocationCheck = classifyGeographicLocation(englishRetrievalQuery || originalQuestion || "");
+      shouldUseGeoTools = false;
+    }
+
+    activeInitModel = model;
     const baseAnswerModel = getChatModel({
-      temperature: answerTemperature,
-      model: answerModelName,
+      temperature,
+      model,
       streaming: true,
       ...(promptCacheKey ? { promptCacheKey } : {}),
-      ...(serviceTier && !useGeoFastModel ? { serviceTier } : {}),
+      ...(serviceTier ? { serviceTier } : {}),
     });
 
-    // Retrieval tools: bound for non-Anthropic arms when enabled (Fable holdout keeps today's behavior).
+    // Retrieval tools: bound for non-Anthropic models when enabled.
     // Guidance is always answer-first; tools still bind for intentional expansion.
     const bindRetrievalTools = shouldBindRetrievalTools(siteConfig, model, isAnthropicModel);
 
@@ -826,31 +890,63 @@ export const makeChain = async (
     }
 
     if (toolsToBind.length > 0) {
-      if (typeof baseAnswerModel.bindTools !== "function") {
-        throw new Error(`Chat model "${answerModelName}" does not support tool binding`);
-      }
-      answerModel = baseAnswerModel.bindTools(toolsToBind) as BaseLanguageModel;
+      answerModel = bindFirstAnswerTurnTools(baseAnswerModel, toolsToBind, model) as BaseLanguageModel;
 
       if (shouldUseGeoTools) {
         console.log(
           "✅ Geo-awareness tools conditionally bound to chat model for location query:",
           originalQuestion?.substring(0, 100),
-          `(model=${answerModelName}${useGeoFastModel ? `, abArm=${model}` : ""})`
+          `(model=${model})`
         );
         // Status only — must not be a token (would falsely start TTFB / chars/sec clocks)
         if (sendData) {
           sendData({
             status: "searching_locations",
             isLocationQuery: true,
-            ...(useGeoFastModel ? { model: answerModelName } : {}),
           });
         }
       }
       if (bindRetrievalTools) {
-        console.log(`✅ Retrieval tools bound to chat model (model=${answerModelName})`);
+        console.log(`✅ Retrieval tools bound to chat model (model=${model})`);
       }
     } else {
       answerModel = baseAnswerModel as BaseLanguageModel;
+    }
+
+    if (candidateLocationQuery && pendingLocationCheck) {
+      confirmDeferredGeoPath = () => {
+        isLocationQuery = true;
+        const geoAnswerModel = getChatModel({
+          temperature,
+          model,
+          streaming: true,
+          ...(promptCacheKey ? { promptCacheKey } : {}),
+          ...(serviceTier ? { serviceTier } : {}),
+        });
+        const deferredTools: any[] = [];
+        if (geoTools.length > 0 && request) {
+          deferredTools.push(...geoTools);
+        }
+        if (bindRetrievalTools) {
+          deferredTools.push(...RETRIEVAL_TOOL_DEFINITIONS);
+        }
+        if (deferredTools.length > 0) {
+          answerModel = bindFirstAnswerTurnTools(geoAnswerModel, deferredTools, model) as BaseLanguageModel;
+        } else {
+          answerModel = geoAnswerModel as BaseLanguageModel;
+        }
+        console.log(
+          "✅ Geo-awareness tools bound after location check:",
+          originalQuestion?.substring(0, 100),
+          `(model=${model})`
+        );
+        if (sendData) {
+          sendData({
+            status: "searching_locations",
+            isLocationQuery: true,
+          });
+        }
+      };
     }
 
     // Capture shouldUseGeoTools for use in retrieval sequence
@@ -948,7 +1044,7 @@ Error details: ${errorString}`,
       console.error("Failed to send OpenAI model initialization ops alert:", emailError);
     }
 
-    throw new Error(`Model initialization failed for ${label || model}`);
+    throw attachLlmCallModel(new Error(`Model initialization failed for ${label || model}`), activeInitModel);
   }
 
   const condenseQuestionPrompt = ChatPromptTemplate.fromTemplate(CONDENSE_TEMPLATE);
@@ -1023,16 +1119,49 @@ Error details: ${errorString}`,
       markSpanStart(timingMetrics, "retrieval");
       retrievalReturnedNoDocuments = false;
       try {
+      const applyConfirmedGeoPath = (): Document[] => {
+        confirmDeferredGeoPath?.();
+        retrievalReturnedNoDocuments = false;
+        if (sendData) {
+          sendData({ sourceDocs: [], isLocationQuery: true });
+        }
+        if (resolveDocs) {
+          resolveDocs([]);
+        }
+        if (timingMetrics) {
+          timingMetrics.retrievalMs = Date.now() - retrievalStart;
+        }
+        return [];
+      };
+
       if (cachedRag?.documents) {
+        const cachedDocuments = cachedRag.documents;
         if (timingMetrics) {
           timingMetrics.retrievalMs = 0;
         }
-        return cachedRag.documents;
+        const cachedLocationCheck = pendingLocationCheck;
+        pendingLocationCheck = null;
+        if (cachedLocationCheck) {
+          const { location, retrieved } = await runLocationCheckWithRetrieval(
+            cachedLocationCheck,
+            async () => cachedDocuments
+          );
+          if (location.isGeographicLocation) {
+            return applyConfirmedGeoPath();
+          }
+          return retrieved;
+        }
+        return cachedDocuments;
       }
+
+      const locationCheckPromise = pendingLocationCheck;
+      pendingLocationCheck = null;
+
+      const retrieveLibraryDocuments = async (emitSideEffects: boolean): Promise<Document[]> => {
       // Early return for location queries - skip Pinecone entirely for performance.
       // Drafting still retrieves; it only skips the empty-retrieval lecture and named-author / geo binds.
       if (isLocationQuery) {
-        if (sendData) {
+        if (sendData && emitSideEffects) {
           sendData({ sourceDocs: [], isLocationQuery: true });
         }
         if (timingMetrics) {
@@ -1261,10 +1390,10 @@ Error details: ${errorString}`,
         if (reason === "low_relevance" && minRetrievalScore !== undefined) {
           console.warn(formatRelevanceCutoffLog(minRetrievalScore, retrievalRelevance));
         }
-        if (sendData) {
+        if (sendData && emitSideEffects) {
           sendData({ sourceDocs: [] });
         }
-        if (resolveDocs) {
+        if (resolveDocs && emitSideEffects) {
           resolveDocs([]);
         }
         if (timingMetrics) {
@@ -1273,7 +1402,7 @@ Error details: ${errorString}`,
         return allDocuments;
       }
 
-      if (sendData) {
+      if (sendData && emitSideEffects) {
         try {
           // Validate serialization before streaming so a bad document falls back cleanly
           // to an empty source list instead of breaking the SSE stream. Route-level sendData
@@ -1285,13 +1414,46 @@ Error details: ${errorString}`,
           sendData({ sourceDocs: [] });
         }
       }
-      if (resolveDocs) {
+      if (resolveDocs && emitSideEffects) {
         resolveDocs(allDocuments);
       }
       if (timingMetrics) {
         timingMetrics.retrievalMs = Date.now() - retrievalStart;
       }
       return allDocuments;
+      };
+
+      if (locationCheckPromise) {
+        const { location, retrieved } = await runLocationCheckWithRetrieval(
+          locationCheckPromise,
+          () => retrieveLibraryDocuments(false)
+        );
+        if (location.isGeographicLocation) {
+          return applyConfirmedGeoPath();
+        }
+        if (retrieved.length === 0) {
+          if (sendData) {
+            sendData({ sourceDocs: [] });
+          }
+        } else if (sendData) {
+          try {
+            JSON.stringify(retrieved);
+            sendData({ sourceDocs: retrieved });
+          } catch (serializationError) {
+            console.error("Failed to serialize source documents for streaming:", serializationError);
+            sendData({ sourceDocs: [] });
+          }
+        }
+        if (resolveDocs) {
+          resolveDocs(retrieved);
+        }
+        if (timingMetrics) {
+          timingMetrics.retrievalMs = Date.now() - retrievalStart;
+        }
+        return retrieved;
+      }
+
+      return retrieveLibraryDocuments(true);
       } finally {
         markSpanEnd(timingMetrics, "retrieval");
       }
@@ -1347,6 +1509,10 @@ Error details: ${errorString}`,
     }
     // Grok 4.5 has 500k context; keep a practical RAG packing budget
     if (modelName.toLowerCase().includes("grok")) {
+      return 200000;
+    }
+    // GPT-6 models have a 1.05M context window. Keep a practical RAG packing budget.
+    if (modelName.includes("gpt-6")) {
       return 200000;
     }
     // GPT-4.1 models (including mini, nano variants) have 128k context
@@ -1682,7 +1848,7 @@ async function loadFollowUpPrompt(type: "deeper" | "broader" | "apply", siteId?:
   }
 }
 
-// Generate follow-up question suggestions using GPT-4.1-mini (deeper, broader, and apply when configured)
+// Generate follow-up question suggestions using gpt-6-luna (deeper, broader, and apply when configured)
 export async function generateFollowUpSuggestions(
   originalQuestion: string,
   aiResponse: string,
@@ -1695,9 +1861,9 @@ export async function generateFollowUpSuggestions(
 
   // Create a lightweight model for suggestions
   const suggestionModel = new ChatOpenAI({
-    model: "gpt-4.1-mini",
+    model: OPENAI_FAST_MODEL,
     temperature: 0.7,
-    maxTokens: 200,
+    modelKwargs: openaiGpt6ChatCompletionsKwargs(200),
   });
 
   // Format conversation history for context
@@ -1859,6 +2025,15 @@ export function createStreamingDeadlineGuard(idleTimeoutMs: number) {
 }
 
 // Export the setupAndExecuteLanguageModelChain function
+export type LanguageModelChainOptions = {
+  /**
+   * Optional client request for a streamed follow-up after retrieval.
+   * When the flag is not true, the server keeps the full hold.
+   * Clients must not send this flag by default.
+   */
+  streamFollowUp?: boolean;
+};
+
 export async function setupAndExecuteLanguageModelChain(
   retriever: ReturnType<PineconeStore["asRetriever"]>,
   sanitizedQuestion: string,
@@ -1876,7 +2051,8 @@ export async function setupAndExecuteLanguageModelChain(
   selectedCollectionKey?: string,
   selectedTitleScopeLabel?: string,
   effectiveAccessLevel: number = 0,
-  promptCacheKey?: string
+  promptCacheKey?: string,
+  options?: LanguageModelChainOptions
 ): Promise<{
   fullResponse: string;
   finalDocs: Document[];
@@ -1886,6 +2062,7 @@ export async function setupAndExecuteLanguageModelChain(
   temperature: number;
   isLocationQuery: boolean;
 }> {
+  const streamFollowUp = options?.streamFollowUp === true;
   const streamingDeadline = createStreamingDeadlineGuard(CHAIN_STREAMING_IDLE_TIMEOUT_MS);
   const isDraftingQuery = isDraftingOrTranslationQuery(sanitizedQuestion);
   let tokensStreamed = 0;
@@ -1893,7 +2070,7 @@ export async function setupAndExecuteLanguageModelChain(
 
   const modelName = modelOverride || siteConfig?.modelName || "gpt-4o";
   const temperature = siteConfig?.temperature || 0.3;
-  const rephraseModelName = "gpt-4.1-mini";
+  const rephraseModelName = OPENAI_FAST_MODEL;
   const rephraseTemperature = 0.1;
   let isLocationQuery = false;
   let answerModelUsed = modelName;
@@ -1908,7 +2085,7 @@ export async function setupAndExecuteLanguageModelChain(
     sendData(data);
   };
 
-  // Expose the answer model early so admin UI can show the A/B arm while streaming
+  // Expose the answer model early so the admin UI can show it while streaming
   sendData({ model: modelName });
 
   // Send site ID immediately
@@ -1969,6 +2146,8 @@ export async function setupAndExecuteLanguageModelChain(
       let fullResponse = ""; // This will be populated by streaming tokens
       let firstTokenTime: number | null = null;
       let firstByteTime: number | null = null;
+      /** True only after a follow-up answer token was sent to the client. */
+      let followUpVisibleReleased = false;
       const techniqueRefusalFilter = new TechniqueRefusalStreamFilter(siteConfig?.siteId);
 
       const emitVisibleAnswerToken = (text: string) => {
@@ -2002,6 +2181,7 @@ export async function setupAndExecuteLanguageModelChain(
         }
         fullResponse += visible;
         tokensStreamed += visible.length;
+        followUpVisibleReleased = true;
       };
 
       const flushTechniqueRefusalHoldback = () => {
@@ -2035,12 +2215,19 @@ export async function setupAndExecuteLanguageModelChain(
         }
         fullResponse += leftover;
         tokensStreamed += leftover.length;
+        followUpVisibleReleased = true;
       };
 
       const replaceVisibleAnswer = (
         text: string,
         extra?: { status?: StreamingResponseData["status"]; timing?: StreamingResponseData["timing"] }
       ) => {
+        if (streamFollowUp && followUpVisibleReleased) {
+          if (process.env.NODE_ENV !== "production") {
+            throw new Error("replaceVisibleAnswer must not run after answer text is visible");
+          }
+          return;
+        }
         const visible = techniqueRefusalFilter.consumeComplete(text);
         sendData({
           ...(extra?.status ? { status: extra.status } : {}),
@@ -2049,6 +2236,7 @@ export async function setupAndExecuteLanguageModelChain(
         });
         fullResponse = visible;
         tokensStreamed = visible.length;
+        followUpVisibleReleased = true;
       };
 
       // Buffer for detecting NO_SOURCES_USED marker at start of response
@@ -2056,6 +2244,37 @@ export async function setupAndExecuteLanguageModelChain(
       let tokenBuffer = "";
       let markerChecked = false;
       let _suppressSources = false; // Prefixed with _ to indicate intentionally unused (actual suppression via sendData)
+      const firstPassCleanupHold = streamFollowUp ? new FirstPassCleanupHold() : null;
+      let firstPassHoldActive = Boolean(firstPassCleanupHold);
+
+      const emitFirstPassVisible = (text: string) => {
+        if (!text) {
+          return;
+        }
+        if (!firstPassCleanupHold || !firstPassHoldActive) {
+          emitVisibleAnswerToken(text);
+          return;
+        }
+        const slice = firstPassCleanupHold.push(text);
+        if (slice) {
+          emitVisibleAnswerToken(slice);
+        }
+      };
+
+      const discardFirstPassHold = () => {
+        firstPassHoldActive = false;
+      };
+
+      const finishFirstPassHold = () => {
+        if (!firstPassCleanupHold || !firstPassHoldActive) {
+          return;
+        }
+        firstPassHoldActive = false;
+        const slice = firstPassCleanupHold.finish();
+        if (slice) {
+          emitVisibleAnswerToken(slice);
+        }
+      };
 
       const chainPromise = chain.invoke(
         {
@@ -2093,7 +2312,7 @@ export async function setupAndExecuteLanguageModelChain(
 
                     // Now flush the buffer
                     if (tokenBuffer.length > 0) {
-                      emitVisibleAnswerToken(tokenBuffer);
+                      emitFirstPassVisible(tokenBuffer);
                     }
                     tokenBuffer = "";
                   }
@@ -2101,7 +2320,7 @@ export async function setupAndExecuteLanguageModelChain(
                 }
 
                 // Normal token streaming (after marker check)
-                emitVisibleAnswerToken(token);
+                emitFirstPassVisible(token);
               },
               async handleToolStart(tool: any, input: string) {
                 streamingDeadline.touchStreamingActivity();
@@ -2140,11 +2359,22 @@ export async function setupAndExecuteLanguageModelChain(
       const retrievalToolsEnabled = shouldBindRetrievalTools(siteConfig, modelName, isAnthropicModel);
       // Plain-text "I'll search…" with no tool_calls never entered this loop, so the leak became the answer.
       // Strip a glued narration prefix first so a real answer is not treated as incomplete.
-      const firstPassWithoutNarration = stripLeadingRetrievalNarration(fullResponse);
+      // Flag-on first-pass tokens sit in the cleanup hold until narration and attribution
+      // lines are stable. Classify from that raw text, not from the still-empty emit buffer.
+      const firstPassRawForClass =
+        firstPassCleanupHold && firstPassCleanupHold.rawText()
+          ? firstPassCleanupHold.rawText()
+          : fullResponse;
+      const firstPassWithoutNarration = stripLeadingRetrievalNarration(firstPassRawForClass);
       const firstPassIsSearchNarration =
         retrievalToolsEnabled &&
         (isIncompleteRetrievalAnswer(firstPassWithoutNarration) ||
-          isStrippedRemainderTooThin(fullResponse, firstPassWithoutNarration));
+          isStrippedRemainderTooThin(firstPassRawForClass, firstPassWithoutNarration));
+      if (pendingToolCalls.length > 0 || firstPassIsSearchNarration) {
+        discardFirstPassHold();
+      } else {
+        finishFirstPassHold();
+      }
       let retrievalRoundHappened = false;
       if (pendingToolCalls.length > 0 || firstPassIsSearchNarration) {
         markSpanStart(timingMetrics, "retrievalTool");
@@ -2179,6 +2409,12 @@ export async function setupAndExecuteLanguageModelChain(
         let retrievalAnswerForced = false;
         let retrievalFetchFailed = false;
         let retrievalRoundLimitHit = false;
+        /** True after the retrieval round sends retrieving_more_sources. */
+        let retrievalStatusSent = false;
+        /** True after a forced-turn gate releases answer text. */
+        let forcedAnswerStreamReleased = false;
+        /** Last retrieval follow-up buffer. Stream mode uses this at the full-hold end. */
+        let lastRetrievalFollowUpBuffer = "";
         const quoteRoleSiteId = siteConfig?.siteId || process.env.SITE_ID || "";
         const restatedQuestionForTools =
           typeof result.question === "string" && result.question.trim()
@@ -2224,7 +2460,11 @@ export async function setupAndExecuteLanguageModelChain(
             fetchedAdditionalSources: retrievalIterations > 0,
           });
           const visible = techniqueRefusalFilter.consumeComplete(finalized.text);
-          if (visible === fullResponse) {
+          if (streamFollowUp && followUpVisibleReleased) {
+            // Z2: do not replace text that the client already received.
+            return fullResponse;
+          }
+          if (visible === fullResponse && !(streamFollowUp && visible)) {
             return visible;
           }
           if (finalized.usedFallback) {
@@ -2236,6 +2476,11 @@ export async function setupAndExecuteLanguageModelChain(
           firstTokenTime = firstTokenTime ?? Date.now();
           firstByteTime = firstByteTime ?? Date.now();
           streamingDeadline.touchStreamingActivity();
+          if (streamFollowUp) {
+            // Status already went out at the start of the retrieval round.
+            replaceVisibleAnswer(visible);
+            return visible;
+          }
           replaceVisibleAnswer(visible, { status: "retrieving_more_sources" });
           return visible;
         };
@@ -2245,7 +2490,14 @@ export async function setupAndExecuteLanguageModelChain(
           console.warn(`⚠️ Forcing retrieval answer-only turn (${reason})`);
           retrievalAnswerForced = true;
           tokenBuffer = "";
-          sendData({ status: "retrieving_more_sources" });
+          const keepVisibleAnswer =
+            streamFollowUp &&
+            followUpVisibleReleased &&
+            (forcedAnswerStreamReleased || retrievalRoundHappened);
+          if (!(streamFollowUp && (retrievalStatusSent || keepVisibleAnswer))) {
+            sendData({ status: "retrieving_more_sources" });
+            retrievalStatusSent = true;
+          }
           const siteTemplate = await getFullTemplate(siteConfig?.siteId || "ananda-public");
           const activeFiltersSummary = appendQuoteRoleGuidance(
             buildActiveFiltersSummaryForGeneration(
@@ -2271,11 +2523,14 @@ export async function setupAndExecuteLanguageModelChain(
             ...(serviceTier ? { serviceTier } : {}),
           });
           answerModelUsed = modelName;
-          techniqueRefusalFilter.reset();
-          fullResponse = "";
-          tokensStreamed = 0;
-          firstTokenTime = null;
-          firstByteTime = null;
+          if (!keepVisibleAnswer) {
+            techniqueRefusalFilter.reset();
+            fullResponse = "";
+            tokensStreamed = 0;
+            followUpVisibleReleased = false;
+            firstTokenTime = null;
+            firstByteTime = null;
+          }
           if (timingMetrics) {
             timingMetrics.answerModelStart = Date.now();
           }
@@ -2287,39 +2542,91 @@ export async function setupAndExecuteLanguageModelChain(
           ];
           let recoveryResponse: any = null;
           let recoveryBuffered = "";
-          recoveryResponse = await streamHedgedAnswer(
-            answerOnlyModel as unknown as {
-              stream: (
-                messages: unknown,
-                options?: { signal?: AbortSignal }
-              ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
-            },
-            recoveryMessages,
-            timingMetrics,
-            async (chunk) => {
-              const text = extractStreamedTextDelta(chunk);
-              if (text) {
-                recoveryBuffered += text;
+          const forcedGate = streamFollowUp
+            ? new FollowUpStreamGate(namesFromToolDefinitions([...geoTools, ...RETRIEVAL_TOOL_DEFINITIONS]))
+            : null;
+          const emitForcedSlice = (text: string) => {
+            if (!text) {
+              return;
+            }
+            recoveryBuffered += text;
+            if (forcedGate) {
+              const slice = forcedGate.push(text);
+              if (slice) {
+                emitVisibleAnswerToken(slice);
               }
             }
-          );
-          if (!recoveryResponse) {
+          };
+          let forcedStreamFailedAfterRelease = false;
+          try {
+            recoveryResponse = await streamHedgedAnswer(
+              answerOnlyModel as unknown as {
+                stream: (
+                  messages: unknown,
+                  options?: { signal?: AbortSignal }
+                ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
+              },
+              recoveryMessages,
+              timingMetrics,
+              async (chunk) => {
+                const text = extractStreamedTextDelta(chunk);
+                if (!text) {
+                  return;
+                }
+                if (forcedGate) {
+                  emitForcedSlice(text);
+                } else {
+                  recoveryBuffered += text;
+                }
+              }
+            );
+          } catch (error) {
+            if (!forcedGate?.hasReleased()) {
+              throw error;
+            }
+            forcedStreamFailedAfterRelease = true;
+            console.warn("⚠️ Forced answer stream error after prefix release. Keep the sent text.");
+          }
+          if (!recoveryResponse && !forcedStreamFailedAfterRelease) {
             recoveryResponse = await answerOnlyModel.invoke(recoveryMessages);
             const fallbackText =
               typeof recoveryResponse?.content === "string"
                 ? recoveryResponse.content
                 : extractStreamedTextDelta(recoveryResponse);
             if (fallbackText && !recoveryBuffered) {
-              recoveryBuffered = fallbackText;
+              if (forcedGate) {
+                emitForcedSlice(fallbackText);
+              } else {
+                recoveryBuffered = fallbackText;
+              }
             }
           }
-          // Never stream a leaked tool call. emitGuardedRetrievalAnswer replaces leftovers.
-          const visibleRecovery = techniqueRefusalFilter.consumeComplete(recoveryBuffered);
-          if (visibleRecovery && !isIncompleteRetrievalAnswer(visibleRecovery)) {
-            emitVisibleAnswerToken(visibleRecovery);
+          if (forcedGate) {
+            const end = forcedGate.finish();
+            if (end.emit) {
+              emitVisibleAnswerToken(end.emit);
+            }
+            if (end.leakStopped && forcedGate.hasReleased()) {
+              emitVisibleAnswerToken(`\n\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+            }
+            if (end.usedFullHoldEnd) {
+              // Do not emit yet. emitGuardedRetrievalAnswer sends the finalized text once.
+              const visibleRecovery = techniqueRefusalFilter.consumeComplete(recoveryBuffered);
+              fullResponse = visibleRecovery;
+              tokensStreamed = visibleRecovery.length;
+            }
+            if (forcedGate.hasReleased()) {
+              forcedAnswerStreamReleased = true;
+            }
           } else {
-            fullResponse = visibleRecovery;
-            tokensStreamed = visibleRecovery.length;
+            // Never stream a leaked tool call. emitGuardedRetrievalAnswer replaces leftovers.
+            const visibleRecovery = techniqueRefusalFilter.consumeComplete(recoveryBuffered);
+            if (visibleRecovery && !isIncompleteRetrievalAnswer(visibleRecovery)) {
+              emitVisibleAnswerToken(visibleRecovery);
+            } else {
+              fullResponse = visibleRecovery;
+              tokensStreamed = visibleRecovery.length;
+            }
           }
           currentResponse = recoveryResponse;
           result.answer = recoveryResponse;
@@ -2329,6 +2636,9 @@ export async function setupAndExecuteLanguageModelChain(
         /** One extra answer-only turn when the first forced retry is still thin. No third pass. */
         const forceRetrievalAnswerOnly = async (reason: string) => {
           await runForcedAnswerOnlyTurn(reason);
+          if (streamFollowUp && followUpVisibleReleased) {
+            return;
+          }
           const stripped = stripLeadingRetrievalNarration(fullResponse);
           if (isIncompleteRetrievalAnswer(stripped) || isForcedRetryAnswerTooThin(stripped)) {
             await runForcedAnswerOnlyTurn(`${reason}; thin first retry`);
@@ -2382,6 +2692,7 @@ export async function setupAndExecuteLanguageModelChain(
               retrievalIterations++;
               retrievalRoundHappened = true;
               sendData({ status: "retrieving_more_sources" });
+              retrievalStatusSent = true;
             } else if (iteration >= maxGeoIterations) {
               console.warn(`⚠️ Tool execution loop reached max iterations (${maxGeoIterations})`);
               break;
@@ -2463,17 +2774,16 @@ export async function setupAndExecuteLanguageModelChain(
             );
             allToolMessages.push(...toolMessages);
 
+            // Follow-up answer turn after tools run. Do not bind get_user_location again.
             // Geo: no RAG sources (centers only). Retrieval: merge tool docs into context and answer.
-            const anthropicGeoOverride = !isRetrievalRound && isAnthropicModel(modelName);
-            const finalAnswerModelName = anthropicGeoOverride ? GEO_FAST_MODEL : modelName;
             let nextModel = getChatModel({
-              temperature: anthropicGeoOverride ? 0.3 : temperature,
-              model: finalAnswerModelName,
+              temperature,
+              model: modelName,
               streaming: true,
               ...(effectivePromptCacheKey ? { promptCacheKey: effectivePromptCacheKey } : {}),
-              ...(serviceTier && !anthropicGeoOverride ? { serviceTier } : {}),
+              ...(serviceTier ? { serviceTier } : {}),
             });
-            answerModelUsed = finalAnswerModelName;
+            answerModelUsed = modelName;
 
             // Only allow another retrieval tool round when the last round returned nothing usable,
             // or when complete_list still needs a full-list search.
@@ -2514,8 +2824,6 @@ export async function setupAndExecuteLanguageModelChain(
               });
               systemPrompt = reinvoke.system;
               humanPrompt = reinvoke.human;
-            } else if (anthropicGeoOverride) {
-              systemPrompt = GEO_ANSWER_SYSTEM_PROMPT;
             } else if (isCachePromptLayoutEnabled()) {
               systemPrompt = stripVariablePromptPlaceholders(siteTemplate);
             } else {
@@ -2538,6 +2846,7 @@ export async function setupAndExecuteLanguageModelChain(
               techniqueRefusalFilter.reset();
               fullResponse = "";
               tokensStreamed = 0;
+              followUpVisibleReleased = false;
               firstTokenTime = null;
               firstByteTime = null;
               tokenBuffer = "";
@@ -2561,29 +2870,49 @@ export async function setupAndExecuteLanguageModelChain(
 
             // Buffer every retrieval follow-up stream so leaked tool text never hits the client.
             const bufferRetrievalFollowUp = isRetrievalRound;
+            // Stream only when the flag is on and this follow-up has no tools bound.
+            const enableFollowUpStream = streamFollowUp && isRetrievalRound && !allowMoreRetrievalTools;
+            const followUpGate = enableFollowUpStream
+              ? new FollowUpStreamGate(namesFromToolDefinitions([...geoTools, ...RETRIEVAL_TOOL_DEFINITIONS]))
+              : null;
 
             let toolResponse: any = null;
             let bufferedAnswer = "";
-            toolResponse = await streamHedgedAnswer(
-              nextModel as unknown as {
-                stream: (messages: unknown, options?: { signal?: AbortSignal }) => AsyncIterable<unknown>;
-              },
-              messages,
-              timingMetrics,
-              async (chunk) => {
-                const text = extractStreamedTextDelta(chunk);
-                if (!text) {
-                  return;
+            let followUpStreamFailedAfterRelease = false;
+            try {
+              toolResponse = await streamHedgedAnswer(
+                nextModel as unknown as {
+                  stream: (messages: unknown, options?: { signal?: AbortSignal }) => AsyncIterable<unknown>;
+                },
+                messages,
+                timingMetrics,
+                async (chunk) => {
+                  const text = extractStreamedTextDelta(chunk);
+                  if (!text) {
+                    return;
+                  }
+                  if (bufferRetrievalFollowUp) {
+                    bufferedAnswer += text;
+                    if (followUpGate) {
+                      const slice = followUpGate.push(text);
+                      if (slice) {
+                        emitVisibleAnswerToken(slice);
+                      }
+                    }
+                    return;
+                  }
+                  emitVisibleAnswerToken(text);
                 }
-                if (bufferRetrievalFollowUp) {
-                  bufferedAnswer += text;
-                  return;
-                }
-                emitVisibleAnswerToken(text);
+              );
+            } catch (error) {
+              if (!followUpGate?.hasReleased()) {
+                throw error;
               }
-            );
+              followUpStreamFailedAfterRelease = true;
+              console.warn("⚠️ Follow-up stream error after prefix release. Keep the sent text.");
+            }
 
-            if (!toolResponse) {
+            if (!toolResponse && !followUpStreamFailedAfterRelease) {
               toolResponse = await nextModel.invoke(messages);
               const fallbackText =
                 typeof toolResponse?.content === "string"
@@ -2593,6 +2922,12 @@ export async function setupAndExecuteLanguageModelChain(
                 if (bufferRetrievalFollowUp) {
                   if (!bufferedAnswer) {
                     bufferedAnswer = fallbackText;
+                    if (followUpGate) {
+                      const slice = followUpGate.push(fallbackText);
+                      if (slice) {
+                        emitVisibleAnswerToken(slice);
+                      }
+                    }
                   }
                 } else if (!fullResponse) {
                   emitVisibleAnswerToken(fallbackText);
@@ -2602,30 +2937,71 @@ export async function setupAndExecuteLanguageModelChain(
 
             currentResponse = toolResponse;
             pendingToolCalls = extractGeoToolCalls(currentResponse);
+            lastRetrievalFollowUpBuffer = bufferedAnswer;
 
             if (bufferRetrievalFollowUp) {
               const hasFurtherRetrievalCalls = pendingToolCalls.some((call) => isRetrievalToolName(call.name));
+              if (followUpGate?.hasReleased() && hasFurtherRetrievalCalls) {
+                const end = followUpGate.finish();
+                if (end.emit) {
+                  emitVisibleAnswerToken(end.emit);
+                }
+                if (end.leakStopped) {
+                  emitVisibleAnswerToken(`\n\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+                }
+                pendingToolCalls = [];
+                break;
+              }
               if (hasFurtherRetrievalCalls && allowMoreRetrievalTools) {
                 continue;
               }
-              const usableAnswer = stripLeadingRetrievalNarration(bufferedAnswer);
-              if (
-                hasFurtherRetrievalCalls ||
-                isIncompleteRetrievalAnswer(usableAnswer) ||
-                isForcedRetryAnswerTooThin(usableAnswer)
-              ) {
-                console.warn(
-                  `⚠️ Discarding incomplete post-retrieval answer (${bufferedAnswer.length} chars); forcing answer-only recovery`
-                );
-                await forceRetrievalAnswerOnly(
-                  hasFurtherRetrievalCalls
-                    ? "answer-only turn still requested tools"
-                    : "incomplete/leaked tool answer after expansion"
-                );
-                break;
-              }
-              if (usableAnswer) {
-                emitVisibleAnswerToken(usableAnswer);
+              if (followUpGate) {
+                const end = followUpGate.finish();
+                if (end.emit) {
+                  emitVisibleAnswerToken(end.emit);
+                }
+                if (end.leakStopped && followUpGate.hasReleased()) {
+                  emitVisibleAnswerToken(`\n\n${RETRIEVAL_INCOMPLETE_AFTER_FETCH_USER_MESSAGE}`);
+                }
+                if (end.usedFullHoldEnd) {
+                  const usableAnswer = stripLeadingRetrievalNarration(bufferedAnswer);
+                  if (
+                    hasFurtherRetrievalCalls ||
+                    isIncompleteRetrievalAnswer(usableAnswer) ||
+                    isForcedRetryAnswerTooThin(usableAnswer)
+                  ) {
+                    console.warn(
+                      `⚠️ Discarding incomplete post-retrieval answer (${bufferedAnswer.length} chars). Forcing answer-only recovery.`
+                    );
+                    await forceRetrievalAnswerOnly(
+                      hasFurtherRetrievalCalls
+                        ? "answer-only turn still requested tools"
+                        : "incomplete/leaked tool answer after expansion"
+                    );
+                    break;
+                  }
+                  // Do not emit here. emitGuardedRetrievalAnswer sends the finalized text once.
+                }
+              } else {
+                const usableAnswer = stripLeadingRetrievalNarration(bufferedAnswer);
+                if (
+                  hasFurtherRetrievalCalls ||
+                  isIncompleteRetrievalAnswer(usableAnswer) ||
+                  isForcedRetryAnswerTooThin(usableAnswer)
+                ) {
+                  console.warn(
+                    `⚠️ Discarding incomplete post-retrieval answer (${bufferedAnswer.length} chars). Forcing answer-only recovery.`
+                  );
+                  await forceRetrievalAnswerOnly(
+                    hasFurtherRetrievalCalls
+                      ? "answer-only turn still requested tools"
+                      : "incomplete/leaked tool answer after expansion"
+                  );
+                  break;
+                }
+                if (usableAnswer) {
+                  emitVisibleAnswerToken(usableAnswer);
+                }
               }
             }
 
@@ -2633,17 +3009,25 @@ export async function setupAndExecuteLanguageModelChain(
           }
 
           // Safety net: empty answer or leaked tool JSON / search narration after retrieval rounds.
+          const pendingFollowUp =
+            streamFollowUp && !followUpVisibleReleased
+              ? stripLeadingRetrievalNarration(lastRetrievalFollowUpBuffer || fullResponse)
+              : fullResponse;
           if (
             retrievalIterations > 0 &&
             !retrievalAnswerForced &&
-            (isIncompleteRetrievalAnswer(fullResponse) || isForcedRetryAnswerTooThin(fullResponse))
+            (isIncompleteRetrievalAnswer(pendingFollowUp) || isForcedRetryAnswerTooThin(pendingFollowUp))
           ) {
             await forceRetrievalAnswerOnly(
-              fullResponse.trim() ? "loop ended with incomplete retrieval answer" : "loop ended with empty answer"
+              pendingFollowUp.trim() ? "loop ended with incomplete retrieval answer" : "loop ended with empty answer"
             );
           }
 
-          emitGuardedRetrievalAnswer(fullResponse);
+          emitGuardedRetrievalAnswer(
+            streamFollowUp && !followUpVisibleReleased
+              ? lastRetrievalFollowUpBuffer || fullResponse
+              : fullResponse
+          );
 
           result.answer = currentResponse;
           console.log(`✅ Tool execution loop completed after ${iteration} iterations`);
@@ -2705,46 +3089,51 @@ export async function setupAndExecuteLanguageModelChain(
           console.log("🔇 Sources suppressed - AI indicated answer came from system prompt only");
         }
         if (tokenBuffer.length > 0) {
-          emitVisibleAnswerToken(tokenBuffer);
+          emitFirstPassVisible(tokenBuffer);
         }
         tokenBuffer = "";
         markerChecked = true;
       }
+      finishFirstPassHold();
 
       flushTechniqueRefusalHoldback();
 
       // Drop pre-tool / mid-tool status sentences so they are not shown or saved.
       // If the leftover text is still only narration, replace it. Do not save it.
-      const cleanedAnswer = stripLeadingRetrievalNarration(fullResponse);
-      const strippedThenThin = isStrippedRemainderTooThin(fullResponse, cleanedAnswer);
-      if (cleanedAnswer !== fullResponse && cleanedAnswer.trim()) {
-        const finalized = finalizeRetrievalUserAnswer({
-          answerText: fullResponse,
-          afterRetrievalAttempt:
-            retrievalRoundHappened &&
-            (isIncompleteRetrievalAnswer(cleanedAnswer) || strippedThenThin),
-          fetchedAdditionalSources: retrievalRoundHappened,
-        });
-        replaceVisibleAnswer(finalized.text, { status: "retrieving_more_sources" });
-      } else if (
-        retrievalToolsEnabled &&
-        retrievalRoundHappened &&
-        isIncompleteRetrievalAnswer(fullResponse)
-      ) {
-        const finalized = finalizeRetrievalUserAnswer({
-          answerText: fullResponse,
-          afterRetrievalAttempt: true,
-          fetchedAdditionalSources: true,
-        });
-        if (finalized.usedFallback) {
-          sendData({ status: "retrieving_more_sources" });
-          replaceVisibleAnswer(finalized.text);
+      // Stream mode: never replace after a follow-up token was sent (Z2).
+      const skipFollowUpReplace = streamFollowUp && followUpVisibleReleased;
+      if (!skipFollowUpReplace) {
+        const cleanedAnswer = stripLeadingRetrievalNarration(fullResponse);
+        const strippedThenThin = isStrippedRemainderTooThin(fullResponse, cleanedAnswer);
+        if (cleanedAnswer !== fullResponse && cleanedAnswer.trim()) {
+          const finalized = finalizeRetrievalUserAnswer({
+            answerText: fullResponse,
+            afterRetrievalAttempt:
+              retrievalRoundHappened &&
+              (isIncompleteRetrievalAnswer(cleanedAnswer) || strippedThenThin),
+            fetchedAdditionalSources: retrievalRoundHappened,
+          });
+          replaceVisibleAnswer(finalized.text, { status: "retrieving_more_sources" });
+        } else if (
+          retrievalToolsEnabled &&
+          retrievalRoundHappened &&
+          isIncompleteRetrievalAnswer(fullResponse)
+        ) {
+          const finalized = finalizeRetrievalUserAnswer({
+            answerText: fullResponse,
+            afterRetrievalAttempt: true,
+            fetchedAdditionalSources: true,
+          });
+          if (finalized.usedFallback) {
+            sendData({ status: "retrieving_more_sources" });
+            replaceVisibleAnswer(finalized.text);
+          }
         }
-      }
 
-      const withoutQuotedTitles = stripQuotedTitlesFromAttributionLines(fullResponse);
-      if (withoutQuotedTitles !== fullResponse) {
-        replaceVisibleAnswer(withoutQuotedTitles, { status: "retrieving_more_sources" });
+        const withoutQuotedTitles = stripQuotedTitlesFromAttributionLines(fullResponse);
+        if (withoutQuotedTitles !== fullResponse) {
+          replaceVisibleAnswer(withoutQuotedTitles, { status: "retrieving_more_sources" });
+        }
       }
 
       // Use the streamed fullResponse as the authoritative answer since it's what was sent to the frontend
@@ -2796,7 +3185,7 @@ export async function setupAndExecuteLanguageModelChain(
         finalDocs: result.sourceDocuments,
         restatedQuestion: result.question,
         suggestionsPromise,
-        model: answerModelUsed, // Actual execution model (may be GEO_FAST_MODEL for Anthropic geo)
+        model: answerModelUsed,
         temperature: temperature, // Return the temperature used
         isLocationQuery,
       };
@@ -2807,6 +3196,6 @@ export async function setupAndExecuteLanguageModelChain(
       console.error("Operation failed after streaming began. Cannot retry without corrupting response.");
       sendData({ error: "The response stalled before finishing. Please try again." });
     }
-    throw error;
+    throw attachLlmCallModel(error, answerModelUsed);
   }
 }

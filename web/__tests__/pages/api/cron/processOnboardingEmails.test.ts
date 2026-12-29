@@ -111,6 +111,8 @@ describe("/api/cron/processOnboardingEmails", () => {
     mockLoadSiteConfig.mockResolvedValue({
       siteId: "ananda",
       name: "Ananda",
+      requireLogin: true,
+      enableOnboardingEmails: true,
     } as any);
 
     mockLoadOnboardingTemplate.mockResolvedValue({
@@ -130,6 +132,55 @@ describe("/api/cron/processOnboardingEmails", () => {
 
   afterEach(() => {
     process.env = originalEnv;
+  });
+
+  describe("Site flags", () => {
+    it("sends nothing when enableOnboardingEmails is false", async () => {
+      mockLoadSiteConfig.mockResolvedValue({
+        siteId: "test-site",
+        name: "Test Site",
+        requireLogin: true,
+        enableOnboardingEmails: false,
+      } as any);
+
+      const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+        method: "POST",
+      });
+
+      await handler(req, res);
+
+      expect(res.statusCode).toBe(200);
+      expect(res._getJSONData()).toMatchObject({ processed: 0, sent: 0, errors: 0 });
+      expect(mockFirestoreQueryGet).not.toHaveBeenCalled();
+      expect(mockSendOnboardingEmail).not.toHaveBeenCalled();
+    });
+
+    it("sends when enableOnboardingEmails is true", async () => {
+      const mockUserDoc = {
+        id: "user@example.com",
+        data: () => ({
+          inviteStatus: "accepted",
+          onboardingCompleted: false,
+        }),
+        ref: { id: "user@example.com" },
+      };
+
+      mockFirestoreQueryGet.mockResolvedValue({
+        empty: false,
+        docs: [mockUserDoc],
+      } as any);
+      mockIsSubscribedToCategory.mockReturnValue(true);
+      mockSendOnboardingEmail.mockResolvedValue(true);
+
+      const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+        method: "POST",
+      });
+
+      await handler(req, res);
+
+      expect(mockSendOnboardingEmail).toHaveBeenCalled();
+      expect(res._getJSONData().sent).toBeGreaterThan(0);
+    });
   });
 
   describe("Method Validation", () => {

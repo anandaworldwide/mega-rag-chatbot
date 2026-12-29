@@ -8,12 +8,14 @@ import { fetchWithAuth } from "@/utils/client/tokenManager";
 import { loadSiteConfig } from "@/utils/server/loadSiteConfig";
 import type { GetServerSidePropsContext } from "next";
 
+const mockRouterQuery: Record<string, string | string[] | undefined> = {};
+
 jest.mock("next/router", () => ({
   useRouter: () => ({
     push: jest.fn(),
     replace: jest.fn(),
     isReady: true,
-    query: {},
+    query: mockRouterQuery,
     pathname: "/login",
   }),
 }));
@@ -126,6 +128,12 @@ const mockSiteConfig: SiteConfig = {
 };
 
 describe("Login page Voice Control accessibility", () => {
+  beforeEach(() => {
+    Object.keys(mockRouterQuery).forEach((key) => {
+      delete mockRouterQuery[key];
+    });
+  });
+
   it("exposes a named email field that Voice Control can target", () => {
     render(<Login siteConfig={mockSiteConfig} contactEmail="support@example.com" />);
 
@@ -147,8 +155,32 @@ describe("Login page Voice Control accessibility", () => {
   });
 });
 
+describe("Login page email query prefill", () => {
+  beforeEach(() => {
+    Object.keys(mockRouterQuery).forEach((key) => {
+      delete mockRouterQuery[key];
+    });
+    jest.mocked(fetchWithAuth).mockReset();
+  });
+
+  it("prefills a valid email from the query string", () => {
+    mockRouterQuery.email = "user@example.com";
+    render(<Login siteConfig={mockSiteConfig} contactEmail="support@example.com" />);
+    expect(screen.getByRole("textbox", { name: "Email Address" })).toHaveValue("user@example.com");
+  });
+
+  it("does not prefill an unsafe email query value", () => {
+    mockRouterQuery.email = "not-an-email";
+    render(<Login siteConfig={mockSiteConfig} contactEmail="support@example.com" />);
+    expect(screen.getByRole("textbox", { name: "Email Address" })).toHaveValue("");
+  });
+});
+
 describe("Login page iOS/password-manager autofill", () => {
   beforeEach(() => {
+    Object.keys(mockRouterQuery).forEach((key) => {
+      delete mockRouterQuery[key];
+    });
     jest.mocked(fetchWithAuth).mockReset();
   });
 
@@ -185,6 +217,9 @@ describe("Login page iOS/password-manager autofill", () => {
 
 describe("Login page access-request form", () => {
   beforeEach(() => {
+    Object.keys(mockRouterQuery).forEach((key) => {
+      delete mockRouterQuery[key];
+    });
     jest.mocked(fetchWithAuth).mockReset();
   });
 
