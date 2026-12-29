@@ -12,7 +12,8 @@
  *
  * Idempotency: claim reminder N on the request doc in a Firestore transaction, send, then
  * persist nagCount. On send failure, release the claim so the next run can retry. A stale
- * claim older than PENDING_NAG_CLAIM_STALE_MS is treated as abandoned and can be reclaimed.
+ * claim older than PENDING_NAG_CLAIM_STALE_MS (longer than the daily vercel.json cron) is
+ * treated as abandoned and can be reclaimed.
  */
 
 import firebase from "firebase-admin";
@@ -29,7 +30,9 @@ import type { SiteConfig } from "@/types/siteConfig";
 export const DEFAULT_ACCESS_REQUEST_REMINDER_FIRST_DELAY_HOURS = 24;
 export const DEFAULT_ACCESS_REQUEST_REMINDER_SECOND_DELAY_HOURS = 72;
 export const DEFAULT_ACCESS_REQUEST_REMINDER_MAX_COUNT = 2;
-export const PENDING_NAG_CLAIM_STALE_MS = 10 * 60 * 1000;
+/** Longer than the daily `/api/cron/nagPendingAccessRequests` schedule in vercel.json. */
+export const PENDING_NAG_CLAIM_STALE_MS = 25 * 60 * 60 * 1000;
+export const PENDING_NAG_SUCCESS_WRITE_ATTEMPTS = 3;
 
 export interface AccessRequestReminderConfig {
   firstDelayHours: number;
@@ -312,7 +315,7 @@ export async function sendPendingAccessRequestNagEmail(options: {
   if (options.knowsAdmin === true) {
     message += `\n\nThe requester indicated that you know them.`;
   } else if (options.knowsAdmin === false) {
-    message += `\n\n⚠️ Note: The requester indicated that you may not know them personally.`;
+    message += `\n\n⚠️ Note: The requester indicated that they do not know you personally.`;
   }
 
   if (options.nearestCenter) {

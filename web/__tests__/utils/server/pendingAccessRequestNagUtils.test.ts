@@ -150,6 +150,10 @@ describe("getDueReminderNumber", () => {
     ).toBeNull();
   });
 
+  it("keeps the claim lease longer than the daily cron interval", () => {
+    expect(PENDING_NAG_CLAIM_STALE_MS).toBeGreaterThan(24 * 60 * 60 * 1000);
+  });
+
   it("reclaims a stale in-flight claim", () => {
     expect(
       getDueReminderNumber({
@@ -273,6 +277,27 @@ describe("sendPendingAccessRequestNagEmail", () => {
     expect(text).toContain("This is the final reminder");
     expect(text).toContain("The assigned admin is no longer an approver.");
     expect(text).toContain("Superusers for this site receive this email.");
+  });
+
+  it("states that the requester does not know the admin without hedge words", async () => {
+    await sendPendingAccessRequestNagEmail({
+      requesterEmail: "user@example.com",
+      requesterName: "Test User",
+      adminEmail: "admin@example.com",
+      adminName: "Admin Person",
+      requestId: "req_4",
+      daysPending: 1,
+      reminderNumber: 1,
+      toEmails: ["admin@example.com"],
+      ccEmails: [],
+      adminIsApprover: true,
+      knowsAdmin: false,
+    });
+
+    const params = mockSendOutbound.mock.calls[0][0] as any;
+    const text = params.Message.Body.Text.Data as string;
+    expect(text).toContain("The requester indicated that they do not know you personally.");
+    expect(text).not.toMatch(/\bmay\b|\bmight\b|\bcould\b|\bwould\b/i);
   });
 });
 

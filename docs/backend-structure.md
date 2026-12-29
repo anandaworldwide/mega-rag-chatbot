@@ -331,8 +331,9 @@ API endpoints are defined in `pages/api/` and `app/api/`. Most endpoints are pro
     assigned admin. Reminder 2 (default 72 hours after the request) goes to the assigned admin and copies site
     superusers. If the assigned admin is no longer an approver, reminder 2 goes to superusers only. The job claims
     reminder N on the request document, sends the email, then writes `nagCount` / `lastNaggedAt`. A failed send
-    releases the claim so the next run can retry. Existing `nagCount` is reminder history. After `maxCount`
-    (default 2) the job stops.
+    releases the claim so the next run can retry. A failed success write retries a few times. The claim lease is
+    longer than the daily cron so a later run does not resend. Existing `nagCount` is reminder history. After
+    `maxCount` (default 2) the job stops.
 
 **Middleware:**
 

@@ -314,4 +314,35 @@ describe("/api/cron/nagPendingAccessRequests", () => {
     expect(res2._getJSONData()).toMatchObject({ sent: 1, errors: 0 });
     expect(liveDoc.nagCount).toBe(1);
   });
+
+  it("retries a failed success write after send and does not send again", async () => {
+    mockFirestoreQueryGet.mockResolvedValue({ docs: [pendingDoc()] } as any);
+    mockFirestoreSet.mockImplementation(async (_ref: any, data: any) => {
+      if (Object.prototype.hasOwnProperty.call(data, "nagCount") && mockFirestoreSet.mock.calls.length === 1) {
+        throw new Error("success write failed");
+      }
+      applyUpdate(liveDoc, data);
+      return undefined as any;
+    });
+
+    const { req: req1, res: res1 } = createMocks({ method: "POST" });
+    await handler(req1 as any, res1 as any);
+
+    expect(res1._getJSONData()).toMatchObject({ sent: 1, errors: 0 });
+    expect(mockSendNag).toHaveBeenCalledTimes(1);
+    expect(liveDoc.nagCount).toBe(1);
+    expect(mockFirestoreSet.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+    mockFirestoreQueryGet.mockResolvedValue({ docs: [pendingDoc({ nagCount: 1 })] } as any);
+    mockFirestoreSet.mockImplementation(async (_ref: any, data: any) => {
+      applyUpdate(liveDoc, data);
+      return undefined as any;
+    });
+
+    const { req: req2, res: res2 } = createMocks({ method: "POST" });
+    await handler(req2 as any, res2 as any);
+
+    expect(res2._getJSONData()).toMatchObject({ sent: 0 });
+    expect(mockSendNag).toHaveBeenCalledTimes(1);
+  });
 });

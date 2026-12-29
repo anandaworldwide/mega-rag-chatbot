@@ -18,6 +18,7 @@ import { analyzeFirestoreError, notifyOpsOfIndexError } from "@/utils/server/fir
 import {
   claimAccessRequestReminder,
   getDueReminderNumber,
+  PENDING_NAG_SUCCESS_WRITE_ATTEMPTS,
   reminderReleaseFields,
   reminderSuccessFields,
   resolveAccessRequestReminderConfig,
@@ -168,12 +169,24 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           throw sendError;
         }
 
-        await firestoreSet(
-          doc.ref,
-          reminderSuccessFields(reminderNumber),
-          { merge: true },
-          "record pending access request reminder after send"
-        );
+        for (let attempt = 1; attempt <= PENDING_NAG_SUCCESS_WRITE_ATTEMPTS; attempt++) {
+          try {
+            await firestoreSet(
+              doc.ref,
+              reminderSuccessFields(reminderNumber),
+              { merge: true },
+              "record pending access request reminder after send"
+            );
+            break;
+          } catch (writeError) {
+            if (attempt >= PENDING_NAG_SUCCESS_WRITE_ATTEMPTS) {
+              throw writeError;
+            }
+            console.warn(
+              `Retry ${attempt}/${PENDING_NAG_SUCCESS_WRITE_ATTEMPTS} recording reminder ${reminderNumber} for ${requestId}`
+            );
+          }
+        }
 
         sent++;
         sentList.push({ requestId, adminEmail: data.adminEmail, daysPending, reminderNumber });
