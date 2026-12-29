@@ -34,7 +34,7 @@ export interface ConversationGroup {
   isStarred?: boolean; // Star state for this conversation
 }
 
-export function useChatHistory(limit: number = 20, enabled: boolean = true) {
+export function useChatHistory(limit: number = 20, enabled: boolean = true, enableStarring: boolean = true) {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [conversations, setConversations] = useState<ConversationGroup[]>([]);
@@ -281,7 +281,7 @@ export function useChatHistory(limit: number = 20, enabled: boolean = true) {
   // Fetch starred conversations with pagination
   const fetchStarredConversations = useCallback(
     async (loadMore: boolean = false) => {
-      if (!enabled) return;
+      if (!enabled || !enableStarring) return;
 
       try {
         setStarredLoading(true);
@@ -414,7 +414,7 @@ export function useChatHistory(limit: number = 20, enabled: boolean = true) {
         setStarredLoading(false);
       }
     },
-    [enabled, limit]
+    [enabled, enableStarring, limit]
   );
 
   const refetch = useCallback(() => fetchConversations(false), [fetchConversations]);
@@ -425,6 +425,7 @@ export function useChatHistory(limit: number = 20, enabled: boolean = true) {
   // Star/unstar conversation
   const starConversation = useCallback(
     async (convId: string) => {
+      if (!enableStarring) return;
       try {
         const response = await fetchWithAuth("/api/conversations/star", {
           method: "POST",
@@ -467,39 +468,43 @@ export function useChatHistory(limit: number = 20, enabled: boolean = true) {
         throw error;
       }
     },
-    [conversations]
+    [conversations, enableStarring]
   );
 
-  const unstarConversation = useCallback(async (convId: string) => {
-    try {
-      const response = await fetchWithAuth("/api/conversations/star", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          convId,
-          action: "unstar",
-        }),
-      });
+  const unstarConversation = useCallback(
+    async (convId: string) => {
+      if (!enableStarring) return;
+      try {
+        const response = await fetchWithAuth("/api/conversations/star", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            convId,
+            action: "unstar",
+          }),
+        });
 
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || "Failed to unstar conversation");
+        if (!response.ok) {
+          const errorData = await response.json();
+          throw new Error(errorData.error || "Failed to unstar conversation");
+        }
+
+        // Update local state
+        setConversations((prevConversations) =>
+          prevConversations.map((conv) => (conv.convId === convId ? { ...conv, isStarred: false } : conv))
+        );
+
+        // Remove from starred conversations
+        setStarredConversations((prev) => prev.filter((conv) => conv.convId !== convId));
+      } catch (error) {
+        console.error("Failed to unstar conversation:", error);
+        throw error;
       }
-
-      // Update local state
-      setConversations((prevConversations) =>
-        prevConversations.map((conv) => (conv.convId === convId ? { ...conv, isStarred: false } : conv))
-      );
-
-      // Remove from starred conversations
-      setStarredConversations((prev) => prev.filter((conv) => conv.convId !== convId));
-    } catch (error) {
-      console.error("Failed to unstar conversation:", error);
-      throw error;
-    }
-  }, []);
+    },
+    [enableStarring]
+  );
 
   return {
     loading,

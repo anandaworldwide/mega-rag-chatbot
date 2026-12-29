@@ -1,4 +1,5 @@
-// API: Validates login magic token and issues JWT session cookie for accepted users. Token remains valid until 1-hour expiry.
+// API: Validates login magic token and issues JWT session cookie for accepted users.
+// GET must not consume the token. POST consumes it after a successful match.
 import type { NextApiRequest, NextApiResponse } from "next";
 import firebase from "firebase-admin";
 import Cookies from "cookies";
@@ -19,7 +20,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (!db) return res.status(503).json({ error: "Database not available" });
 
   const { token, email } = req.body as { token?: string; email?: string };
-  if (!token || !email) return res.status(400).json({ error: "Missing token or email" });
+  if (!token || !email) {
+    return res.status(400).json({ error: "Missing token or email", errorCode: "MISSING_PARAMS" });
+  }
 
   const normalizedMagicEmail = email.trim().toLowerCase();
   const siteIdMagic = process.env.SITE_ID;
@@ -46,11 +49,20 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     if (data?.inviteStatus !== "accepted") return res.status(400).json({ error: "Account not activated" });
 
     const exp = (data?.loginTokenExpiresAt?.toMillis?.() ?? 0) as number;
-    if (!exp || Date.now() > exp) return res.status(400).json({ error: "Link expired" });
-    if (!data?.loginTokenHash) return res.status(400).json({ error: "Invalid token" });
+    if (!exp || Date.now() > exp) {
+      return res.status(400).json({ error: "Link expired", errorCode: "EXPIRED" });
+    }
+    if (!data?.loginTokenHash) {
+      return res.status(400).json({ error: "Link already used", errorCode: "USED" });
+    }
 
     const valid = await bcrypt.compare(token, data.loginTokenHash);
-    if (!valid) return res.status(400).json({ error: "Invalid token" });
+    if (!valid) {
+      return res.status(400).json({ error: "Link already used", errorCode: "USED" });
+    }
+
+    const jwtSecret = process.env.SECURE_TOKEN;
+    if (!jwtSecret) return res.status(500).json({ error: "JWT secret missing" });
 
     // Use proper HTTPS detection for secure cookies (same pattern as login.ts)
     const isSecure = req.headers["x-forwarded-proto"] === "https" || !isDevelopment();
@@ -76,10 +88,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           const existingAccountUuid =
             typeof current?.uuid === "string" && current.uuid.length === 36 ? (current.uuid as string) : undefined;
 
-          // Update login timestamp but keep token valid until expiry
+          // Consume the one-time token in the same write as lastLoginAt.
           const updateFields = {
             lastLoginAt: nowTs,
             updatedAt: nowTs,
+            loginTokenHash: firebase.firestore.FieldValue.delete(),
+            loginTokenExpiresAt: firebase.firestore.FieldValue.delete(),
           } as any;
 
           if (existingAccountUuid) {
@@ -114,8 +128,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }
     }
 
-    const jwtSecret = process.env.SECURE_TOKEN;
-    if (!jwtSecret) return res.status(500).json({ error: "JWT secret missing" });
     // Determine effective role for JWT: use explicit role field; default to "user"
     const effectiveRole = typeof (data as any)?.role === "string" ? (data as any).role : "user";
 
