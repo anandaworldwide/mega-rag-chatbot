@@ -107,7 +107,7 @@ describe("/api/admin/model-performance-digest", () => {
 
     expect(subject).toBe("Model performance TTFB 🔴 8.00s");
     expect(body).toContain("Excluded records: 2");
-    expect(body).toContain("TTFB mean: 🔴 [CRITICAL] 8.00s (n=3)");
+    expect(body).toContain("TTFB avg: 🔴 [CRITICAL] 8.00s (n=3)");
     expect(body).toContain("TTFB median: 3.00s");
     expect(body).toContain("TTFB p90: 20.00s");
     expect(body).toContain("Stalled answers (TTFB >= 20.00s): 1");
@@ -120,10 +120,7 @@ describe("/api/admin/model-performance-digest", () => {
 
   it("aggregates records and sends an ops alert", async () => {
     mockFirestoreQueryGet.mockResolvedValue(
-      snapshotOf([
-        sampleRecord,
-        { ...sampleRecord, timings: { ttfb: 7000, answerStreaming: 2000, totalSessionTime: 8000 } },
-      ])
+      snapshotOf([sampleRecord, { ...sampleRecord, timings: { ttfb: 7000, answerStreaming: 2000, totalSessionTime: 8000 } }])
     );
     const { req, res } = createMocks<NextApiRequest, NextApiResponse>({ method: "POST", body: {} });
     await handler(req, res);
@@ -138,21 +135,9 @@ describe("/api/admin/model-performance-digest", () => {
     mockFirestoreQueryGet.mockResolvedValue(
       snapshotOf([
         sampleRecord,
-        {
-          ...sampleRecord,
-          deploymentEnv: "production",
-          timings: { ttfb: 2000, answerStreaming: 1000, totalSessionTime: 4000 },
-        },
-        {
-          ...sampleRecord,
-          deploymentEnv: "preview",
-          timings: { ttfb: 9000, answerStreaming: 1000, totalSessionTime: 10000 },
-        },
-        {
-          ...sampleRecord,
-          experimentTag: "load-test",
-          timings: { ttfb: 25000, answerStreaming: 1000, totalSessionTime: 26000 },
-        },
+        { ...sampleRecord, deploymentEnv: "production", timings: { ttfb: 2000, answerStreaming: 1000, totalSessionTime: 4000 } },
+        { ...sampleRecord, deploymentEnv: "preview", timings: { ttfb: 9000, answerStreaming: 1000, totalSessionTime: 10000 } },
+        { ...sampleRecord, experimentTag: "load-test", timings: { ttfb: 25000, answerStreaming: 1000, totalSessionTime: 26000 } },
       ])
     );
     const { req, res } = createMocks<NextApiRequest, NextApiResponse>({ method: "POST", body: {} });

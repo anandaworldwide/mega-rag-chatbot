@@ -25,10 +25,10 @@ function formatNumber(value: number) {
 }
 
 function getTtfbStatus(ttfbMs: number): { emoji: string; label: "GOOD" | "WARNING" | "CRITICAL" } {
-  // TTFB values are in milliseconds.
-  // GOOD: mean TTFB below 4000ms (4 seconds).
-  // WARNING: mean TTFB at or above 4000ms.
-  // CRITICAL: mean TTFB at or above 6000ms.
+  // TTFB values are in milliseconds
+  // Green indicator: < 4000ms (4 seconds) - good performance
+  // Yellow indicator: >= 4000ms (4 seconds) - warning
+  // Red indicator: >= 6000ms (6 seconds) - critical
   if (ttfbMs >= 6000) {
     return { emoji: "🔴", label: "CRITICAL" };
   } else if (ttfbMs >= 4000) {
@@ -63,7 +63,7 @@ export function formatModelPerformanceDigestEmail({
     `- Total records: ${totals.totalRecords}`,
     `- Excluded records: ${totals.excludedRecords}`,
     `- Error records: ${totals.errorRecords}`,
-    `- TTFB mean: ${overallTtfbStatus.emoji} [${overallTtfbStatus.label}] ${formatSeconds(overallTtfb.mean)} (n=${overallTtfb.count})`,
+    `- TTFB avg: ${overallTtfbStatus.emoji} [${overallTtfbStatus.label}] ${formatSeconds(overallTtfb.mean)} (n=${overallTtfb.count})`,
     `- TTFB median: ${formatSeconds(overallTtfb.median)}`,
     `- TTFB p90: ${formatSeconds(overallTtfb.p90)}`,
     `- ${stalledLabel}: ${overallTtfb.stalledCount}`,
@@ -80,14 +80,14 @@ export function formatModelPerformanceDigestEmail({
             const ttfbStatus = getTtfbStatus(metrics.ttfbMs.mean);
             const lines = [
               `MODEL: ${summary.model} (n=${summary.count})`,
-              `- TTFB mean: ${ttfbStatus.emoji} [${ttfbStatus.label}] ${formatSeconds(metrics.ttfbMs.mean)} (stdev ${formatSeconds(metrics.ttfbMs.stdDev)}, n=${metrics.ttfbMs.count})`,
+              `- TTFB avg: ${ttfbStatus.emoji} [${ttfbStatus.label}] ${formatSeconds(metrics.ttfbMs.mean)} (stdev ${formatSeconds(metrics.ttfbMs.stdDev)}, n=${metrics.ttfbMs.count})`,
               `- TTFB median: ${formatSeconds(metrics.ttfbMs.median)}`,
               `- TTFB p90: ${formatSeconds(metrics.ttfbMs.p90)}`,
               `- ${stalledLabel}: ${metrics.ttfbMs.stalledCount}`,
-              `- Answer stream mean: ${formatSeconds(metrics.answerStreamingMs.mean)} (stdev ${formatSeconds(metrics.answerStreamingMs.stdDev)}, n=${metrics.answerStreamingMs.count})`,
-              `- Total session mean: ${formatSeconds(metrics.totalSessionMs.mean)} (stdev ${formatSeconds(metrics.totalSessionMs.stdDev)}, n=${metrics.totalSessionMs.count})`,
-              `- Tokens/sec mean: ${formatNumber(metrics.tokensPerSecond.mean)} (stdev ${formatNumber(metrics.tokensPerSecond.stdDev)}, n=${metrics.tokensPerSecond.count})`,
-              `- Total tokens mean: ${formatNumber(metrics.totalTokens.mean)} (stdev ${formatNumber(metrics.totalTokens.stdDev)}, n=${metrics.totalTokens.count})`,
+              `- Answer streaming avg: ${formatSeconds(metrics.answerStreamingMs.mean)} (stdev ${formatSeconds(metrics.answerStreamingMs.stdDev)}, n=${metrics.answerStreamingMs.count})`,
+              `- Total session avg: ${formatSeconds(metrics.totalSessionMs.mean)} (stdev ${formatSeconds(metrics.totalSessionMs.stdDev)}, n=${metrics.totalSessionMs.count})`,
+              `- Tokens/sec avg: ${formatNumber(metrics.tokensPerSecond.mean)} (stdev ${formatNumber(metrics.tokensPerSecond.stdDev)}, n=${metrics.tokensPerSecond.count})`,
+              `- Total tokens avg: ${formatNumber(metrics.totalTokens.mean)} (stdev ${formatNumber(metrics.totalTokens.stdDev)}, n=${metrics.totalTokens.count})`,
               ``,
             ];
             return lines.join("\n");
