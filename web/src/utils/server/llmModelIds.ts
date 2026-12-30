@@ -23,20 +23,12 @@ export function isOpenAiGpt6Model(model: string): boolean {
   return model.toLowerCase().startsWith("gpt-6");
 }
 
-/** USD per 1M tokens. Standard context under 200k tokens. */
-export type ModelTokenRatesUsdPerMillion = {
-  input: number;
-  cached: number;
-  output: number;
-};
-
 export type GrokModelCapabilities = {
   supportsReasoningEffort: boolean;
-  tokenRatesUsdPerMillion?: ModelTokenRatesUsdPerMillion;
 };
 
 /**
- * Grok request and cost data keyed by model id.
+ * Grok request data keyed by model id.
  * getChatModel reads supportsReasoningEffort for every Grok answer call.
  */
 export const GROK_MODEL_CAPABILITIES: Record<string, GrokModelCapabilities> = {
@@ -45,8 +37,6 @@ export const GROK_MODEL_CAPABILITIES: Record<string, GrokModelCapabilities> = {
   },
   "grok-4.20-0309-non-reasoning": {
     supportsReasoningEffort: false,
-    // Official xAI rates. Checked 2026-12-30 on docs.grok.com.
-    tokenRatesUsdPerMillion: { input: 1.25, cached: 0.2, output: 2.5 },
   },
 };
 
@@ -64,30 +54,6 @@ export function grokSupportsReasoningEffort(model: string): boolean {
     return false;
   }
   return true;
-}
-
-export function getModelTokenRatesUsdPerMillion(model: string): ModelTokenRatesUsdPerMillion | undefined {
-  return GROK_MODEL_CAPABILITIES[model.toLowerCase()]?.tokenRatesUsdPerMillion;
-}
-
-/**
- * Estimates USD cost from token counts and stored rates.
- * Returns null when the model has no rates.
- */
-export function estimateModelCostUsd(params: {
-  model: string;
-  promptTokens: number;
-  cachedTokens: number;
-  completionTokens: number;
-}): number | null {
-  const rates = getModelTokenRatesUsdPerMillion(params.model);
-  if (!rates) {
-    return null;
-  }
-  const cached = Math.max(0, Math.min(params.cachedTokens, params.promptTokens));
-  const uncached = Math.max(0, params.promptTokens - cached);
-  const usd = (uncached * rates.input + cached * rates.cached + params.completionTokens * rates.output) / 1_000_000;
-  return Math.round(usd * 1_000_000) / 1_000_000;
 }
 
 /**

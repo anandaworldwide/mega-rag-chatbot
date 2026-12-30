@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { OpenAIEmbeddings } from "@langchain/openai";
 import { PineconeStore } from "@langchain/pinecone";
 import type { Index, RecordMetadata } from "@pinecone-database/pinecone";
+import { isGrokModel } from "../src/utils/server/llmModelIds";
 import { loadSiteConfigSync } from "../src/utils/server/loadSiteConfig";
 import { getCachedPineconeIndex } from "../src/utils/server/pinecone-client";
 import { getPineconeIndexName } from "../src/utils/server/pinecone-config";
@@ -62,6 +63,8 @@ const CHAKRAS_QUESTION = "List all the chakras";
 const JAIRAM_QUESTION = "Who is Jairam?";
 const KRIYA_QUESTION = "What is Kriya Yoga?";
 const JAIRAM_LIBRARIES = ["Ananda Library", "Ananda Family Wiki"];
+/** Known Grok id for xAI key preflight when the site model is not Grok. */
+const XAI_PREFLIGHT_FALLBACK_MODEL = "grok-4.5";
 
 const CHAKRA_ALIASES: Record<string, string> = {
   muladhara: "root",
@@ -258,9 +261,14 @@ async function runOneQuestion(
   };
 }
 
+function xaiPreflightModel(answerModel: string): string {
+  return isGrokModel(answerModel) ? answerModel : XAI_PREFLIGHT_FALLBACK_MODEL;
+}
+
 async function preflightExternalKeys(answerModel: string): Promise<string[]> {
   const rejected: string[] = [];
   const xaiKey = process.env.XAI_API_KEY || "";
+  const xaiModel = xaiPreflightModel(answerModel);
   try {
     const xaiResponse = await fetch("https://api.x.ai/v1/chat/completions", {
       method: "POST",
@@ -269,7 +277,7 @@ async function preflightExternalKeys(answerModel: string): Promise<string[]> {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: answerModel,
+        model: xaiModel,
         messages: [{ role: "user", content: "Reply with the single word ok." }],
         max_tokens: 8,
       }),
