@@ -2,11 +2,16 @@ import * as fbadmin from "firebase-admin"
 import { db } from "@/services/firebase"
 import { firestoreAdd } from "@/utils/server/firestoreRetryUtils"
 import { getModelPerformanceCollectionName } from "@/utils/server/firestoreUtils"
+import { getDeploymentEnv, PRODUCTION_DEPLOYMENT_ENV } from "@/utils/env"
 import {
   buildRetrievalPerformanceFields,
   type RetrievalPerformanceLogFields,
   type RetrievalToolCallLog,
 } from "@/utils/server/retrievalToolCallLog"
+
+export const STALLED_TTFB_MS = 20_000
+
+const EXPERIMENT_TAG_MAX_LENGTH = 64
 
 export interface TimingMetricsInput {
   startTime: number
@@ -81,6 +86,8 @@ export interface ModelPerformanceRecordContext {
   totalTokens: number
   tokensPerSecond: number
   experiment?: string
+  /** Server-only test or experiment marker. Omit for normal traffic. */
+  experimentTag?: string
   chatLogDocId?: string
   isTemporarySession?: boolean
 }
@@ -95,6 +102,8 @@ export interface ModelPerformanceRecord {
   totalTokens: number
   tokensPerSecond: number
   experiment?: string
+  deploymentEnv: string
+  experimentTag?: string
   timings: ModelPerformanceTimingBreakdown
   createdAt: fbadmin.firestore.FieldValue
   retrievalToolCalls?: RetrievalToolCallLog[]
@@ -117,6 +126,8 @@ export interface ModelPerformanceRecordData {
   totalTokens?: number
   tokensPerSecond?: number
   experiment?: string
+  deploymentEnv?: string
+  experimentTag?: string
   timings?: Partial<ModelPerformanceTimingBreakdown>
   createdAt?: FirestoreTimestampLike
 }
@@ -127,16 +138,71 @@ export interface ModelPerformanceMetricSummary {
   count: number
 }
 
+export interface ModelPerformanceTtfbSummary extends ModelPerformanceMetricSummary {
+  median: number
+  p90: number
+  stalledCount: number
+}
+
 export interface ModelPerformanceSummary {
   model: string
   count: number
+  stalledCount: number
   metrics: {
-    ttfbMs: ModelPerformanceMetricSummary
+    ttfbMs: ModelPerformanceTtfbSummary
     answerStreamingMs: ModelPerformanceMetricSummary
     totalSessionMs: ModelPerformanceMetricSummary
     tokensPerSecond: ModelPerformanceMetricSummary
     totalTokens: ModelPerformanceMetricSummary
   }
+}
+
+export interface ModelPerformanceTotals {
+  totalRecords: number
+  errorRecords: number
+  excludedRecords: number
+}
+
+function resolveExperimentTag(raw?: string): string | undefined {
+  const tag = typeof raw === "string" ? raw.trim() : ""
+  if (!tag) {
+    return undefined
+  }
+  return tag.slice(0, EXPERIMENT_TAG_MAX_LENGTH)
+}
+
+/**
+ * True when the digest must skip this record.
+ * Drops a record with a non-empty experimentTag.
+ * Drops a record whose deploymentEnv is set and is not production.
+ * Keeps old records that lack deploymentEnv.
+ */
+export function shouldExcludeFromProductionDigest(record: ModelPerformanceRecordData): boolean {
+  const tag = typeof record.experimentTag === "string" ? record.experimentTag.trim() : ""
+  if (tag.length > 0) {
+    return true
+  }
+  if (typeof record.deploymentEnv === "string" && record.deploymentEnv !== PRODUCTION_DEPLOYMENT_ENV) {
+    return true
+  }
+  return false
+}
+
+function quantile(sortedValues: number[], q: number): number {
+  if (sortedValues.length === 0) {
+    return 0
+  }
+  if (sortedValues.length === 1) {
+    return sortedValues[0]
+  }
+  const pos = (sortedValues.length - 1) * q
+  const base = Math.floor(pos)
+  const rest = pos - base
+  const next = sortedValues[base + 1]
+  if (next === undefined) {
+    return sortedValues[base]
+  }
+  return sortedValues[base] + rest * (next - sortedValues[base])
 }
 
 class RunningStats {
@@ -167,9 +233,37 @@ class RunningStats {
   }
 }
 
+class TtfbDistribution {
+  private readonly values: number[] = []
+  private readonly running = new RunningStats()
+  private stalledCount = 0
+
+  public add(value?: number) {
+    if (value === undefined || !Number.isFinite(value)) return
+    this.running.add(value)
+    this.values.push(value)
+    if (value >= STALLED_TTFB_MS) {
+      this.stalledCount += 1
+    }
+  }
+
+  public snapshot(): ModelPerformanceTtfbSummary {
+    const base = this.running.snapshot()
+    const sorted = [...this.values].sort((a, b) => a - b)
+    return {
+      mean: base.mean,
+      stdDev: base.stdDev,
+      count: base.count,
+      median: quantile(sorted, 0.5),
+      p90: quantile(sorted, 0.9),
+      stalledCount: this.stalledCount,
+    }
+  }
+}
+
 class ModelStatsAccumulator {
   private count = 0
-  private readonly ttfb = new RunningStats()
+  private readonly ttfb = new TtfbDistribution()
   private readonly answerStreaming = new RunningStats()
   private readonly totalSession = new RunningStats()
   private readonly tokensPerSecond = new RunningStats()
@@ -185,11 +279,13 @@ class ModelStatsAccumulator {
   }
 
   public toSummary(model: string): ModelPerformanceSummary {
+    const ttfbMs = this.ttfb.snapshot()
     return {
       model,
       count: this.count,
+      stalledCount: ttfbMs.stalledCount,
       metrics: {
-        ttfbMs: this.ttfb.snapshot(),
+        ttfbMs,
         answerStreamingMs: this.answerStreaming.snapshot(),
         totalSessionMs: this.totalSession.snapshot(),
         tokensPerSecond: this.tokensPerSecond.snapshot(),
@@ -204,17 +300,26 @@ export class ModelPerformanceAggregator {
   private readonly modelStats = new Map<string, ModelStatsAccumulator>()
   private totalRecords = 0
   private errorRecords = 0
+  private excludedRecords = 0
+  private readonly overallTtfb = new TtfbDistribution()
 
   constructor({ includeErrors = false }: { includeErrors?: boolean } = {}) {
     this.includeErrors = includeErrors
   }
 
   public addRecord(record: ModelPerformanceRecordData) {
+    if (shouldExcludeFromProductionDigest(record)) {
+      this.excludedRecords += 1
+      return
+    }
+
     this.totalRecords += 1
     if (record.status === "error") {
       this.errorRecords += 1
       if (!this.includeErrors) return
     }
+
+    this.overallTtfb.add(record.timings?.ttfb)
 
     const model = record.model || "unknown"
     const accumulator = this.modelStats.get(model) || new ModelStatsAccumulator()
@@ -228,11 +333,16 @@ export class ModelPerformanceAggregator {
       .sort((a, b) => a.model.localeCompare(b.model))
   }
 
-  public getTotals() {
+  public getTotals(): ModelPerformanceTotals {
     return {
       totalRecords: this.totalRecords,
       errorRecords: this.errorRecords,
+      excludedRecords: this.excludedRecords,
     }
+  }
+
+  public getOverallTtfb(): ModelPerformanceTtfbSummary {
+    return this.overallTtfb.snapshot()
   }
 }
 
@@ -299,6 +409,7 @@ export class ModelPerformanceTracker {
     context: ModelPerformanceRecordContext
   ): ModelPerformanceRecord {
     const timings = this.buildTimingBreakdown(metrics)
+    const experimentTag = resolveExperimentTag(context.experimentTag)
 
     const record: ModelPerformanceRecord = {
       model: context.modelName,
@@ -310,6 +421,8 @@ export class ModelPerformanceTracker {
       totalTokens: context.totalTokens,
       tokensPerSecond: context.tokensPerSecond,
       ...(context.experiment ? { experiment: context.experiment } : {}),
+      deploymentEnv: getDeploymentEnv(),
+      ...(experimentTag ? { experimentTag } : {}),
       timings,
       createdAt: fbadmin.firestore.FieldValue.serverTimestamp(),
     }

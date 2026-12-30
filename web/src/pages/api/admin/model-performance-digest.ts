@@ -8,7 +8,13 @@ import { sendOpsAlert } from "@/utils/server/emailOps";
 import { getModelPerformanceCollectionName } from "@/utils/server/firestoreUtils";
 import { firestoreQueryGet } from "@/utils/server/firestoreRetryUtils";
 import { createIndexErrorResponse } from "@/utils/server/firestoreIndexErrorHandler";
-import { ModelPerformanceAggregator } from "@/utils/server/modelPerformanceUtils";
+import {
+  ModelPerformanceAggregator,
+  STALLED_TTFB_MS,
+  type ModelPerformanceSummary,
+  type ModelPerformanceTotals,
+  type ModelPerformanceTtfbSummary,
+} from "@/utils/server/modelPerformanceUtils";
 
 function formatSeconds(ms: number) {
   return `${(ms / 1000).toFixed(2)}s`;
@@ -31,20 +37,76 @@ function getTtfbStatus(ttfbMs: number): { emoji: string; label: "GOOD" | "WARNIN
   return { emoji: "✅", label: "GOOD" };
 }
 
-function getOverallTtfbMs(summaries: ReturnType<ModelPerformanceAggregator["buildSummary"]>): number {
-  let weightedTotal = 0;
-  let sampleCount = 0;
+export function formatModelPerformanceDigestEmail({
+  siteId,
+  environment,
+  sinceIso,
+  totals,
+  summaries,
+  overallTtfb,
+}: {
+  siteId: string;
+  environment: string;
+  sinceIso: string;
+  totals: ModelPerformanceTotals;
+  summaries: ModelPerformanceSummary[];
+  overallTtfb: ModelPerformanceTtfbSummary;
+}): { subject: string; body: string } {
+  const overallTtfbStatus = getTtfbStatus(overallTtfb.mean);
+  const stalledLabel = `Stalled answers (TTFB >= ${formatSeconds(STALLED_TTFB_MS)})`;
+  const header = [
+    `Model performance digest for ${siteId} (${environment})`,
+    `Window: last 72 hours`,
+    `Since: ${sinceIso}`,
+    ``,
+    `SUMMARY:`,
+    `- Total records: ${totals.totalRecords}`,
+    `- Excluded records: ${totals.excludedRecords}`,
+    `- Error records: ${totals.errorRecords}`,
+    `- TTFB avg: ${overallTtfbStatus.emoji} [${overallTtfbStatus.label}] ${formatSeconds(overallTtfb.mean)} (n=${overallTtfb.count})`,
+    `- TTFB median: ${formatSeconds(overallTtfb.median)}`,
+    `- TTFB p90: ${formatSeconds(overallTtfb.p90)}`,
+    `- ${stalledLabel}: ${overallTtfb.stalledCount}`,
+    ``,
+    ``,
+  ].join("\n");
 
-  summaries.forEach((summary) => {
-    const count = summary.metrics.ttfbMs.count;
-    const mean = summary.metrics.ttfbMs.mean;
-    if (!Number.isFinite(mean) || count <= 0) return;
-    weightedTotal += mean * count;
-    sampleCount += count;
-  });
+  const modelSections =
+    summaries.length === 0
+      ? "No model performance records in the last 72 hours."
+      : summaries
+          .map((summary) => {
+            const metrics = summary.metrics;
+            const ttfbStatus = getTtfbStatus(metrics.ttfbMs.mean);
+            const lines = [
+              `MODEL: ${summary.model} (n=${summary.count})`,
+              `- TTFB avg: ${ttfbStatus.emoji} [${ttfbStatus.label}] ${formatSeconds(metrics.ttfbMs.mean)} (stdev ${formatSeconds(metrics.ttfbMs.stdDev)}, n=${metrics.ttfbMs.count})`,
+              `- TTFB median: ${formatSeconds(metrics.ttfbMs.median)}`,
+              `- TTFB p90: ${formatSeconds(metrics.ttfbMs.p90)}`,
+              `- ${stalledLabel}: ${metrics.ttfbMs.stalledCount}`,
+              `- Answer streaming avg: ${formatSeconds(metrics.answerStreamingMs.mean)} (stdev ${formatSeconds(metrics.answerStreamingMs.stdDev)}, n=${metrics.answerStreamingMs.count})`,
+              `- Total session avg: ${formatSeconds(metrics.totalSessionMs.mean)} (stdev ${formatSeconds(metrics.totalSessionMs.stdDev)}, n=${metrics.totalSessionMs.count})`,
+              `- Tokens/sec avg: ${formatNumber(metrics.tokensPerSecond.mean)} (stdev ${formatNumber(metrics.tokensPerSecond.stdDev)}, n=${metrics.tokensPerSecond.count})`,
+              `- Total tokens avg: ${formatNumber(metrics.totalTokens.mean)} (stdev ${formatNumber(metrics.totalTokens.stdDev)}, n=${metrics.totalTokens.count})`,
+              ``,
+            ];
+            return lines.join("\n");
+          })
+          .join("\n");
 
-  if (sampleCount === 0) return 0;
-  return weightedTotal / sampleCount;
+  const footer = [
+    ``,
+    `---`,
+    `TTFB Thresholds:`,
+    `- ✅ [GOOD] < 4.00s (4000ms)`,
+    `- ⚠️ [WARNING] >= 4.00s (4000ms)`,
+    `- 🔴 [CRITICAL] >= 6.00s (6000ms)`,
+    `- ${stalledLabel}`,
+  ].join("\n");
+
+  const body = `${header}${modelSections}${footer}`;
+  const subject = `Model performance TTFB ${overallTtfbStatus.emoji} ${formatSeconds(overallTtfb.mean)}`;
+  return { subject, body };
 }
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -96,56 +158,19 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     const totals = aggregator.getTotals();
     const summaries = aggregator.buildSummary();
+    const overallTtfb = aggregator.getOverallTtfb();
     const siteId = process.env.SITE_ID || "unknown";
     const environment = process.env.NODE_ENV === "production" ? "prod" : "dev";
+    const { subject, body } = formatModelPerformanceDigestEmail({
+      siteId,
+      environment,
+      sinceIso: since.toISOString(),
+      totals,
+      summaries,
+      overallTtfb,
+    });
 
-    const header = [
-      `Model performance digest for ${siteId} (${environment})`,
-      `Window: last 72 hours`,
-      `Since: ${since.toISOString()}`,
-      ``,
-      `SUMMARY:`,
-      `- Total records: ${totals.totalRecords}`,
-      `- Error records: ${totals.errorRecords}`,
-      ``,
-      ``,
-    ].join("\n");
-
-    const modelSections =
-      summaries.length === 0
-        ? "No model performance records in the last 72 hours."
-        : summaries
-            .map((summary) => {
-              const metrics = summary.metrics;
-              const ttfbStatus = getTtfbStatus(metrics.ttfbMs.mean);
-              const lines = [
-                `MODEL: ${summary.model} (n=${summary.count})`,
-                `- TTFB avg: ${ttfbStatus.emoji} [${ttfbStatus.label}] ${formatSeconds(metrics.ttfbMs.mean)} (stdev ${formatSeconds(metrics.ttfbMs.stdDev)}, n=${metrics.ttfbMs.count})`,
-                `- Answer streaming avg: ${formatSeconds(metrics.answerStreamingMs.mean)} (stdev ${formatSeconds(metrics.answerStreamingMs.stdDev)}, n=${metrics.answerStreamingMs.count})`,
-                `- Total session avg: ${formatSeconds(metrics.totalSessionMs.mean)} (stdev ${formatSeconds(metrics.totalSessionMs.stdDev)}, n=${metrics.totalSessionMs.count})`,
-                `- Tokens/sec avg: ${formatNumber(metrics.tokensPerSecond.mean)} (stdev ${formatNumber(metrics.tokensPerSecond.stdDev)}, n=${metrics.tokensPerSecond.count})`,
-                `- Total tokens avg: ${formatNumber(metrics.totalTokens.mean)} (stdev ${formatNumber(metrics.totalTokens.stdDev)}, n=${metrics.totalTokens.count})`,
-                ``,
-              ];
-              return lines.join("\n");
-            })
-            .join("\n");
-
-    const footer = [
-      ``,
-      `---`,
-      `TTFB Thresholds:`,
-      `- ✅ [GOOD] < 4.00s (4000ms)`,
-      `- ⚠️ [WARNING] >= 4.00s (4000ms)`,
-      `- 🔴 [CRITICAL] >= 6.00s (6000ms)`,
-    ].join("\n");
-
-    const body = `${header}${modelSections}${footer}`;
-    const overallTtfbMs = getOverallTtfbMs(summaries);
-    const overallTtfbStatus = getTtfbStatus(overallTtfbMs);
-    const subject = `Model performance TTFB ${overallTtfbStatus.emoji} ${formatSeconds(overallTtfbMs)}`;
-
-    if (totals.totalRecords > 0 || totals.errorRecords > 0) {
+    if (totals.totalRecords > 0 || totals.errorRecords > 0 || totals.excludedRecords > 0) {
       await sendOpsAlert(subject, body, undefined, { alertLabel: "" });
     }
 
@@ -153,6 +178,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       ok: true,
       totals,
       models: summaries,
+      overallTtfb,
     });
   } catch (error) {
     console.error("Failed to generate model performance digest:", error);

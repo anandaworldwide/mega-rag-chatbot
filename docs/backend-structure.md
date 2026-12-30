@@ -381,10 +381,14 @@ Data is stored across multiple services:
   - **`modelComparisons`, `modelComparisonVotes` (Collections):** Data related to A/B testing or comparing different LLM
     responses.
   - **`modelPerformance` (Collection):** Environment-prefixed (`dev_model_performance`, `prod_model_performance`)
-    records of per-request performance metrics (timings, tokens, model name, site ID, and status). Also stores
-    `retrievalToolCalls` (tool name, `queryLength`, numeric args, optional matched `sourceId`, capped `addedDocIds`,
-    `addedSourceCount`, `durationMs`), first-retrieval source ids or count, and `chatLogDocIdHash` for saved sessions.
-    Temporary sessions have no conversation link. The log stores no free text and no raw chat log document id.
+    records of per-request performance metrics (timings, tokens, model name, site ID, and status). Each record stores
+    `deploymentEnv` from `VERCEL_ENV` (`production`, `preview`, `development`) or `local` when `VERCEL_ENV` is absent.
+    Server code sets optional `experimentTag` on the record context. The field is omitted when unset. The digest skips
+    records with a non-production `deploymentEnv` and records with `experimentTag`. Old records with no `deploymentEnv`
+    stay in the digest. Also stores `retrievalToolCalls` (tool name, `queryLength`, numeric args, optional matched
+    `sourceId`, capped `addedDocIds`, `addedSourceCount`, `durationMs`), first-retrieval source ids or count, and
+    `chatLogDocIdHash` for saved sessions. Temporary sessions have no conversation link. The log stores no free text
+    and no raw chat log document id.
   - **`ingestQueue` (Collection - Inferred):** Used by Python scripts to manage the data ingestion pipeline for sources
     like websites, PDFs, audio, video, and SQL databases.
 

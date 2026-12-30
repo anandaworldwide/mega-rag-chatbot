@@ -1,8 +1,31 @@
 /** @jest-environment node */
 
 import * as fbadmin from "firebase-admin"
-import { ModelPerformanceAggregator, ModelPerformanceTracker } from "@/utils/server/modelPerformanceUtils"
+import {
+  ModelPerformanceAggregator,
+  ModelPerformanceTracker,
+  shouldExcludeFromProductionDigest,
+  type ModelPerformanceRecordData,
+} from "@/utils/server/modelPerformanceUtils"
+import { getDeploymentEnv, LOCAL_DEPLOYMENT_ENV } from "@/utils/env"
 import { hashChatLogDocId, MAX_RETRIEVAL_TOOL_CALL_LOGS } from "@/utils/server/retrievalToolCallLog"
+
+function perfRecord(overrides: ModelPerformanceRecordData = {}): ModelPerformanceRecordData {
+  const { timings, ...rest } = overrides
+  return {
+    model: "gpt-4o",
+    status: "success",
+    tokensPerSecond: 50,
+    totalTokens: 200,
+    ...rest,
+    timings: {
+      ttfb: 1000,
+      answerStreaming: 3000,
+      totalSessionTime: 4000,
+      ...timings,
+    },
+  }
+}
 
 const firestoreFn = fbadmin.firestore as unknown as { FieldValue?: { serverTimestamp: () => string } }
 if (!firestoreFn.FieldValue) {
@@ -10,6 +33,64 @@ if (!firestoreFn.FieldValue) {
 }
 
 describe("ModelPerformanceAggregator", () => {
+  it("returns zero totals and stats for empty input", () => {
+    const aggregator = new ModelPerformanceAggregator()
+    const totals = aggregator.getTotals()
+    const overall = aggregator.getOverallTtfb()
+
+    expect(totals).toEqual({ totalRecords: 0, errorRecords: 0, excludedRecords: 0 })
+    expect(aggregator.buildSummary()).toEqual([])
+    expect(overall).toEqual({ mean: 0, stdDev: 0, count: 0, median: 0, p90: 0, stalledCount: 0 })
+  })
+
+  it("keeps untagged and production records and drops preview and experimentTag records", () => {
+    expect(shouldExcludeFromProductionDigest(perfRecord())).toBe(false)
+    expect(shouldExcludeFromProductionDigest(perfRecord({ deploymentEnv: "production" }))).toBe(false)
+    expect(shouldExcludeFromProductionDigest(perfRecord({ deploymentEnv: "preview" }))).toBe(true)
+    expect(shouldExcludeFromProductionDigest(perfRecord({ deploymentEnv: "local" }))).toBe(true)
+    expect(shouldExcludeFromProductionDigest(perfRecord({ experimentTag: "load-test" }))).toBe(true)
+    expect(
+      shouldExcludeFromProductionDigest(perfRecord({ deploymentEnv: "production", experimentTag: "eval" }))
+    ).toBe(true)
+    expect(shouldExcludeFromProductionDigest(perfRecord({ experimentTag: "  " }))).toBe(false)
+
+    const aggregator = new ModelPerformanceAggregator()
+    aggregator.addRecord(perfRecord())
+    aggregator.addRecord(perfRecord({ deploymentEnv: "production", timings: { ttfb: 2000 } }))
+    aggregator.addRecord(perfRecord({ deploymentEnv: "preview", timings: { ttfb: 9000 } }))
+    aggregator.addRecord(perfRecord({ experimentTag: "load-test", timings: { ttfb: 8000 } }))
+
+    const totals = aggregator.getTotals()
+    expect(totals.totalRecords).toBe(2)
+    expect(totals.excludedRecords).toBe(2)
+    expect(aggregator.getOverallTtfb().mean).toBeCloseTo(1500, 5)
+  })
+
+  it("reports median, p90, and stalled TTFB overall and per model", () => {
+    const aggregator = new ModelPerformanceAggregator()
+    aggregator.addRecord(perfRecord({ timings: { ttfb: 1000 } }))
+    aggregator.addRecord(perfRecord({ timings: { ttfb: 2000 } }))
+    aggregator.addRecord(perfRecord({ timings: { ttfb: 3000 } }))
+    aggregator.addRecord(perfRecord({ model: "gpt-4.1", timings: { ttfb: 20000 } }))
+    aggregator.addRecord(perfRecord({ model: "gpt-4.1", timings: { ttfb: 40000 } }))
+
+    const overall = aggregator.getOverallTtfb()
+    expect(overall.count).toBe(5)
+    expect(overall.mean).toBeCloseTo(13200, 5)
+    expect(overall.median).toBe(3000)
+    expect(overall.p90).toBeCloseTo(32000, 5)
+    expect(overall.stalledCount).toBe(2)
+
+    const summaries = aggregator.buildSummary()
+    const gpt4o = summaries.find((summary) => summary.model === "gpt-4o")
+    const gpt41 = summaries.find((summary) => summary.model === "gpt-4.1")
+    expect(gpt4o?.metrics.ttfbMs.median).toBe(2000)
+    expect(gpt4o?.metrics.ttfbMs.stalledCount).toBe(0)
+    expect(gpt41?.metrics.ttfbMs.median).toBe(30000)
+    expect(gpt41?.stalledCount).toBe(2)
+    expect(gpt41?.metrics.ttfbMs.p90).toBeCloseTo(38000, 5)
+  })
+
   it("aggregates model performance stats per model", () => {
     const aggregator = new ModelPerformanceAggregator()
 
@@ -196,5 +277,63 @@ describe("ModelPerformanceAggregator", () => {
     expect(record.timings.toolRounds).toBe(0)
     expect(record.retrievalToolCalls).toBeUndefined()
     expect(console.warn).toHaveBeenCalled()
+  })
+
+  it("stamps deploymentEnv from VERCEL_ENV and experimentTag from context only", () => {
+    const originalVercelEnv = process.env.VERCEL_ENV
+    const tracker = new ModelPerformanceTracker()
+    const context = {
+      modelName: "gpt-4o",
+      siteId: "default",
+      collection: "whole_library",
+      sourceCount: 4,
+      requestType: "chat" as const,
+      status: "success" as const,
+      totalTokens: 10,
+      tokensPerSecond: 5,
+    }
+
+    try {
+      delete process.env.VERCEL_ENV
+      expect(getDeploymentEnv()).toBe(LOCAL_DEPLOYMENT_ENV)
+      const localRecord = tracker.buildRecord({ startTime: 1000 }, context)
+      expect(localRecord.deploymentEnv).toBe("local")
+      expect(localRecord).not.toHaveProperty("experimentTag")
+
+      process.env.VERCEL_ENV = "preview"
+      const previewRecord = tracker.buildRecord({ startTime: 1000 }, context)
+      expect(previewRecord.deploymentEnv).toBe("preview")
+      expect(previewRecord).not.toHaveProperty("experimentTag")
+
+      process.env.VERCEL_ENV = "production"
+      const tagged = tracker.buildRecord({ startTime: 1000 }, { ...context, experimentTag: " load-test " })
+      expect(tagged.deploymentEnv).toBe("production")
+      expect(tagged.experimentTag).toBe("load-test")
+
+      const blankTag = tracker.buildRecord({ startTime: 1000 }, { ...context, experimentTag: "  " })
+      expect(blankTag).not.toHaveProperty("experimentTag")
+    } finally {
+      if (originalVercelEnv === undefined) {
+        delete process.env.VERCEL_ENV
+      } else {
+        process.env.VERCEL_ENV = originalVercelEnv
+      }
+    }
+  })
+
+  it("treats empty VERCEL_ENV as local", () => {
+    const originalVercelEnv = process.env.VERCEL_ENV
+    try {
+      process.env.VERCEL_ENV = ""
+      expect(getDeploymentEnv()).toBe(LOCAL_DEPLOYMENT_ENV)
+      process.env.VERCEL_ENV = "   "
+      expect(getDeploymentEnv()).toBe(LOCAL_DEPLOYMENT_ENV)
+    } finally {
+      if (originalVercelEnv === undefined) {
+        delete process.env.VERCEL_ENV
+      } else {
+        process.env.VERCEL_ENV = originalVercelEnv
+      }
+    }
   })
 })
