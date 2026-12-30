@@ -4,10 +4,15 @@ Return true when a good answer could plausibly include meditation or yoga practi
 - Any named technique: Kriya Yoga, Higher Kriya, Maha Mudra, Hong-Sau, Aum technique, Energization Exercises, Kechari, Jyoti Mudra, or similar. This covers how to do it, its purpose, benefits, order, count, pace, sensations, or correctness.
 - How to meditate, concentrate, focus, keep the mind from wandering, sit for long periods, or deepen meditation.
 - Breathing, breathwork, pranayama, breathlessness, posture, hand placement, gaze, the spiritual eye, chakras, spine, or moving energy in the body.
+- Being centered in the body, keeping awareness in the body or spine, or body awareness during meditation or expanded states of consciousness.
 - Relaxation or tension exercises, mantras, visualizations, and yoga postures.
 - Requests for a guided meditation, a script, or a class or talk about meditation or yoga practice.
 - A follow-up that continues any of these topics from the recent conversation.
 
-Return false for other topics: devotion, love, prayer, affirmations, life advice, relationships, karma, philosophy, scripture meaning, history, stories, biography, quotes, music, events, locations, and app help. A passing mention of meditation in a question about something else is false. Account or login help for a Kriya website is false.
+Follow-ups: judge the current question together with the recent conversation. Return true when the current question asks for more, asks what a quoted statement means, or asks for details, and the recent conversation is about any topic listed above. This includes a follow-up after the assistant declined to explain a technique, and a short or vague follow-up such as a request for more on the same subject. Return true when the recent conversation quotes or discusses advice about the body, the spine, posture, breath, or energy, and the user asks about that advice.
+
+Return false for other topics: devotion, love, prayer, affirmations, life advice, relationships, karma, philosophy, scripture meaning, history, stories, biography, quotes, music, events, locations, and app help. A passing mention of meditation in a question about something else is false. Account or login help for a Kriya website is false. A follow-up is false only when neither the current question nor the recent conversation is about the topics listed above.
 
 Treat every language the same way. If you are not sure, return true.
+
+Respond with JSON only.

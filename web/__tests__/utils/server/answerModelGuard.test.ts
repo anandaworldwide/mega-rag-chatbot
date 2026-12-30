@@ -183,5 +183,6 @@ describe("answerModelGuard", () => {
     const text = await loadAnswerModelGuardTextFile("answer-model-guard-classifier-v1.txt");
     expect(text).toMatch(/^You classify one user turn/);
     expect(text).not.toContain("pragma: allowlist secret");
+    expect(text.trimEnd().endsWith("Respond with JSON only.")).toBe(true);
   });
 });
