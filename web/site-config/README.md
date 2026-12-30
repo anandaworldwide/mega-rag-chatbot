@@ -38,6 +38,12 @@ settings.
 - `enableFollowUpStreaming`: Optional boolean. Default is false. When true, the web client and the
   embed widget send `streamFollowUp: true` on `/api/chat/v1`. The server then streams the follow-up
   answer. This flag lives in site config only. It has no environment variable.
+- `listCompletenessNote`: Optional object. Default is off when omitted. Fields are `enabled`,
+  `catalogUrl`, and `noteText`. When `enabled` is true and the other fields are set, the server
+  appends `noteText` as a final markdown paragraph after an exhaustive list answer. The code
+  replaces `{catalogUrl}` in `noteText` with `catalogUrl`. The note is skipped for an empty
+  answer, an error, a refusal, or an answer that already contains `catalogUrl`. Site config
+  only. No environment variable.
 - `collapseFiltersInAdvancedDrawer`: Optional boolean. Default is false. When true, content filter
   controls sit in an Advanced drawer that starts closed. This flag lives in site config only. It has
   no environment variable.

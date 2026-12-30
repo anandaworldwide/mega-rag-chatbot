@@ -284,6 +284,11 @@
     "enableGeoAwareness": true,
     "enableGeographicLocationCheck": true,
     "enableFollowUpStreaming": true,
+    "listCompletenessNote": {
+      "enabled": true,
+      "catalogUrl": "https://www.ananda.org/books/",
+      "noteText": "This list may not be complete. See the full catalog: [Books]({catalogUrl})."
+    },
     "feedbackIcon": "michael.jpeg"
   },
   "jairam": {

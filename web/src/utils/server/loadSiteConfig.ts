@@ -3,6 +3,10 @@
 import { DEFAULT_DOWNVOTE_FEEDBACK_HINT, SiteConfig } from "@/types/siteConfig";
 import { hasWeightedLibraries } from "@/utils/libraryEntries";
 import bundledSiteConfigs from "../../../site-config/config.json";
+import {
+  parseListCompletenessNote,
+  warnListCompletenessNoteConfig,
+} from "@/utils/server/listCompletenessNote";
 
 export function warnAutoAuthorScopeConfigConflict(siteConfig: SiteConfig): void {
   if (siteConfig.enableAutoAuthorScope === true && hasWeightedLibraries(siteConfig.includedLibraries)) {
@@ -127,11 +131,15 @@ function parseSiteConfig(siteId: string = "default"): SiteConfig | null {
         typeof siteConfig.downvoteFeedbackHint === "string" && siteConfig.downvoteFeedbackHint.trim()
           ? siteConfig.downvoteFeedbackHint.trim()
           : DEFAULT_DOWNVOTE_FEEDBACK_HINT,
+      listCompletenessNote: parseListCompletenessNote(
+        (siteConfig as { listCompletenessNote?: unknown }).listCompletenessNote
+      ),
     } as SiteConfig;
 
     assertAuthorScopeBlendConfig(parsedConfig);
     warnAutoAuthorScopeConfigConflict(parsedConfig);
     warnMinRetrievalScoreRange(parsedConfig);
+    warnListCompletenessNoteConfig(parsedConfig.siteId, parsedConfig.listCompletenessNote);
     return parsedConfig;
   } catch (error) {
     console.error("Error parsing site config:", error);

@@ -496,6 +496,81 @@ describe("loadSiteConfig", () => {
 
       expect(config?.downvoteFeedbackHint).toBe(DEFAULT_DOWNVOTE_FEEDBACK_HINT);
     });
+
+    it("parses listCompletenessNote from site config", async () => {
+      process.env.SITE_CONFIG = JSON.stringify({
+        "list-note-site": {
+          name: "List Note Site",
+          shortname: "List",
+          tagline: "Test",
+          greeting: "Hello",
+          parent_site_url: "",
+          parent_site_name: "",
+          help_url: "",
+          help_text: "",
+          collectionConfig: {},
+          libraryMappings: {},
+          enableSuggestedQueries: false,
+          enableMediaTypeSelection: false,
+          enableAuthorSelection: false,
+          welcome_popup_heading: "",
+          other_visitors_reference: "",
+          loginImage: null,
+          requireLogin: false,
+          allowTemporarySessions: true,
+          allowAllAnswersPage: true,
+          queriesPerUserPerDay: 10,
+          listCompletenessNote: {
+            enabled: true,
+            catalogUrl: "  https://catalog.example.com/books/  ",
+            noteText: "  See the catalog: [Books]({catalogUrl}).  ",
+          },
+          header: { logo: "", navItems: [] },
+          footer: { links: [] },
+        },
+      });
+
+      const config = await loadSiteConfig("list-note-site");
+
+      expect(config?.listCompletenessNote).toEqual({
+        enabled: true,
+        catalogUrl: "https://catalog.example.com/books/",
+        noteText: "See the catalog: [Books]({catalogUrl}).",
+      });
+    });
+
+    it("leaves listCompletenessNote off when the object is omitted", async () => {
+      process.env.SITE_CONFIG = JSON.stringify({
+        "list-note-off-site": {
+          name: "List Note Off Site",
+          shortname: "Off",
+          tagline: "Test",
+          greeting: "Hello",
+          parent_site_url: "",
+          parent_site_name: "",
+          help_url: "",
+          help_text: "",
+          collectionConfig: {},
+          libraryMappings: {},
+          enableSuggestedQueries: false,
+          enableMediaTypeSelection: false,
+          enableAuthorSelection: false,
+          welcome_popup_heading: "",
+          other_visitors_reference: "",
+          loginImage: null,
+          requireLogin: false,
+          allowTemporarySessions: true,
+          allowAllAnswersPage: true,
+          queriesPerUserPerDay: 10,
+          header: { logo: "", navItems: [] },
+          footer: { links: [] },
+        },
+      });
+
+      const config = await loadSiteConfig("list-note-off-site");
+
+      expect(config?.listCompletenessNote?.enabled === true).toBe(false);
+    });
   });
 
   describe("loadSiteConfigSync", () => {

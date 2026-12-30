@@ -1,6 +1,13 @@
 /** Default line next to the downvote comment field. Sites can override in config.json. */
 export const DEFAULT_DOWNVOTE_FEEDBACK_HINT = "Your comments help us fix search results.";
 
+/** Optional note after exhaustive list answers. All wording comes from site config. */
+export interface ListCompletenessNoteConfig {
+  enabled?: boolean;
+  catalogUrl?: string;
+  noteText?: string;
+}
+
 export interface HeaderConfig {
   logo: string;
   navItems: Array<{ label: string; path: string }>;
@@ -114,6 +121,13 @@ export interface SiteConfig {
    * Site config only. No environment variable.
    */
   enableFollowUpStreaming?: boolean;
+  /**
+   * Optional. Default is off when omitted.
+   * When enabled is true, the server appends noteText after an exhaustive list answer.
+   * catalogUrl is the full-catalog link. Put {catalogUrl} in noteText to insert that URL.
+   * Site config only. No environment variable.
+   */
+  listCompletenessNote?: ListCompletenessNoteConfig;
   /**
    * Optional. Default is false when omitted.
    * When true, content filter controls sit in a closed Advanced drawer.

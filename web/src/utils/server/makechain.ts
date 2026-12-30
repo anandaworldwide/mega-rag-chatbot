@@ -150,6 +150,7 @@ import {
   type GeographicLocationCheckResult,
 } from "@/utils/server/geographicLocationCheck";
 import { TechniqueRefusalStreamFilter } from "@/utils/server/techniqueRefusal";
+import { resolveListCompletenessNoteParagraph } from "@/utils/server/listCompletenessNote";
 import {
   FirstPassCleanupHold,
   FollowUpStreamGate,
@@ -3185,6 +3186,17 @@ export async function setupAndExecuteLanguageModelChain(
         tokensStreamed = fullResponse.length;
       } else {
         fullResponse = techniqueRefusalFilter.consumeComplete(fullResponse);
+      }
+
+      const listNote = resolveListCompletenessNoteParagraph({
+        config: siteConfig?.listCompletenessNote,
+        question: sanitizedQuestion,
+        answer: fullResponse,
+        isRefusal: techniqueRefusalFilter.isTechniqueRefusal(),
+        answerWasStreamed: followUpVisibleReleased,
+      });
+      if (listNote) {
+        emitVisibleAnswerToken(listNote);
       }
 
       sendData({ done: true, timing: finalTiming });
