@@ -166,10 +166,10 @@ describe("testModelArms", () => {
     ]);
   });
 
-  test("preview valid testArm uses query-test-arms bucket of 320", async () => {
+  test("preview valid testArm uses query-test-arms-r2 bucket of 200", async () => {
     const previewEnv = { VERCEL_ENV: "preview" } as NodeJS.ProcessEnv;
-    expect(TEST_ARMS_RATE_LIMIT_NAME).toBe("query-test-arms");
-    expect(TEST_ARMS_RATE_LIMIT_MAX).toBe(320);
+    expect(TEST_ARMS_RATE_LIMIT_NAME).toBe("query-test-arms-r2");
+    expect(TEST_ARMS_RATE_LIMIT_MAX).toBe(200);
     expect(testArmRateLimitBucketFromBody({ testArm: "A", testRunId: "run-1" }, previewEnv)).toEqual({
       name: TEST_ARMS_RATE_LIMIT_NAME,
       max: TEST_ARMS_RATE_LIMIT_MAX,
@@ -186,8 +186,8 @@ describe("testModelArms", () => {
       }),
     };
     await expect(resolvePreviewTestArmRateLimitBucket(req, previewEnv)).resolves.toEqual({
-      name: "query-test-arms",
-      max: 320,
+      name: "query-test-arms-r2",
+      max: 200,
     });
     expect(originalJsonCalls).toBe(0);
   });

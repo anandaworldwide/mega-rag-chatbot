@@ -408,7 +408,7 @@ async function validateAndPreprocessInput(
 
 async function applyRateLimiting(req: NextRequest, siteConfig: SiteConfig): Promise<NextResponse | null> {
   // Auth already ran. Preview + valid testArm uses a separate Firestore doc
-  // (`query-test-arms`) so the shared production `query` counter is untouched.
+  // (`query-test-arms-r2`) so the shared production `query` counter is untouched.
   // Same get+set/update round trip; only the document id and max change.
   const testArmBucket = await resolvePreviewTestArmRateLimitBucket(req);
   const isAllowed = await genericRateLimiter(

@@ -22,8 +22,8 @@ export type {
 } from "@/types/testArmMetrics";
 
 export const TEST_ARMS_EXPERIMENT_PREFIX = "model-arms-dec30";
-export const TEST_ARMS_RATE_LIMIT_NAME = "query-test-arms";
-export const TEST_ARMS_RATE_LIMIT_MAX = 320;
+export const TEST_ARMS_RATE_LIMIT_NAME = "query-test-arms-r2";
+export const TEST_ARMS_RATE_LIMIT_MAX = 200;
 
 export type TestTurnRuntime = {
   arm: TestArmId;
