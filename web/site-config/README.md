@@ -40,10 +40,11 @@ settings.
   answer. This flag lives in site config only. It has no environment variable.
 - `listCompletenessNote`: Optional object. Default is off when omitted. Fields are `enabled`,
   `catalogUrl`, and `noteText`. When `enabled` is true and the other fields are set, the server
-  appends `noteText` as a final markdown paragraph after an exhaustive list answer. The code
-  replaces `{catalogUrl}` in `noteText` with `catalogUrl`. The note is skipped for an empty
-  answer, an error, a refusal, or an answer that already contains `catalogUrl`. Site config
-  only. No environment variable.
+  appends `noteText` as a final markdown paragraph after an exhaustive list answer that contains
+  three or more markdown list items. `catalogUrl` must use `https`. The code replaces
+  `{catalogUrl}` in `noteText` with `catalogUrl` when that token is present. The note is skipped
+  for an empty answer, an aborted request, a short list, or an answer that already contains
+  `catalogUrl`. Site config only. No environment variable.
 - `collapseFiltersInAdvancedDrawer`: Optional boolean. Default is false. When true, content filter
   controls sit in an Advanced drawer that starts closed. This flag lives in site config only. It has
   no environment variable.

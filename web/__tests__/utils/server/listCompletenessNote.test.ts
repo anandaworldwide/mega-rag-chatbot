@@ -3,38 +3,44 @@
 import fs from "fs";
 import path from "path";
 import {
-  EXHAUSTIVE_LIST_PATTERN_IDS,
   isExhaustiveListQuestion,
   isListCompletenessNoteEnabled,
   parseListCompletenessNote,
   renderListCompletenessNoteText,
   resolveListCompletenessNoteParagraph,
   warnListCompletenessNoteConfig,
+  type ListCompletenessNoteInput,
 } from "@/utils/server/listCompletenessNote";
 
 const ENABLED_CONFIG = {
   enabled: true,
   catalogUrl: "https://catalog.example.com/books/",
-  noteText: "This list may not be complete. See the full catalog: [Books]({catalogUrl}).",
+  noteText: "This list can be incomplete. See the full catalog: [Books]({catalogUrl}).",
 };
 
 const RENDERED_NOTE =
-  "This list may not be complete. See the full catalog: [Books](https://catalog.example.com/books/).";
+  "This list can be incomplete. See the full catalog: [Books](https://catalog.example.com/books/).";
+
+const THREE_ITEM_LIST = `- Autobiography of a Yogi
+- The New Path
+- The Essence of Self-Realization`;
+
+const TWO_ITEM_LIST = `- Autobiography of a Yogi
+- The New Path`;
+
+const DECLINE_PROSE =
+  "I cannot provide a complete catalog of every title. A few books come up often in these talks.";
+
+function resolveNote(overrides: Partial<ListCompletenessNoteInput> = {}) {
+  return resolveListCompletenessNoteParagraph({
+    config: ENABLED_CONFIG,
+    isListRequest: true,
+    answer: THREE_ITEM_LIST,
+    ...overrides,
+  });
+}
 
 describe("isExhaustiveListQuestion", () => {
-  it("exposes the English match forms", () => {
-    expect(EXHAUSTIVE_LIST_PATTERN_IDS).toEqual([
-      "list all",
-      "list every",
-      "all of X's books",
-      "all the books by",
-      "every book",
-      "complete list",
-      "full list",
-      "all titles",
-    ]);
-  });
-
   it.each([
     "list all",
     "List all books.",
@@ -91,11 +97,8 @@ describe("isExhaustiveListQuestion", () => {
 });
 
 describe("parseListCompletenessNote", () => {
-  it("parses an enabled object", () => {
+  it("parses an enabled https object and trims fields", () => {
     expect(parseListCompletenessNote(ENABLED_CONFIG)).toEqual(ENABLED_CONFIG);
-  });
-
-  it("trims fields and treats enabled as a strict boolean", () => {
     expect(
       parseListCompletenessNote({
         enabled: "true",
@@ -109,6 +112,32 @@ describe("parseListCompletenessNote", () => {
     });
   });
 
+  it("omits catalogUrl when the scheme is not https", () => {
+    expect(
+      parseListCompletenessNote({
+        enabled: true,
+        catalogUrl: "http://catalog.example.com/books/",
+        noteText: ENABLED_CONFIG.noteText,
+      })
+    ).toEqual({ enabled: true, noteText: ENABLED_CONFIG.noteText });
+    expect(
+      parseListCompletenessNote({
+        enabled: true,
+        catalogUrl: "ftp://catalog.example.com/books/",
+        noteText: ENABLED_CONFIG.noteText,
+      })
+    ).toEqual({ enabled: true, noteText: ENABLED_CONFIG.noteText });
+    expect(
+      isListCompletenessNoteEnabled(
+        parseListCompletenessNote({
+          enabled: true,
+          catalogUrl: "http://catalog.example.com/books/",
+          noteText: ENABLED_CONFIG.noteText,
+        })
+      )
+    ).toBe(false);
+  });
+
   it("returns undefined for missing or invalid values", () => {
     expect(parseListCompletenessNote(undefined)).toBeUndefined();
     expect(parseListCompletenessNote(null)).toBeUndefined();
@@ -119,159 +148,67 @@ describe("parseListCompletenessNote", () => {
 });
 
 describe("isListCompletenessNoteEnabled", () => {
-  const originalEnv = process.env.LIST_COMPLETENESS_NOTE;
-
-  afterEach(() => {
-    if (originalEnv === undefined) {
-      delete process.env.LIST_COMPLETENESS_NOTE;
-    } else {
-      process.env.LIST_COMPLETENESS_NOTE = originalEnv;
-    }
-  });
-
-  it("is off when config is omitted or incomplete", () => {
+  it("is on only from a complete site-config object", () => {
+    expect(isListCompletenessNoteEnabled(ENABLED_CONFIG)).toBe(true);
     expect(isListCompletenessNoteEnabled(undefined)).toBe(false);
     expect(isListCompletenessNoteEnabled({})).toBe(false);
     expect(isListCompletenessNoteEnabled({ ...ENABLED_CONFIG, enabled: false })).toBe(false);
-    expect(isListCompletenessNoteEnabled({ enabled: true, catalogUrl: ENABLED_CONFIG.catalogUrl })).toBe(
-      false
-    );
-    expect(isListCompletenessNoteEnabled({ enabled: true, noteText: ENABLED_CONFIG.noteText })).toBe(false);
-  });
-
-  it("is on only from site config", () => {
-    expect(isListCompletenessNoteEnabled(ENABLED_CONFIG)).toBe(true);
-  });
-
-  it("does not turn on from an environment variable", () => {
     process.env.LIST_COMPLETENESS_NOTE = "true";
-    expect(isListCompletenessNoteEnabled({})).toBe(false);
     expect(isListCompletenessNoteEnabled(undefined)).toBe(false);
+    delete process.env.LIST_COMPLETENESS_NOTE;
   });
 });
 
 describe("renderListCompletenessNoteText", () => {
   it("builds the markdown link from catalogUrl", () => {
     expect(renderListCompletenessNoteText(ENABLED_CONFIG)).toBe(RENDERED_NOTE);
+    expect(
+      renderListCompletenessNoteText({
+        ...ENABLED_CONFIG,
+        noteText: "This list can be incomplete. See the full catalog: [Books](https://catalog.example.com/books/).",
+      })
+    ).toBe(RENDERED_NOTE);
   });
 });
 
 describe("resolveListCompletenessNoteParagraph", () => {
-  const question = "List all of Yogananda's books";
-  const answer = "Here are several titles from the library.";
-
-  it("appends the note once as a final markdown paragraph", () => {
-    const first = resolveListCompletenessNoteParagraph({
-      config: ENABLED_CONFIG,
-      question,
-      answer,
-    });
+  it("adds the note once for a 3-item list", () => {
+    const first = resolveNote();
     expect(first).toBe(`\n\n${RENDERED_NOTE}`);
-    const second = resolveListCompletenessNoteParagraph({
-      config: ENABLED_CONFIG,
-      question,
-      answer: `${answer}${first}`,
-    });
-    expect(second).toBeNull();
+    expect(resolveNote({ answer: `${THREE_ITEM_LIST}${first}` })).toBeNull();
   });
 
-  it("does not add the note when config is off", () => {
-    expect(
-      resolveListCompletenessNoteParagraph({
-        config: { ...ENABLED_CONFIG, enabled: false },
-        question,
-        answer,
-      })
-    ).toBeNull();
-    expect(
-      resolveListCompletenessNoteParagraph({
-        config: undefined,
-        question,
-        answer,
-      })
-    ).toBeNull();
+  it("does not add the note for decline prose", () => {
+    expect(resolveNote({ answer: DECLINE_PROSE })).toBeNull();
   });
 
-  it("does not add the note when the answer already has the catalog URL", () => {
-    expect(
-      resolveListCompletenessNoteParagraph({
-        config: ENABLED_CONFIG,
-        question,
-        answer: `See https://catalog.example.com/books/ for more.`,
-      })
-    ).toBeNull();
-    expect(
-      resolveListCompletenessNoteParagraph({
-        config: ENABLED_CONFIG,
-        question,
-        answer: `See https://catalog.example.com/books without a slash.`,
-      })
-    ).toBeNull();
+  it("does not add the note for a 2-item answer", () => {
+    expect(resolveNote({ answer: TWO_ITEM_LIST })).toBeNull();
   });
 
-  it("does not add the note for empty, error, refusal, or unstreamed answers", () => {
-    expect(
-      resolveListCompletenessNoteParagraph({
-        config: ENABLED_CONFIG,
-        question,
-        answer: "   ",
-      })
-    ).toBeNull();
-    expect(
-      resolveListCompletenessNoteParagraph({
-        config: ENABLED_CONFIG,
-        question,
-        answer,
-        isError: true,
-      })
-    ).toBeNull();
-    expect(
-      resolveListCompletenessNoteParagraph({
-        config: ENABLED_CONFIG,
-        question,
-        answer,
-        isRefusal: true,
-      })
-    ).toBeNull();
-    expect(
-      resolveListCompletenessNoteParagraph({
-        config: ENABLED_CONFIG,
-        question,
-        answer,
-        answerWasStreamed: false,
-      })
-    ).toBeNull();
-  });
-
-  it("does not add the note for a normal question", () => {
-    expect(
-      resolveListCompletenessNoteParagraph({
-        config: ENABLED_CONFIG,
-        question: "What is meditation?",
-        answer,
-      })
-    ).toBeNull();
+  it("does not add the note when config is off, the URL is present, the request is aborted, or the answer is empty", () => {
+    expect(resolveNote({ config: { ...ENABLED_CONFIG, enabled: false } })).toBeNull();
+    expect(resolveNote({ config: undefined })).toBeNull();
+    expect(resolveNote({ isListRequest: false })).toBeNull();
+    expect(resolveNote({ isAborted: true })).toBeNull();
+    expect(resolveNote({ answerWasStreamed: false })).toBeNull();
+    expect(resolveNote({ answer: "   " })).toBeNull();
+    expect(resolveNote({ answer: `${THREE_ITEM_LIST}\nSee https://catalog.example.com/books/` })).toBeNull();
   });
 });
 
 describe("warnListCompletenessNoteConfig", () => {
-  it("warns when enabled is true but required fields are missing", () => {
+  it("warns only when enabled is true and required fields are missing", () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
     warnListCompletenessNoteConfig("test-site", { enabled: true });
-    expect(warn).toHaveBeenCalledTimes(1);
-    warn.mockRestore();
-  });
-
-  it("does not warn for a complete enabled object", () => {
-    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
     warnListCompletenessNoteConfig("test-site", ENABLED_CONFIG);
-    expect(warn).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
   });
 });
 
 describe("bundled site config", () => {
-  it("enables listCompletenessNote only where config.json sets the object", () => {
+  it("enables listCompletenessNote only where config.json sets a complete https object", () => {
     const configPath = path.join(process.cwd(), "site-config", "config.json");
     const all = JSON.parse(fs.readFileSync(configPath, "utf8")) as Record<
       string,
@@ -282,8 +219,8 @@ describe("bundled site config", () => {
       const raw = parseListCompletenessNote(site.listCompletenessNote);
       if (isListCompletenessNoteEnabled(raw)) {
         enabledCount += 1;
-        expect(raw?.catalogUrl).toBe("https://www.ananda.org/books/");
-        expect(raw?.noteText).toContain("{catalogUrl}");
+        expect(raw?.catalogUrl?.startsWith("https://")).toBe(true);
+        expect(raw?.noteText).toContain("This list can be incomplete. See the full catalog:");
       } else {
         expect(raw?.enabled === true).toBe(false);
       }
