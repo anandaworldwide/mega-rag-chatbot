@@ -2,7 +2,7 @@
  * Live proof for the fetch-additional-sources answer guard.
  *
  * Calls setupAndExecuteLanguageModelChain with the production model path
- * (site-config modelName, grok-4.5 for ananda) and real Pinecone retrieval.
+ * (site-config modelName) and real Pinecone retrieval.
  * Does not start Next and does not call Vercel.
  *
  * Usage (from web/):
@@ -258,7 +258,7 @@ async function runOneQuestion(
   };
 }
 
-async function preflightExternalKeys(): Promise<string[]> {
+async function preflightExternalKeys(answerModel: string): Promise<string[]> {
   const rejected: string[] = [];
   const xaiKey = process.env.XAI_API_KEY || "";
   try {
@@ -269,7 +269,7 @@ async function preflightExternalKeys(): Promise<string[]> {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: "grok-4.5",
+        model: answerModel,
         messages: [{ role: "user", content: "Reply with the single word ok." }],
         max_tokens: 8,
       }),
@@ -312,14 +312,21 @@ async function main() {
     process.exit(2);
   }
 
-  const rejectedKeys = await preflightExternalKeys();
+  const siteConfig = loadSiteConfigSync();
+  if (!siteConfig) {
+    console.error("Live proof skipped. loadSiteConfigSync returned null.");
+    process.exit(2);
+  }
+  const answerModel = siteConfig.modelName || "unknown";
+
+  const rejectedKeys = await preflightExternalKeys(answerModel);
   if (rejectedKeys.length > 0) {
     const artifactDir = "/opt/cursor/artifacts";
     await mkdir(artifactDir, { recursive: true });
     const blocked = {
       generatedAt: new Date().toISOString(),
       siteId: process.env.SITE_ID,
-      modelName: "grok-4.5",
+      modelName: answerModel,
       presentEnv: presence.present,
       rejectedEnv: rejectedKeys,
       summary: {
@@ -327,7 +334,7 @@ async function main() {
         failed: 10,
         blocked: true,
         reason:
-          "Required env var names are present, but the live providers rejected the keys. Real grok-4.5 retrieval runs cannot start.",
+          `Required env var names are present, but the live providers rejected the keys. Real ${answerModel} retrieval runs cannot start.`,
       },
       rows: [
         ...Array.from({ length: 3 }, (_, index) => ({
@@ -335,7 +342,7 @@ async function main() {
           question: CHAPTERS_QUESTION,
           pass: false,
           failReason: `blocked: rejected ${rejectedKeys.join(", ")}`,
-          model: "grok-4.5",
+          model: answerModel,
           fetchedMore: false,
           completeList: false,
           retrievalRounds: 0,
@@ -349,7 +356,7 @@ async function main() {
           question: CHAKRAS_QUESTION,
           pass: false,
           failReason: `blocked: rejected ${rejectedKeys.join(", ")}`,
-          model: "grok-4.5",
+          model: answerModel,
           fetchedMore: false,
           completeList: false,
           retrievalRounds: 0,
@@ -363,7 +370,7 @@ async function main() {
           question: JAIRAM_QUESTION,
           pass: false,
           failReason: `blocked: rejected ${rejectedKeys.join(", ")}`,
-          model: "grok-4.5",
+          model: answerModel,
           fetchedMore: false,
           completeList: false,
           retrievalRounds: 0,
@@ -377,7 +384,7 @@ async function main() {
           question: KRIYA_QUESTION,
           pass: false,
           failReason: `blocked: rejected ${rejectedKeys.join(", ")}`,
-          model: "grok-4.5",
+          model: answerModel,
           fetchedMore: false,
           completeList: false,
           retrievalRounds: 0,
@@ -408,12 +415,6 @@ async function main() {
     console.error(
       `Live proof blocked. Present env names: ${presence.present.join(", ")}. Rejected by provider: ${rejectedKeys.join(", ")}.`
     );
-    process.exit(2);
-  }
-
-  const siteConfig = loadSiteConfigSync();
-  if (!siteConfig) {
-    console.error("Live proof skipped. loadSiteConfigSync returned null.");
     process.exit(2);
   }
 

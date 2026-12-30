@@ -165,7 +165,7 @@
     "enableWhatsNew": true,
     "enableApplySuggestions": true,
     "temperature": 0.4,
-    "modelName": "grok-4.5",
+    "modelName": "grok-4.20-0309-non-reasoning",
     "enableGeoAwareness": true,
     "enableGeographicLocationCheck": true,
     "enableRetrievalTools": true,
