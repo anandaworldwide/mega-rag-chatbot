@@ -1528,10 +1528,14 @@ describe("enableRetrievalTools site config", () => {
     { enableRetrievalTools?: boolean }
   >;
 
-  it("enables retrieval tools for ananda and jairam", () => {
-    expect(allConfigs.ananda.enableRetrievalTools).toBe(true);
+  it("keeps retrieval tools on for jairam and off for the preview site key", () => {
+    const publicKeys = Object.keys(allConfigs).filter((key) => key.endsWith("-public"));
+    for (const publicKey of publicKeys) {
+      const previewKey = publicKey.slice(0, -"-public".length);
+      expect(allConfigs[previewKey]?.enableRetrievalTools).toBe(false);
+      expect(allConfigs[publicKey]?.enableRetrievalTools).toBeUndefined();
+    }
     expect(allConfigs.jairam.enableRetrievalTools).toBe(true);
-    expect(allConfigs["ananda-public"]?.enableRetrievalTools).toBeUndefined();
     expect(allConfigs.crystal?.enableRetrievalTools).toBeUndefined();
   });
 });

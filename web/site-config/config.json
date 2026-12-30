@@ -165,15 +165,15 @@
     "enableWhatsNew": true,
     "enableApplySuggestions": true,
     "temperature": 0.4,
-    "modelName": "grok-4.5",
+    "modelName": "gpt-6-luna",
     "enableGeoAwareness": true,
     "enableGeographicLocationCheck": true,
-    "enableRetrievalTools": true,
+    "enableRetrievalTools": false,
     "enableFollowUpStreaming": true,
     "listCompletenessNote": {
       "enabled": true,
       "catalogUrl": "https://www.ananda.org/books/",
-      "noteText": "This list may not be complete. See the full catalog: [Books]({catalogUrl})."
+      "noteText": "This list can be incomplete. See the full catalog: [Books]({catalogUrl})."
     },
     "collapseFiltersInAdvancedDrawer": true,
     "feedbackIcon": "michael.jpeg",
