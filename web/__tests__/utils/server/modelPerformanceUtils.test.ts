@@ -1,6 +1,13 @@
 /** @jest-environment node */
 
+import * as fbadmin from "firebase-admin"
 import { ModelPerformanceAggregator, ModelPerformanceTracker } from "@/utils/server/modelPerformanceUtils"
+import { hashChatLogDocId, MAX_RETRIEVAL_TOOL_CALL_LOGS } from "@/utils/server/retrievalToolCallLog"
+
+const firestoreFn = fbadmin.firestore as unknown as { FieldValue?: { serverTimestamp: () => string } }
+if (!firestoreFn.FieldValue) {
+  firestoreFn.FieldValue = { serverTimestamp: () => "SERVER_TIMESTAMP" }
+}
 
 describe("ModelPerformanceAggregator", () => {
   it("aggregates model performance stats per model", () => {
@@ -81,5 +88,113 @@ describe("ModelPerformanceAggregator", () => {
       firstTokenGenerated: 2800,
     })
     expect(timings.tokenDelivery).toBe(0)
+  })
+
+  it("writes retrieval tool call fields on the performance record for 0, 1, and over-cap calls", () => {
+    const tracker = new ModelPerformanceTracker()
+    const savedContext = {
+      modelName: "gpt-4o",
+      siteId: "default",
+      collection: "whole_library",
+      sourceCount: 4,
+      requestType: "chat" as const,
+      status: "success" as const,
+      totalTokens: 10,
+      tokensPerSecond: 5,
+      chatLogDocId: "chat-doc-9",
+      isTemporarySession: false,
+    }
+
+    const zero = tracker.buildRecord(
+      {
+        startTime: 1000,
+        retrievalToolCalls: [],
+        firstRetrievalSourceIds: ["chunk-1"],
+        firstRetrievalSourceCount: 1,
+      },
+      savedContext
+    )
+    expect(zero.retrievalToolCalls).toEqual([])
+    expect(zero.firstRetrievalSourceIds).toEqual(["chunk-1"])
+    expect(zero.firstRetrievalSourceCount).toBe(1)
+    expect(zero.chatLogDocIdHash).toBe(hashChatLogDocId("chat-doc-9"))
+    expect(zero).not.toHaveProperty("chatLogDocId")
+    expect(zero).not.toHaveProperty("convId")
+
+    const oneCall = {
+      toolName: "get_adjacent_chunks",
+      args: { sourceId: "chunk-1", numBefore: 1, numAfter: 1 },
+      addedDocIds: ["chunk-2"],
+      addedSourceCount: 1,
+      durationMs: 88,
+    }
+    const one = tracker.buildRecord(
+      {
+        startTime: 1000,
+        retrievalToolCalls: [oneCall],
+        firstRetrievalSourceIds: ["chunk-1"],
+        firstRetrievalSourceCount: 1,
+      },
+      savedContext
+    )
+    expect(one.retrievalToolCalls).toEqual([oneCall])
+    expect(one.retrievalToolCalls?.[0].args).not.toHaveProperty("query")
+
+    const temp = tracker.buildRecord(
+      {
+        startTime: 1000,
+        retrievalToolCalls: [oneCall],
+        firstRetrievalSourceCount: 1,
+      },
+      { ...savedContext, isTemporarySession: true, chatLogDocId: "chat-doc-temp" }
+    )
+    expect(temp.chatLogDocIdHash).toBeUndefined()
+    expect(temp).not.toHaveProperty("convId")
+    expect(temp.retrievalToolCalls).toHaveLength(1)
+
+    const many = Array.from({ length: MAX_RETRIEVAL_TOOL_CALL_LOGS + 2 }, (_, index) => ({
+      toolName: "search_more_sources",
+      args: { queryLength: index, k: 4 },
+      addedDocIds: [`chunk-added-${index}`],
+      addedSourceCount: 1,
+      durationMs: 10 + index,
+    }))
+    const capped = tracker.buildRecord(
+      {
+        startTime: 1000,
+        retrievalToolCalls: many,
+        firstRetrievalSourceCount: 0,
+      },
+      savedContext
+    )
+    expect(capped.retrievalToolCalls).toHaveLength(MAX_RETRIEVAL_TOOL_CALL_LOGS)
+    expect(capped.retrievalToolCalls?.[0].args.queryLength).toBe(0)
+    expect(capped.retrievalToolCalls?.[0].args).not.toHaveProperty("query")
+  })
+
+  it("still returns a performance record when retrieval log attachment throws", () => {
+    const tracker = new ModelPerformanceTracker()
+    const metrics = {
+      startTime: 1000,
+      get retrievalToolCalls(): never {
+        throw new Error("attach failed")
+      },
+    }
+
+    const record = tracker.buildRecord(metrics, {
+      modelName: "gpt-4o",
+      siteId: "default",
+      collection: "whole_library",
+      sourceCount: 4,
+      requestType: "chat",
+      status: "success",
+      totalTokens: 10,
+      tokensPerSecond: 5,
+    })
+
+    expect(record.model).toBe("gpt-4o")
+    expect(record.timings.toolRounds).toBe(0)
+    expect(record.retrievalToolCalls).toBeUndefined()
+    expect(console.warn).toHaveBeenCalled()
   })
 })

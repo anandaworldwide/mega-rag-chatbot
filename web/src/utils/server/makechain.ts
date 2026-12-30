@@ -184,6 +184,10 @@ import {
   shouldBindRetrievalTools,
   shouldSkipFurtherRetrievalAfterExpansion,
 } from "@/utils/server/tools/retrievalTools";
+import {
+  recordFirstRetrievalSourcesSafely,
+  recordRetrievalToolCallSafely,
+} from "@/utils/server/retrievalToolCallLog";
 import { sendOpsAlert } from "./emailOps";
 import {
   buildActiveFilterPromptData,
@@ -2352,6 +2356,7 @@ export async function setupAndExecuteLanguageModelChain(
         timingMetrics.toolRounds = timingMetrics.toolRounds ?? 0;
         timingMetrics.retrievalToolMs = timingMetrics.retrievalToolMs ?? 0;
         timingMetrics.completeListRequested = false;
+        recordFirstRetrievalSourcesSafely(timingMetrics, result.sourceDocuments);
       }
 
       // Handle tool calls with proper loop (OpenAI tool_calls + Anthropic tool_use / JSON fallback)
@@ -2706,9 +2711,22 @@ export async function setupAndExecuteLanguageModelChain(
 
             const toolResults: Array<{ tool_call_id: string; content: string }> = [];
             const newlyFetchedDocs: Document[] = [];
+            const pendingRetrievalCallLogs: Array<{
+              toolName: string;
+              args: unknown;
+              documents: Document[];
+              durationMs: number;
+              knownSourceIds: string[];
+            }> = [];
             const toolRoundStart = Date.now();
 
             for (const toolCall of pendingToolCalls) {
+              const toolCallStart = Date.now();
+              let retrievalDocuments: Document[] = [];
+              const knownSourceIdsAtCall =
+                isRetrievalToolName(toolCall.name) && retrievalToolContext
+                  ? Array.from(retrievalToolContext.knownSourceIds)
+                  : [];
               try {
                 console.log(`🔧 Executing tool: ${toolCall.name} with args:`, toolCall.args);
                 if (isRetrievalToolName(toolCall.name)) {
@@ -2723,6 +2741,7 @@ export async function setupAndExecuteLanguageModelChain(
                   if (retrievalResult.ok === false) {
                     retrievalFetchFailed = true;
                   }
+                  retrievalDocuments = retrievalResult.documents;
                   newlyFetchedDocs.push(...retrievalResult.documents);
                   toolResults.push({
                     tool_call_id: toolCall.id,
@@ -2749,12 +2768,29 @@ export async function setupAndExecuteLanguageModelChain(
                   content: JSON.stringify({ error: error instanceof Error ? error.message : "Unknown error" }),
                 });
               }
+              if (isRetrievalToolName(toolCall.name)) {
+                pendingRetrievalCallLogs.push({
+                  toolName: toolCall.name,
+                  args: toolCall.args,
+                  documents: retrievalDocuments,
+                  durationMs: Date.now() - toolCallStart,
+                  knownSourceIds: knownSourceIdsAtCall,
+                });
+              }
             }
 
             if (timingMetrics && isRetrievalRound) {
               timingMetrics.toolRounds = (Number(timingMetrics.toolRounds) || 0) + 1;
               timingMetrics.retrievalToolMs =
                 (Number(timingMetrics.retrievalToolMs) || 0) + (Date.now() - toolRoundStart);
+            }
+
+            for (const callLog of pendingRetrievalCallLogs) {
+              try {
+                recordRetrievalToolCallSafely(timingMetrics, callLog);
+              } catch (error) {
+                console.warn("Failed to record retrieval tool call for performance logging:", error);
+              }
             }
 
             if (newlyFetchedDocs.length > 0) {

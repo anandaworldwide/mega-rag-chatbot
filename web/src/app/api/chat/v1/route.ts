@@ -93,6 +93,7 @@ import { generateTitle } from "@/utils/server/titleGeneration";
 import { firestoreUpdate } from "@/utils/server/firestoreRetryUtils";
 import { updateUserActivity } from "@/utils/server/userActivityUtils";
 import { ModelPerformanceRecordContext, ModelPerformanceTracker } from "@/utils/server/modelPerformanceUtils";
+import type { RetrievalToolCallLog } from "@/utils/server/retrievalToolCallLog";
 import { buildTtfbMetricsPayload, logTtfbMetrics, resolveTtfbExperiment } from "@/utils/server/ttfbMetrics";
 import { RequestSpanRecorder } from "@/utils/server/requestSpanRecorder";
 import { computeStreamRate } from "@/utils/server/streamRate";
@@ -165,6 +166,9 @@ interface TimingMetrics {
   answerModelStart?: number;
   toolRounds?: number;
   retrievalToolMs?: number;
+  retrievalToolCalls?: RetrievalToolCallLog[];
+  firstRetrievalSourceIds?: string[];
+  firstRetrievalSourceCount?: number;
   systemPromptTokens?: number;
   contextTokens?: number;
   historyTokens?: number;
@@ -985,6 +989,7 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
       let titleGenerationPromise: Promise<string | null> | undefined;
       let requestStatus: "success" | "error" = "success";
       let persistAfterClose: (() => Promise<void>) | null = null;
+      let savedDocIdForAfter: string | null = null;
 
       const sendData = (data: StreamingResponseData) => {
         if (!isControllerClosed) {
@@ -1206,7 +1211,6 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
 
         // Keep the stream open until docId and suggestions are sent. Do not wait
         // for first byte: tokens and done already went to the client.
-        let savedDocIdForAfter: string | null = null;
         try {
           if (sanitizedInput.temporarySession) {
             const suggestions = await suggestionsPromise;
@@ -1349,6 +1353,10 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
           totalTokens: timingMetrics.totalTokens || 0,
           tokensPerSecond: timingMetrics.tokensPerSecond || 0,
           experiment: resolveTtfbExperiment(),
+          isTemporarySession: sanitizedInput.temporarySession === true,
+          ...(savedDocIdForAfter && sanitizedInput.temporarySession !== true
+            ? { chatLogDocId: savedDocIdForAfter }
+            : {}),
         };
 
         scheduleAfterResponse(async () => {
