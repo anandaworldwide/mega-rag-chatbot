@@ -29,6 +29,18 @@ export type LibraryConfigEntry =
       accessEmailsEnv?: string;
     };
 
+export interface LoginAccessInfoConfig {
+  prompt: string;
+  actionLabel: string;
+  title: string;
+  paragraphs: string[];
+}
+
+export interface LoginHelpConfig {
+  accessInfo?: LoginAccessInfoConfig;
+  showContactUs?: boolean;
+}
+
 export interface AccessControlConfig {
   enabled?: boolean;
   levels: AccessControlLevelConfig[];
@@ -149,6 +161,7 @@ export interface SiteConfig {
     };
   };
   adminAccessGuidelines?: string; // Site-specific guidelines for who can access the chatbot (shown in admin panel)
+  loginHelp?: LoginHelpConfig; // Optional sign-in access copy and Contact us links
   /**
    * Reminder schedule for pending access-request emails.
    * Site config only. No environment variable.

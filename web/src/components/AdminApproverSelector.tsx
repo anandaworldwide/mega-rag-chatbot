@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { fetchWithAuth } from "@/utils/client/tokenManager";
 import { SiteConfig } from "@/types/siteConfig";
+import { LoginContactUsFollowUp, isLoginContactUsEnabled } from "@/components/LoginContactUsLink";
 
 interface AdminApprover {
   name: string;
@@ -196,7 +197,10 @@ export default function AdminApproverSelector({
   if (error && !approversConfig) {
     return (
       <div className="bg-red-50 border border-red-200 rounded-lg p-4">
-        <p className="text-red-800 text-sm">{error}</p>
+        <p className="text-red-800 text-sm">
+          <span>{error}</span>
+          <LoginContactUsFollowUp enabled={isLoginContactUsEnabled(siteConfig)} />
+        </p>
       </div>
     );
   }
@@ -204,7 +208,10 @@ export default function AdminApproverSelector({
   if (!approversConfig || approversConfig.regions.length === 0) {
     return (
       <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
-        <p className="text-yellow-800 text-sm">No admin approvers are currently available. Please contact support.</p>
+        <p className="text-yellow-800 text-sm">
+          <span>No admin approvers are currently available. Please contact support.</span>
+          <LoginContactUsFollowUp enabled={isLoginContactUsEnabled(siteConfig)} />
+        </p>
       </div>
     );
   }
@@ -214,7 +221,10 @@ export default function AdminApproverSelector({
   if (!hasAdmins) {
     return (
       <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
-        <p className="text-yellow-800 text-sm">No admin approvers are currently available. Please contact support.</p>
+        <p className="text-yellow-800 text-sm">
+          <span>No admin approvers are currently available. Please contact support.</span>
+          <LoginContactUsFollowUp enabled={isLoginContactUsEnabled(siteConfig)} />
+        </p>
       </div>
     );
   }
@@ -230,7 +240,11 @@ export default function AdminApproverSelector({
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label htmlFor="requester-name" id="requester-name-label" className="block text-sm font-medium text-gray-700 mb-2">
+          <label
+            htmlFor="requester-name"
+            id="requester-name-label"
+            className="block text-sm font-medium text-gray-700 mb-2"
+          >
             Full Name
           </label>
           <input
@@ -249,7 +263,11 @@ export default function AdminApproverSelector({
         </div>
 
         <div>
-          <label htmlFor="requester-email" id="requester-email-label" className="block text-sm font-medium text-gray-700 mb-2">
+          <label
+            htmlFor="requester-email"
+            id="requester-email-label"
+            className="block text-sm font-medium text-gray-700 mb-2"
+          >
             Email Address
           </label>
           <input
@@ -434,7 +452,10 @@ export default function AdminApproverSelector({
 
         {error && (
           <div className="bg-red-50 border border-red-200 rounded-lg p-3">
-            <p className="text-red-800 text-sm">{error}</p>
+            <p className="text-red-800 text-sm">
+              <span>{error}</span>
+              <LoginContactUsFollowUp enabled={isLoginContactUsEnabled(siteConfig)} />
+            </p>
           </div>
         )}
         {info && (
