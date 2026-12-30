@@ -31,8 +31,12 @@ import { getChatModel, isAnthropicModel, type GrokReasoningEffort } from "@/util
 import {
   applyTestCacheBust,
   buildTestMetricsPayload,
+  contentHasFinalReminder,
+  insertFinalReminderBeforeQuestion,
+  noteFinalReminderApplied,
   recordTestModelCall,
   resolveTestServiceTier,
+  TEST_ARM_F_FINAL_REMINDER,
   toTestSources,
   type TestTurnRuntime,
   type TestUsageBag,
@@ -70,6 +74,51 @@ function recordHedgeDecision(timingMetrics: Record<string, unknown> | undefined,
 function testTurnFromTiming(timingMetrics: Record<string, unknown> | undefined): TestTurnRuntime | null {
   const turn = timingMetrics?._testTurn;
   return turn && typeof turn === "object" ? (turn as TestTurnRuntime) : null;
+}
+
+function coerceAnswerMessages(promptValue: unknown): unknown[] | null {
+  if (Array.isArray(promptValue)) {
+    return promptValue;
+  }
+  if (promptValue && typeof promptValue === "object" && "toChatMessages" in promptValue) {
+    const toChatMessages = (promptValue as { toChatMessages?: () => unknown }).toChatMessages;
+    if (typeof toChatMessages === "function") {
+      const messages = toChatMessages.call(promptValue);
+      if (Array.isArray(messages)) {
+        return messages;
+      }
+    }
+  }
+  return null;
+}
+
+/** Arm F only: one reminder copy per answer-model call, after retrieved context. */
+function applyArmFFinalReminder<T>(promptValue: T, timingMetrics: Record<string, unknown> | undefined): T {
+  const turn = testTurnFromTiming(timingMetrics);
+  if (!turn?.finalReminder) {
+    return promptValue;
+  }
+  const messages = coerceAnswerMessages(promptValue);
+  if (!messages) {
+    return promptValue;
+  }
+  if (messages.some((message) => contentHasFinalReminder((message as { content?: unknown })?.content))) {
+    return messages as T;
+  }
+  const reminder = TEST_ARM_F_FINAL_REMINDER;
+  noteFinalReminderApplied(timingMetrics as TestUsageBag);
+  if (messages.length > 2) {
+    return [...messages, new HumanMessage(reminder)] as T;
+  }
+  return messages.map((message, index) => {
+    if (index === 1) {
+      const content = (message as { content?: unknown })?.content;
+      if (typeof content === "string") {
+        return new HumanMessage(insertFinalReminderBeforeQuestion(content, reminder));
+      }
+    }
+    return message;
+  }) as T;
 }
 
 /**
@@ -1674,7 +1723,7 @@ Error details: ${errorString}`,
         timingMetrics.answerModelStart = Date.now();
       }
       markSpanStart(timingMetrics, "answerModelWait");
-      return promptValue;
+      return applyArmFFinalReminder(promptValue, timingMetrics);
     },
     RunnableLambda.from(async (promptValue: unknown, config?: { callbacks?: unknown }) => {
       const streamModel = answerModel as unknown as {
@@ -2577,10 +2626,13 @@ export async function setupAndExecuteLanguageModelChain(
           }
           markSpanStart(timingMetrics, "answerModelWait");
 
-          const recoveryMessages = [
-            new SystemMessage(applyTestCacheBust(reinvokeMessages.system, testTurn?.cacheBustPrefix)),
-            new HumanMessage(reinvokeMessages.human),
-          ];
+          const recoveryMessages = applyArmFFinalReminder(
+            [
+              new SystemMessage(applyTestCacheBust(reinvokeMessages.system, testTurn?.cacheBustPrefix)),
+              new HumanMessage(reinvokeMessages.human),
+            ],
+            timingMetrics
+          );
           let recoveryResponse: any = null;
           let recoveryBuffered = "";
           const forcedGate = streamFollowUp
@@ -2926,16 +2978,19 @@ export async function setupAndExecuteLanguageModelChain(
             }
             markSpanStart(timingMetrics, "answerModelWait");
 
-            const messages = [
-              new SystemMessage(systemPrompt),
-              new HumanMessage(humanPrompt),
-              new AIMessage({
-                content:
-                  hadNativeToolCalls && typeof currentResponse?.content === "string" ? currentResponse.content : "",
-                tool_calls: assistantToolCalls,
-              }),
-              ...allToolMessages,
-            ];
+            const messages = applyArmFFinalReminder(
+              [
+                new SystemMessage(systemPrompt),
+                new HumanMessage(humanPrompt),
+                new AIMessage({
+                  content:
+                    hadNativeToolCalls && typeof currentResponse?.content === "string" ? currentResponse.content : "",
+                  tool_calls: assistantToolCalls,
+                }),
+                ...allToolMessages,
+              ],
+              timingMetrics
+            );
 
             // Buffer every retrieval follow-up stream so leaked tool text never hits the client.
             const bufferRetrievalFollowUp = isRetrievalRound;
@@ -3275,6 +3330,8 @@ export async function setupAndExecuteLanguageModelChain(
             returnedServiceTier: usageBag.returnedServiceTier ?? null,
             costUsd: usageBag.costUsd ?? null,
             calls: usageBag.testCalls || [],
+            finalReminderApplied: usageBag.finalReminderApplied === true,
+            finalReminderCalls: Number(usageBag.finalReminderCalls) || 0,
           },
           hedgeFired: timingMetrics?.hedgeFired === true,
           hedgeWinner: timingMetrics?.hedgeWinner === "hedge" ? "hedge" : "primary",

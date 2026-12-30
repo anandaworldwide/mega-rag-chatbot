@@ -1,4 +1,4 @@
-export type TestArmId = "A" | "B" | "C" | "D" | "E";
+export type TestArmId = "A" | "B" | "C" | "D" | "E" | "F";
 
 export type GrokReasoningEffortOverride = "none" | "low";
 
@@ -11,6 +11,7 @@ export type TestModelCallDetail = {
   completionTokens: number;
   reasoningTokens: number;
   costUsd: number | null;
+  finalReminderApplied?: boolean;
 };
 
 export type TestSourceDoc = {
@@ -54,4 +55,6 @@ export type TestMetricsPayload = {
   documentSaveMs: number;
   totalSessionMs: number;
   calls: TestModelCallDetail[];
+  finalReminderApplied: boolean;
+  finalReminderCalls: number;
 };

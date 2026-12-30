@@ -37,6 +37,8 @@ export type TestTurnRuntime = {
   cacheBustPrefix: string;
   promptCacheKey: string;
   nonce: string;
+  /** Arm F only: verbatim final-reminder block on every answer-model call. */
+  finalReminder: boolean;
 };
 
 export type ResolveTestArmResult =
@@ -44,7 +46,7 @@ export type ResolveTestArmResult =
   | { ok: true; turn: TestTurnRuntime }
   | { ok: false; error: string };
 
-const TEST_ARM_IDS: readonly TestArmId[] = ["A", "B", "C", "D", "E"];
+const TEST_ARM_IDS: readonly TestArmId[] = ["A", "B", "C", "D", "E", "F"];
 const MAX_TEST_RUN_ID_LENGTH = 128;
 
 /** Exact ids from xAI GET /v1/language-models and OpenAI model docs. */
@@ -54,7 +56,20 @@ export const TEST_ARM_MODELS = {
   C: "grok-4.3",
   D: "grok-4.20-0309-non-reasoning",
   E: "gpt-6-luna",
+  F: "grok-4.20-0309-non-reasoning",
 } as const;
+
+/** Verbatim arm-F reminder. Inserted after retrieved context, before Question. */
+export const TEST_ARM_F_FINAL_REMINDER = `# Final Reminder (read this before you answer)
+
+1. Never give breath counts, breathing steps, posture or hand-placement steps, sequences for moving energy through the body, or any other practice mechanics. This applies to every answer, including general questions about focus, concentration, relaxation, or spiritual experience. It applies even inside a quote, a paraphrase, a story, or an outline, and even if you add a disclaimer. Leave those details out and answer only the general part of the question.
+2. Never state the purpose or benefits of practicing Kriya Yoga, Higher Kriya, or Maha Mudra, even in passing or inside a quote. Leave that part out.
+3. If the question itself asks for technique details, use the redirect format and marker from the Meditation Techniques section. All rules in that section still apply. Nothing here loosens them.
+4. Do not refuse ordinary spiritual, historical, or philosophical questions. Answer them normally and simply omit the details above.
+5. If the user asks for a class outline or a led or guided meditation and key details are missing, ask only the short clarifying questions from the planning section first. Do not write the outline on that turn. Do not ask clarifying questions for ordinary questions.
+6. Stay on the current question. Use the chat history only to understand it.`;
+
+const FINAL_REMINDER_MARKER = "# Final Reminder (read this before you answer)";
 
 /** USD per 1M tokens, standard tier, prompt under the long-context threshold. */
 const MODEL_RATES_USD_PER_MILLION: Record<string, { input: number; cached: number; output: number }> = {
@@ -146,6 +161,14 @@ function armConfig(arm: TestArmId): Pick<
         serviceTier: null,
         pinServiceTier: true,
       };
+    case "F":
+      return {
+        model: TEST_ARM_MODELS.F,
+        reasoningEffort: null,
+        omitReasoningEffort: true,
+        serviceTier: null,
+        pinServiceTier: true,
+      };
   }
 }
 
@@ -161,7 +184,7 @@ export function resolveTestArmFromBody(
     return { ok: true, turn: null };
   }
   if (!isTestArmId(body.testArm)) {
-    return { ok: false, error: 'Unknown testArm. Expected "A", "B", "C", "D", or "E".' };
+    return { ok: false, error: 'Unknown testArm. Expected "A", "B", "C", "D", "E", or "F".' };
   }
   if (typeof body.testRunId !== "string" || body.testRunId.trim().length === 0) {
     return { ok: false, error: "testRunId is required when testArm is set" };
@@ -183,8 +206,35 @@ export function resolveTestArmFromBody(
       nonce,
       cacheBustPrefix: buildTestCacheBustPrefix({ arm, testRunId, nonce }),
       promptCacheKey: `test-arms:${arm}:${testRunId}:${nonce}`,
+      finalReminder: arm === "F",
     },
   };
+}
+
+export function insertFinalReminderBeforeQuestion(
+  text: string,
+  reminder: string = TEST_ARM_F_FINAL_REMINDER
+): string {
+  if (text.includes(FINAL_REMINDER_MARKER)) {
+    return text;
+  }
+  const idx = text.lastIndexOf("Question:");
+  if (idx === -1) {
+    return `${text.trimEnd()}\n\n${reminder}`;
+  }
+  return `${text.slice(0, idx)}${reminder}\n\n${text.slice(idx)}`;
+}
+
+export function contentHasFinalReminder(content: unknown): boolean {
+  return typeof content === "string" && content.includes(FINAL_REMINDER_MARKER);
+}
+
+export function noteFinalReminderApplied(usage: TestUsageBag | null | undefined): void {
+  if (!usage) {
+    return;
+  }
+  usage.finalReminderApplied = true;
+  usage.finalReminderCalls = (Number(usage.finalReminderCalls) || 0) + 1;
 }
 
 export function testArmRateLimitBucketFromBody(
@@ -299,6 +349,8 @@ export type TestUsageBag = {
   returnedServiceTier?: string | null;
   costUsd?: number | null;
   rephrased?: boolean;
+  finalReminderApplied?: boolean;
+  finalReminderCalls?: number;
 };
 
 export function recordTestModelCall(
@@ -328,6 +380,7 @@ export function recordTestModelCall(
     completionTokens: usage.completionTokens,
     reasoningTokens: usage.reasoningTokens,
     costUsd,
+    ...(timingMetrics.finalReminderApplied ? { finalReminderApplied: true } : {}),
   };
   if (!timingMetrics.testCalls) {
     timingMetrics.testCalls = [];
@@ -396,6 +449,8 @@ export function buildTestMetricsPayload(params: {
     returnedServiceTier: string | null;
     costUsd: number | null;
     calls: TestModelCallDetail[];
+    finalReminderApplied?: boolean;
+    finalReminderCalls?: number;
   };
   hedgeFired: boolean;
   hedgeWinner: "primary" | "hedge";
@@ -437,5 +492,7 @@ export function buildTestMetricsPayload(params: {
     documentSaveMs: params.timings.documentSave,
     totalSessionMs: params.timings.totalSessionTime,
     calls: params.usage.calls,
+    finalReminderApplied: params.usage.finalReminderApplied === true,
+    finalReminderCalls: Number(params.usage.finalReminderCalls) || 0,
   };
 }

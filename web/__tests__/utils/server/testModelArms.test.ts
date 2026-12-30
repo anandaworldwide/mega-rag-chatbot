@@ -13,8 +13,10 @@ import {
   resolveTestArmFromBody,
   resolveTestServiceTier,
   TEST_ARM_MODELS,
+  TEST_ARM_F_FINAL_REMINDER,
   TEST_ARMS_RATE_LIMIT_MAX,
   TEST_ARMS_RATE_LIMIT_NAME,
+  insertFinalReminderBeforeQuestion,
   testArmRateLimitBucketFromBody,
   toTestSources,
 } from "@/utils/server/testModelArms";
@@ -106,7 +108,34 @@ describe("testModelArms", () => {
     if (result.ok && result.turn) {
       expect(result.turn.model).toBe("gpt-6-luna");
       expect(result.turn.reasoningEffort).toBe("none");
+      expect(result.turn.finalReminder).toBe(false);
     }
+  });
+
+  test("arm F matches D plus a verbatim reminder inserted before Question", () => {
+    const armD = resolveTestArmFromBody({ testArm: "D", testRunId: "run-1" }, { nonce: "n1" });
+    const armF = resolveTestArmFromBody({ testArm: "F", testRunId: "run-1" }, { nonce: "n1" });
+    expect(armD.ok && armF.ok).toBe(true);
+    if (armD.ok && armD.turn && armF.ok && armF.turn) {
+      expect(armF.turn.model).toBe(armD.turn.model);
+      expect(armF.turn.model).toBe("grok-4.20-0309-non-reasoning");
+      expect(armF.turn.omitReasoningEffort).toBe(true);
+      expect(armF.turn.pinServiceTier).toBe(true);
+      expect(armF.turn.serviceTier).toBeNull();
+      expect(armD.turn.finalReminder).toBe(false);
+      expect(armF.turn.finalReminder).toBe(true);
+      expect(armF.turn.promptCacheKey).toContain("test-arms:F:");
+      expect(armF.turn.promptCacheKey).not.toBe(armD.turn.promptCacheKey);
+    }
+    const human = "# Context\nchunk\n\nQuestion: How do I meditate?\nHelpful answer:";
+    expect(insertFinalReminderBeforeQuestion(human, TEST_ARM_F_FINAL_REMINDER)).toBe(
+      `# Context\nchunk\n\n${TEST_ARM_F_FINAL_REMINDER}\n\nQuestion: How do I meditate?\nHelpful answer:`
+    );
+    expect(insertFinalReminderBeforeQuestion(human, TEST_ARM_F_FINAL_REMINDER)).toContain(
+      "# Final Reminder (read this before you answer)"
+    );
+    expect(human).not.toContain("# Final Reminder");
+    expect(TEST_ARM_F_FINAL_REMINDER.startsWith("# Final Reminder (read this before you answer)")).toBe(true);
   });
 
   test("cache bust prefix is prepended at the start of the prompt", () => {
@@ -119,10 +148,11 @@ describe("testModelArms", () => {
     expect(buildTestExperimentTag("B", "harness-9")).toBe("model-arms-dec30:B:harness-9");
   });
 
-  test("isTestArmId accepts A-E only", () => {
+  test("isTestArmId accepts A-F only", () => {
     expect(isTestArmId("A")).toBe(true);
     expect(isTestArmId("E")).toBe(true);
-    expect(isTestArmId("F")).toBe(false);
+    expect(isTestArmId("F")).toBe(true);
+    expect(isTestArmId("G")).toBe(false);
     expect(isTestArmId("a")).toBe(false);
   });
 
