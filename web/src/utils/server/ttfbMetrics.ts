@@ -10,7 +10,8 @@
  * chain, geoIntent, promptLoad, rephrase, retrieval, answerModelWait, retrievalTool.
  *
  * Browser line (`source: "browser"`): requestId, metricsId, clientRequestId, browserTtfbMs.
- * Hedge fields: hedgeFired (true if the backup call started), hedgeWinner ("primary"|"hedge").
+ * Hedge fields: hedgeFired and hedgeWinner stay at the top level for current readers.
+ * hedgeCalls lists every model call: name, fired, winner, and firstTokenMs.
  * Never log the question text. questionHash is SHA-256(trimmed question).slice(0, 12).
  * requestId is the value after the last "::" in x-vercel-id.
  * metricsId is the chat-page join id. It does not turn on the request lock.
@@ -20,6 +21,7 @@
 import fs from "fs";
 import path from "path";
 import { resolveGrokReasoningEffort, isGrokModel } from "@/utils/server/llmProvider";
+import type { HedgeCallMetrics, HedgeWinner } from "@/utils/server/firstTokenHedge";
 
 /** Rough token estimate used elsewhere in makechain (~4 chars/token). */
 export function estimatePromptTokens(text: string): number {
@@ -88,8 +90,9 @@ export type TtfbMetricsPayload = {
   totalCharacters: number;
   tokensPerSecond: number;
   hedgeFired: boolean;
-  hedgeWinner: "primary" | "hedge";
-  [spanField: string]: string | number | boolean | null;
+  hedgeWinner: HedgeWinner;
+  hedgeCalls: HedgeCallMetrics[];
+  [spanField: string]: string | number | boolean | null | HedgeCallMetrics[];
 };
 
 export function resolveTtfbExperiment(): string {
@@ -230,7 +233,8 @@ export function buildTtfbMetricsPayload(params: {
   totalCharacters?: number;
   tokensPerSecond?: number;
   hedgeFired?: boolean;
-  hedgeWinner?: "primary" | "hedge";
+  hedgeWinner?: HedgeWinner;
+  hedgeCalls?: HedgeCallMetrics[];
   spanFields?: Record<string, number>;
 }): TtfbMetricsPayload {
   const reasoningEffort = isGrokModel(params.model) ? resolveGrokReasoningEffort() : null;
@@ -270,8 +274,26 @@ export function buildTtfbMetricsPayload(params: {
     tokensPerSecond: params.tokensPerSecond ?? 0,
     hedgeFired: params.hedgeFired === true,
     hedgeWinner: params.hedgeWinner === "hedge" ? "hedge" : "primary",
+    hedgeCalls: normalizeHedgeCalls(params.hedgeCalls),
     ...(params.spanFields || {}),
   };
+}
+
+export function normalizeHedgeCalls(value: unknown): HedgeCallMetrics[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.map((item) => {
+    const record = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
+    const firstTokenMs =
+      typeof record.firstTokenMs === "number" && Number.isFinite(record.firstTokenMs) ? record.firstTokenMs : null;
+    return {
+      name: typeof record.name === "string" && record.name ? record.name : "answer",
+      fired: record.fired === true,
+      winner: record.winner === "hedge" ? "hedge" : "primary",
+      firstTokenMs,
+    };
+  });
 }
 
 export function logTtfbMetrics(payload: object): void {

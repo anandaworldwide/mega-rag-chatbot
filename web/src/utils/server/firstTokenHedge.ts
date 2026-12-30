@@ -2,6 +2,8 @@
  * Hedged first-token streaming: if the primary model call emits no answer
  * text before HEDGE_FIRST_TOKEN_MS, start an identical second call.
  * The first call that emits a text token wins. The loser is aborted.
+ * After the backup starts, a completed reply with tool calls also wins.
+ * An empty reply does not win while the other call is still open.
  * Tokens from the two calls are never mixed.
  *
  * 20s: a 6s backup fired on 22 of 85 preview turns with 0 hedge wins and
@@ -16,11 +18,20 @@ export type HedgeWinner = "primary" | "hedge";
 export type HedgeDecision = {
   hedgeFired: boolean;
   hedgeWinner: HedgeWinner;
+  firstTokenMs: number | null;
+};
+
+export type HedgeCallMetrics = {
+  name: string;
+  fired: boolean;
+  winner: HedgeWinner;
+  firstTokenMs: number | null;
 };
 
 export type HedgedStreamOptions<T> = {
   startStream: (signal: AbortSignal) => AsyncIterable<T>;
   extractText: (chunk: T) => string;
+  hasToolCalls?: (chunk: T) => boolean;
   onChunk: (chunk: T) => void | Promise<void>;
   delayMs?: number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -97,6 +108,8 @@ export async function consumeHedgedStream<T>(options: HedgedStreamOptions<T>): P
   const delayMs = options.delayMs ?? HEDGE_FIRST_TOKEN_MS;
   const sleep = options.sleep ?? defaultSleep;
   const extractText = options.extractText;
+  const hasToolCalls = options.hasToolCalls;
+  const startedAt = performance.now();
 
   const primaryAbort = new AbortController();
   const hedgeAbort = new AbortController();
@@ -109,9 +122,22 @@ export async function consumeHedgedStream<T>(options: HedgedStreamOptions<T>): P
   let winner: HedgeWinner | null = null;
   let primaryDone = false;
   let hedgeDone = false;
+  let firstTokenMs: number | null = null;
 
   const primaryBuffered: T[] = [];
   const hedgeBuffered: T[] = [];
+
+  const markFirstToken = (chunk: T) => {
+    if (firstTokenMs !== null) {
+      return;
+    }
+    if (extractText(chunk) || hasToolCalls?.(chunk) === true) {
+      firstTokenMs = Math.round(performance.now() - startedAt);
+    }
+  };
+
+  const bufferHasToolCalls = (buffer: T[]) =>
+    Boolean(hasToolCalls) && buffer.some((chunk) => hasToolCalls!(chunk));
 
   const queue: HedgeEvent<T>[] = [];
   let wake: (() => void) | null = null;
@@ -191,12 +217,15 @@ export async function consumeHedgedStream<T>(options: HedgedStreamOptions<T>): P
           if (winner === null && !hedgeFired) {
             delayAbort.abort();
             await chooseWinner("primary");
+          } else if (winner === null && hedgeFired && bufferHasToolCalls(primaryBuffered)) {
+            await chooseWinner("primary");
           } else if (winner === null && hedgeDone) {
             await chooseWinner("primary");
           }
           continue;
         }
         const chunk = event.result.chunk as T;
+        markFirstToken(chunk);
         if (extractText(chunk)) {
           await chooseWinner("primary", chunk);
         } else {
@@ -207,12 +236,15 @@ export async function consumeHedgedStream<T>(options: HedgedStreamOptions<T>): P
 
       if (event.result.done) {
         hedgeDone = true;
-        if (winner === null && primaryDone) {
+        if (winner === null && bufferHasToolCalls(hedgeBuffered)) {
+          await chooseWinner("hedge");
+        } else if (winner === null && primaryDone) {
           await chooseWinner("primary");
         }
         continue;
       }
       const chunk = event.result.chunk as T;
+      markFirstToken(chunk);
       if (extractText(chunk)) {
         await chooseWinner("hedge", chunk);
       } else {
@@ -250,7 +282,7 @@ export async function consumeHedgedStream<T>(options: HedgedStreamOptions<T>): P
       await options.onChunk(event.result.chunk as T);
     }
 
-    return { hedgeFired, hedgeWinner: winner ?? "primary" };
+    return { hedgeFired, hedgeWinner: winner ?? "primary", firstTokenMs };
   } finally {
     delayAbort.abort();
     if (winner !== "hedge") {

@@ -229,6 +229,86 @@ describe("stream tokens reach the client once", () => {
   });
 });
 
+describe("hedge tool-call replies and per-call metrics", () => {
+  test("streamHedgedAnswer lets a completed tool-call reply win after the hedge starts", async () => {
+    const received: unknown[] = [];
+    const timingMetrics: Record<string, unknown> = {};
+    const toolChunk = {
+      content: "",
+      tool_call_chunks: [{ name: "search_more_sources", args: '{"query":"x"}', index: 0 }],
+    };
+    let started = 0;
+
+    await streamHedgedAnswer(
+      {
+        stream: (_messages: unknown, streamOptions?: { signal?: AbortSignal }) => {
+          started += 1;
+          const signal = streamOptions?.signal ?? new AbortController().signal;
+          if (started === 1) {
+            return (async function* primaryToolCall() {
+              await new Promise((resolve) => setTimeout(resolve, 40));
+              if (signal.aborted) {
+                throw abortError();
+              }
+              yield toolChunk;
+            })();
+          }
+          return hangUntilAbort(signal);
+        },
+      },
+      "prompt",
+      timingMetrics,
+      async (chunk) => {
+        received.push(chunk);
+      },
+      20,
+      "answer"
+    );
+
+    expect(started).toBe(2);
+    expect(received).toEqual([toolChunk]);
+    expect(timingMetrics.hedgeFired).toBe(true);
+    expect(timingMetrics.hedgeWinner).toBe("primary");
+    expect(timingMetrics.hedgeCalls).toEqual([
+      expect.objectContaining({ name: "answer", fired: true, winner: "primary" }),
+    ]);
+  });
+
+  test("records hedge results for every model call without overwrite", async () => {
+    const timingMetrics: Record<string, unknown> = {};
+
+    await streamHedgedAnswer(
+      {
+        stream: (_messages: unknown, streamOptions?: { signal?: AbortSignal }) =>
+          streamChunks(["A"], streamOptions?.signal),
+      },
+      "first",
+      timingMetrics,
+      async () => {},
+      80,
+      "answer"
+    );
+    await streamHedgedAnswer(
+      {
+        stream: (_messages: unknown, streamOptions?: { signal?: AbortSignal }) =>
+          streamChunks(["B"], streamOptions?.signal),
+      },
+      "second",
+      timingMetrics,
+      async () => {},
+      80,
+      "followUp"
+    );
+
+    expect(timingMetrics.hedgeCalls).toEqual([
+      expect.objectContaining({ name: "answer", fired: false, winner: "primary" }),
+      expect.objectContaining({ name: "followUp", fired: false, winner: "primary" }),
+    ]);
+    expect(timingMetrics.hedgeFired).toBe(false);
+    expect(timingMetrics.hedgeWinner).toBe("primary");
+  });
+});
+
 describe("hedge does not start before the delay", () => {
   test("a fast primary does not start or forward a hedge stream", async () => {
     let calls = 0;
