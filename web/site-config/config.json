@@ -170,6 +170,11 @@
     "enableGeographicLocationCheck": true,
     "enableRetrievalTools": true,
     "enableFollowUpStreaming": true,
+    "listCompletenessNote": {
+      "enabled": true,
+      "catalogUrl": "https://www.ananda.org/books/",
+      "noteText": "This list may not be complete. See the full catalog: [Books]({catalogUrl})."
+    },
     "collapseFiltersInAdvancedDrawer": true,
     "feedbackIcon": "michael.jpeg",
     "redirectMappings": {
