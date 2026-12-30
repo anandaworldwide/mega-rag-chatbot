@@ -1,6 +1,7 @@
 import { Document } from "@langchain/core/documents";
 import { TypedSuggestion } from "./Suggestion";
 import { TitleScopeFilterConflictPayload, TitleScopeSuggestion } from "./titleScope";
+import type { TestMetricsPayload, TestSourceDoc } from "@/types/testArmMetrics";
 
 // Force TypeScript cache invalidation
 export interface StreamingResponseData {
@@ -44,6 +45,9 @@ export interface StreamingResponseData {
     firstTokenGenerated?: number;
   };
   suggestions?: TypedSuggestion[]; // Follow-up question suggestions (deeper / apply / broader)
+  /** Preview-only harness fields. Present on the final `done` event for testArm turns. */
+  testMetrics?: TestMetricsPayload;
+  testSources?: TestSourceDoc[];
   titleScopeSuggestions?: TitleScopeSuggestion[];
   /** Present when selected source cannot match current author/library/media filters. */
   filterConflict?: TitleScopeFilterConflictPayload;

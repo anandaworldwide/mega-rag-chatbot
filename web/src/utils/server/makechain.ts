@@ -27,7 +27,16 @@
  */
 
 import { ChatOpenAI } from "@langchain/openai";
-import { getChatModel, isAnthropicModel } from "@/utils/server/llmProvider";
+import { getChatModel, isAnthropicModel, type GrokReasoningEffort } from "@/utils/server/llmProvider";
+import {
+  applyTestCacheBust,
+  buildTestMetricsPayload,
+  recordTestModelCall,
+  resolveTestServiceTier,
+  toTestSources,
+  type TestTurnRuntime,
+  type TestUsageBag,
+} from "@/utils/server/testModelArms";
 import {
   isOpenAiGpt6Model,
   OPENAI_FAST_MODEL,
@@ -56,6 +65,11 @@ function recordHedgeDecision(timingMetrics: Record<string, unknown> | undefined,
   }
   timingMetrics.hedgeFired = decision.hedgeFired;
   timingMetrics.hedgeWinner = decision.hedgeWinner;
+}
+
+function testTurnFromTiming(timingMetrics: Record<string, unknown> | undefined): TestTurnRuntime | null {
+  const turn = timingMetrics?._testTurn;
+  return turn && typeof turn === "object" ? (turn as TestTurnRuntime) : null;
 }
 
 /**
@@ -127,6 +141,10 @@ export async function streamHedgedAnswer(
     },
   });
   recordHedgeDecision(timingMetrics, decision);
+  const testTurn = testTurnFromTiming(timingMetrics as Record<string, unknown> | undefined);
+  if (testTurn) {
+    recordTestModelCall(timingMetrics as TestUsageBag, assembled, "answer_stream", testTurn.model);
+  }
   return assembled;
 }
 
@@ -341,6 +359,8 @@ interface ModelConfig {
   temperature: number;
   label?: string; // For identifying which model in streaming responses
   serviceTier?: "auto" | "default" | "flex" | "priority";
+  reasoningEffort?: GrokReasoningEffort | "none";
+  omitReasoningEffort?: boolean;
 }
 
 // Define TimingMetrics interface directly here
@@ -738,7 +758,17 @@ export const makeChain = async (
   cachedRag?: CachedRagContext,
   onRagReady?: (ctx: CachedRagContext) => void
 ) => {
-  const { model, temperature, label, serviceTier } = modelConfig;
+  const { model, temperature, label, serviceTier, reasoningEffort, omitReasoningEffort } = modelConfig;
+  const testCacheBustPrefix = testTurnFromTiming(timingMetrics)?.cacheBustPrefix;
+  const answerChatOptions = () => ({
+    temperature,
+    model,
+    streaming: true as const,
+    ...(promptCacheKey ? { promptCacheKey } : {}),
+    ...(serviceTier ? { serviceTier } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(omitReasoningEffort ? { omitReasoningEffort: true } : {}),
+  });
   let answerModel: BaseLanguageModel; // Renamed for clarity
   let rephraseModel: BaseLanguageModel; // New model for rephrasing
   let activeInitModel = rephraseModelConfig.model;
@@ -873,13 +903,7 @@ export const makeChain = async (
     }
 
     activeInitModel = model;
-    const baseAnswerModel = getChatModel({
-      temperature,
-      model,
-      streaming: true,
-      ...(promptCacheKey ? { promptCacheKey } : {}),
-      ...(serviceTier ? { serviceTier } : {}),
-    });
+    const baseAnswerModel = getChatModel(answerChatOptions());
 
     // Retrieval tools: bound for non-Anthropic models when enabled.
     // Guidance is always answer-first; tools still bind for intentional expansion.
@@ -920,13 +944,7 @@ export const makeChain = async (
     if (candidateLocationQuery && pendingLocationCheck) {
       confirmDeferredGeoPath = () => {
         isLocationQuery = true;
-        const geoAnswerModel = getChatModel({
-          temperature,
-          model,
-          streaming: true,
-          ...(promptCacheKey ? { promptCacheKey } : {}),
-          ...(serviceTier ? { serviceTier } : {}),
-        });
+        const geoAnswerModel = getChatModel(answerChatOptions());
         const deferredTools: any[] = [];
         if (geoTools.length > 0 && request) {
           deferredTools.push(...geoTools);
@@ -1078,9 +1096,10 @@ Error details: ${errorString}`,
     // Stable system prefix (cacheable) + variable human suffix (context/history/question once).
     // Use raw messages so braces in the site prompt are not misread as template vars.
     const stableSystem = stripVariablePromptPlaceholders(templateWithReplacedVars);
-    cacheLayoutSystemBody = includeRetrievalToolGuidance
-      ? `${stableSystem}\n\n${retrievalToolGuidance}`
-      : stableSystem;
+    cacheLayoutSystemBody = applyTestCacheBust(
+      includeRetrievalToolGuidance ? `${stableSystem}\n\n${retrievalToolGuidance}` : stableSystem,
+      testCacheBustPrefix
+    );
     answerPrompt = RunnableLambda.from((input: PromptDataTypeLike) => [
       new SystemMessage(cacheLayoutSystemBody as string),
       new HumanMessage(
@@ -2036,6 +2055,8 @@ export type LanguageModelChainOptions = {
    * Clients must not send this flag by default.
    */
   streamFollowUp?: boolean;
+  /** Preview-only harness turn. Ignored unless the route set it after auth. */
+  testTurn?: TestTurnRuntime | null;
 };
 
 export async function setupAndExecuteLanguageModelChain(
@@ -2067,12 +2088,13 @@ export async function setupAndExecuteLanguageModelChain(
   isLocationQuery: boolean;
 }> {
   const streamFollowUp = options?.streamFollowUp === true;
+  const testTurn = options?.testTurn ?? null;
   const streamingDeadline = createStreamingDeadlineGuard(CHAIN_STREAMING_IDLE_TIMEOUT_MS);
   const isDraftingQuery = isDraftingOrTranslationQuery(sanitizedQuestion);
   let tokensStreamed = 0;
   let cachedRag: CachedRagContext | undefined;
 
-  const modelName = modelOverride || siteConfig?.modelName || "gpt-4o";
+  const modelName = testTurn?.model || modelOverride || siteConfig?.modelName || "gpt-4o";
   const temperature = siteConfig?.temperature || 0.3;
   const rephraseModelName = OPENAI_FAST_MODEL;
   const rephraseTemperature = 0.1;
@@ -2110,8 +2132,13 @@ export async function setupAndExecuteLanguageModelChain(
   }
 
   const retrievalFilterCapture: RetrievalFilterCapture = {};
-  const effectivePromptCacheKey = promptCacheKey || siteConfig?.siteId || process.env.SITE_ID || undefined;
+  const effectivePromptCacheKey =
+    testTurn?.promptCacheKey || promptCacheKey || siteConfig?.siteId || process.env.SITE_ID || undefined;
   const pastMessages = convertChatHistory(history);
+  if (timingMetrics && testTurn) {
+    timingMetrics._testTurn = testTurn;
+    timingMetrics.testTurnActive = true;
+  }
 
   try {
     return await runWithQueryEmbeddingCache(() => runWithLlmCapacityRetry({
@@ -2121,10 +2148,25 @@ export async function setupAndExecuteLanguageModelChain(
       getTokensStreamed: () => tokensStreamed,
       execute: async ({ usePriorityTier }) => {
       streamingDeadline.reset();
-      const serviceTier = usePriorityTier ? "priority" : undefined;
+      const serviceTier = resolveTestServiceTier(testTurn, usePriorityTier);
+      const retryAnswerChatOptions = {
+        temperature,
+        model: modelName,
+        streaming: true as const,
+        ...(effectivePromptCacheKey ? { promptCacheKey: effectivePromptCacheKey } : {}),
+        ...(serviceTier ? { serviceTier } : {}),
+        ...(testTurn?.reasoningEffort ? { reasoningEffort: testTurn.reasoningEffort } : {}),
+        ...(testTurn?.omitReasoningEffort ? { omitReasoningEffort: true } : {}),
+      };
       const chain = await makeChain(
         retriever,
-        { model: modelName, temperature, ...(serviceTier ? { serviceTier } : {}) },
+        {
+          model: modelName,
+          temperature,
+          ...(serviceTier ? { serviceTier } : {}),
+          ...(testTurn?.reasoningEffort ? { reasoningEffort: testTurn.reasoningEffort } : {}),
+          ...(testTurn?.omitReasoningEffort ? { omitReasoningEffort: true } : {}),
+        },
         sourceCount,
         filter,
         trackStreamingData,
@@ -2520,13 +2562,7 @@ export async function setupAndExecuteLanguageModelChain(
             activeFiltersSummary,
             allowMoreTools: false,
           });
-          const answerOnlyModel = getChatModel({
-            temperature,
-            model: modelName,
-            streaming: true,
-            ...(effectivePromptCacheKey ? { promptCacheKey: effectivePromptCacheKey } : {}),
-            ...(serviceTier ? { serviceTier } : {}),
-          });
+          const answerOnlyModel = getChatModel(retryAnswerChatOptions);
           answerModelUsed = modelName;
           if (!keepVisibleAnswer) {
             techniqueRefusalFilter.reset();
@@ -2542,7 +2578,7 @@ export async function setupAndExecuteLanguageModelChain(
           markSpanStart(timingMetrics, "answerModelWait");
 
           const recoveryMessages = [
-            new SystemMessage(reinvokeMessages.system),
+            new SystemMessage(applyTestCacheBust(reinvokeMessages.system, testTurn?.cacheBustPrefix)),
             new HumanMessage(reinvokeMessages.human),
           ];
           let recoveryResponse: any = null;
@@ -2812,13 +2848,7 @@ export async function setupAndExecuteLanguageModelChain(
 
             // Follow-up answer turn after tools run. Do not bind get_user_location again.
             // Geo: no RAG sources (centers only). Retrieval: merge tool docs into context and answer.
-            let nextModel = getChatModel({
-              temperature,
-              model: modelName,
-              streaming: true,
-              ...(effectivePromptCacheKey ? { promptCacheKey: effectivePromptCacheKey } : {}),
-              ...(serviceTier ? { serviceTier } : {}),
-            });
+            let nextModel = getChatModel(retryAnswerChatOptions);
             answerModelUsed = modelName;
 
             // Only allow another retrieval tool round when the last round returned nothing usable,
@@ -2858,12 +2888,15 @@ export async function setupAndExecuteLanguageModelChain(
                 activeFiltersSummary,
                 allowMoreTools: allowMoreRetrievalTools,
               });
-              systemPrompt = reinvoke.system;
+              systemPrompt = applyTestCacheBust(reinvoke.system, testTurn?.cacheBustPrefix);
               humanPrompt = reinvoke.human;
             } else if (isCachePromptLayoutEnabled()) {
-              systemPrompt = stripVariablePromptPlaceholders(siteTemplate);
+              systemPrompt = applyTestCacheBust(
+                stripVariablePromptPlaceholders(siteTemplate),
+                testTurn?.cacheBustPrefix
+              );
             } else {
-              systemPrompt = siteTemplate;
+              systemPrompt = applyTestCacheBust(siteTemplate, testTurn?.cacheBustPrefix);
             }
 
             const hadNativeToolCalls =
@@ -3072,7 +3105,10 @@ export async function setupAndExecuteLanguageModelChain(
       }
 
       // Final answer message (first pass if no tools; post-tool / recovery turn otherwise).
-      applyProviderUsageToTimingMetrics(timingMetrics, result.answer);
+      // Test turns already summed usage in streamHedgedAnswer; do not overwrite.
+      if (!testTurn) {
+        applyProviderUsageToTimingMetrics(timingMetrics, result.answer);
+      }
 
       if (
         result.answer &&
@@ -3187,7 +3223,68 @@ export async function setupAndExecuteLanguageModelChain(
         fullResponse = techniqueRefusalFilter.consumeComplete(fullResponse);
       }
 
-      sendData({ done: true, timing: finalTiming });
+      const restatedQuestion = typeof result.question === "string" ? result.question : "";
+      const rephrased =
+        restatedQuestion.trim().length > 0 &&
+        restatedQuestion.trim() !== sanitizedQuestion.trim();
+      if (timingMetrics) {
+        timingMetrics.rephrased = rephrased;
+      }
+
+      const doneEvent: StreamingResponseData = { done: true, timing: finalTiming };
+      if (testTurn) {
+        const usageBag = (timingMetrics || {}) as TestUsageBag;
+        const retrievalToolCallCount = Array.isArray(timingMetrics?.retrievalToolCalls)
+          ? timingMetrics.retrievalToolCalls.length
+          : 0;
+        const start = Number(timingMetrics?.startTime) || 0;
+        const pineconeDone = Number(timingMetrics?.pineconeSetupComplete) || 0;
+        const vectorDone = Number(timingMetrics?.vectorStoreSetupComplete) || 0;
+        const chainStart = Number(timingMetrics?.chainExecutionStart) || 0;
+        const firstToken = Number(timingMetrics?.firstTokenGenerated) || Number(firstTokenTime) || 0;
+        const firstByte = Number(timingMetrics?.firstByteTime) || Number(firstByteTime) || 0;
+        doneEvent.testSources = toTestSources(result.sourceDocuments);
+        doneEvent.testMetrics = buildTestMetricsPayload({
+          turn: testTurn,
+          timings: {
+            ttfb: Number(finalTiming.ttfb) || 0,
+            answerModelWaitMs: Number(timingMetrics?.answerModelWaitMs) || 0,
+            totalSessionTime: Number(finalTiming.totalTime) || 0,
+            pineconeSetup: pineconeDone && start ? pineconeDone - start : 0,
+            vectorStoreSetup: vectorDone && pineconeDone ? vectorDone - pineconeDone : 0,
+            chainExecution: chainStart && vectorDone ? chainStart - vectorDone : 0,
+            llmThinkTime: firstToken && chainStart ? firstToken - chainStart : 0,
+            tokenDelivery: firstByte && firstToken ? Math.max(0, firstByte - firstToken) : 0,
+            answerStreaming: 0,
+            retrievalMs: Number(timingMetrics?.retrievalMs) || 0,
+            retrievalToolMs: Number(timingMetrics?.retrievalToolMs) || 0,
+            geoIntentMs: Number(timingMetrics?.geoIntentMs) || 0,
+            promptLoadMs: Number(timingMetrics?.promptLoadMs) || 0,
+            rephraseMs: Number(timingMetrics?.rephraseMs) || 0,
+            suggestionsGeneration: 0,
+            documentSave: 0,
+            toolRounds: Number(timingMetrics?.toolRounds) || 0,
+          },
+          retrievalToolCallCount,
+          usage: {
+            promptTokens: Number(usageBag.promptTokens) || 0,
+            cachedTokens: Number(usageBag.cachedTokens) || 0,
+            completionTokens: Number(usageBag.completionTokens) || 0,
+            reasoningTokens: Number(usageBag.reasoningTokens) || 0,
+            returnedModel: usageBag.returnedModel ?? null,
+            returnedServiceTier: usageBag.returnedServiceTier ?? null,
+            costUsd: usageBag.costUsd ?? null,
+            calls: usageBag.testCalls || [],
+          },
+          hedgeFired: timingMetrics?.hedgeFired === true,
+          hedgeWinner: timingMetrics?.hedgeWinner === "hedge" ? "hedge" : "primary",
+          rephrased,
+        });
+        if (timingMetrics) {
+          timingMetrics.testMetrics = doneEvent.testMetrics;
+        }
+      }
+      sendData(doneEvent);
 
       // Location queries and technique refusals skip Go deeper/broader/daily-life pills.
       let suggestionsPromise: Promise<TypedSuggestion[]> = Promise.resolve([]);

@@ -131,6 +131,34 @@ describe("llmProvider", () => {
     );
   });
 
+  test("getChatModel sends reasoning_effort none for grok-4.3 override", () => {
+    process.env.XAI_API_KEY = "xai-test-key";
+    getChatModel({
+      model: "grok-4.3",
+      temperature: 0.4,
+      streaming: true,
+      reasoningEffort: "none",
+    });
+    expect(ChatOpenAI).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: "grok-4.3",
+        modelKwargs: { reasoning_effort: "none" },
+      })
+    );
+  });
+
+  test("getChatModel omits reasoning_effort for grok-4.20-0309-non-reasoning", () => {
+    process.env.XAI_API_KEY = "xai-test-key";
+    getChatModel({
+      model: "grok-4.20-0309-non-reasoning",
+      temperature: 0.4,
+      streaming: true,
+    });
+    const call = (ChatOpenAI as unknown as jest.Mock).mock.calls[0][0];
+    expect(call.model).toBe("grok-4.20-0309-non-reasoning");
+    expect(call.modelKwargs.reasoning_effort).toBeUndefined();
+  });
+
   test("getChatModel throws when Grok is requested without XAI_API_KEY", () => {
     delete process.env.XAI_API_KEY;
     expect(() => getChatModel({ model: "grok-4.5", temperature: 0.3 })).toThrow(/XAI_API_KEY is required/);

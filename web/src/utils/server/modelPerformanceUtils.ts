@@ -7,6 +7,7 @@ import {
   type RetrievalPerformanceLogFields,
   type RetrievalToolCallLog,
 } from "@/utils/server/retrievalToolCallLog"
+import type { TestMetricsPayload } from "@/types/testArmMetrics"
 
 export interface TimingMetricsInput {
   startTime: number
@@ -83,6 +84,9 @@ export interface ModelPerformanceRecordContext {
   experiment?: string
   chatLogDocId?: string
   isTemporarySession?: boolean
+  deploymentEnv?: string
+  experimentTag?: string
+  testMetrics?: TestMetricsPayload
 }
 
 export interface ModelPerformanceRecord {
@@ -101,6 +105,9 @@ export interface ModelPerformanceRecord {
   firstRetrievalSourceIds?: string[]
   firstRetrievalSourceCount?: number
   chatLogDocIdHash?: string
+  deploymentEnv?: string
+  experimentTag?: string
+  testMetrics?: TestMetricsPayload
 }
 
 export interface FirestoreTimestampLike {
@@ -327,6 +334,16 @@ export class ModelPerformanceTracker {
       }
     } catch (error) {
       console.warn("Failed to attach retrieval tool call logs to performance record:", error)
+    }
+
+    if (context.deploymentEnv) {
+      record.deploymentEnv = context.deploymentEnv
+    }
+    if (context.experimentTag) {
+      record.experimentTag = context.experimentTag
+    }
+    if (context.testMetrics) {
+      record.testMetrics = context.testMetrics
     }
 
     return record

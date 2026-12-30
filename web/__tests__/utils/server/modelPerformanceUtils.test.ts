@@ -197,4 +197,64 @@ describe("ModelPerformanceAggregator", () => {
     expect(record.retrievalToolCalls).toBeUndefined()
     expect(console.warn).toHaveBeenCalled()
   })
+
+  it("copies deploymentEnv, experimentTag, and testMetrics onto the record", () => {
+    const tracker = new ModelPerformanceTracker()
+    const testMetrics = {
+      arm: "B" as const,
+      testRunId: "run-1",
+      requestedModel: "grok-4.5",
+      returnedModel: "grok-4.5",
+      requestedServiceTier: "priority" as const,
+      returnedServiceTier: "priority",
+      reasoningEffort: "low" as const,
+      ttfbMs: 1,
+      modelWaitMs: 1,
+      totalMs: 2,
+      toolRounds: 0,
+      retrievalToolCalls: 0,
+      inputTokens: 10,
+      cachedTokens: 0,
+      outputTokens: 4,
+      reasoningTokens: 0,
+      costUsd: 0.001,
+      hedgeFired: false,
+      hedgeWinner: "primary" as const,
+      rephrased: false,
+      pineconeSetupMs: 0,
+      vectorStoreSetupMs: 0,
+      chainExecutionMs: 0,
+      llmThinkTimeMs: 0,
+      tokenDeliveryMs: 0,
+      answerStreamingMs: 0,
+      retrievalMs: 0,
+      retrievalToolMs: 0,
+      geoIntentMs: 0,
+      promptLoadMs: 0,
+      rephraseMs: 0,
+      suggestionsGenerationMs: 0,
+      documentSaveMs: 0,
+      totalSessionMs: 2,
+      calls: [],
+    }
+    const record = tracker.buildRecord(
+      { startTime: 1 },
+      {
+        modelName: "grok-4.5",
+        siteId: "ananda",
+        collection: "auto",
+        sourceCount: 4,
+        requestType: "chat",
+        status: "success",
+        totalTokens: 4,
+        tokensPerSecond: 1,
+        deploymentEnv: "preview",
+        experimentTag: "model-arms-dec30:B:run-1",
+        testMetrics,
+      }
+    )
+    expect(record.deploymentEnv).toBe("preview")
+    expect(record.experimentTag).toBe("model-arms-dec30:B:run-1")
+    expect(record.testMetrics).toEqual(testMetrics)
+  })
 })

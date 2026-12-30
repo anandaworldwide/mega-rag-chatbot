@@ -1,0 +1,182 @@
+/** @jest-environment node */
+
+import {
+  applyTestCacheBust,
+  buildTestCacheBustPrefix,
+  buildTestExperimentTag,
+  estimateCostUsd,
+  grokModelOmitsReasoningEffort,
+  isPreviewTestEnv,
+  isTestArmId,
+  recordTestModelCall,
+  resolveTestArmFromBody,
+  resolveTestServiceTier,
+  TEST_ARM_MODELS,
+  toTestSources,
+} from "@/utils/server/testModelArms";
+
+describe("testModelArms", () => {
+  const originalVercelEnv = process.env.VERCEL_ENV;
+
+  afterEach(() => {
+    process.env.VERCEL_ENV = originalVercelEnv;
+  });
+
+  test("isPreviewTestEnv is true only for VERCEL_ENV preview", () => {
+    process.env.VERCEL_ENV = "preview";
+    expect(isPreviewTestEnv()).toBe(true);
+    process.env.VERCEL_ENV = "production";
+    expect(isPreviewTestEnv()).toBe(false);
+    delete process.env.VERCEL_ENV;
+    expect(isPreviewTestEnv()).toBe(false);
+  });
+
+  test("unknown arm is rejected", () => {
+    const result = resolveTestArmFromBody({ testArm: "Z", testRunId: "run-1" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatch(/Unknown testArm/);
+    }
+  });
+
+  test("missing testArm is a no-op", () => {
+    expect(resolveTestArmFromBody({})).toEqual({ ok: true, turn: null });
+  });
+
+  test("testArm without testRunId is rejected", () => {
+    const result = resolveTestArmFromBody({ testArm: "A" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatch(/testRunId/);
+    }
+  });
+
+  test("arm A is grok-4.5 low without pinned priority", () => {
+    const result = resolveTestArmFromBody({ testArm: "A", testRunId: "run-1" }, { nonce: "n1" });
+    expect(result.ok).toBe(true);
+    if (result.ok && result.turn) {
+      expect(result.turn.model).toBe(TEST_ARM_MODELS.A);
+      expect(result.turn.reasoningEffort).toBe("low");
+      expect(result.turn.serviceTier).toBeNull();
+      expect(result.turn.pinServiceTier).toBe(false);
+      expect(result.turn.cacheBustPrefix.startsWith("TEST_COLD_CACHE nonce=n1")).toBe(true);
+      expect(result.turn.promptCacheKey).toContain("test-arms:A:run-1:n1");
+    }
+  });
+
+  test("arm B pins priority on grok-4.5", () => {
+    const result = resolveTestArmFromBody({ testArm: "B", testRunId: "run-1" }, { nonce: "n1" });
+    expect(result.ok).toBe(true);
+    if (result.ok && result.turn) {
+      expect(result.turn.model).toBe("grok-4.5");
+      expect(result.turn.serviceTier).toBe("priority");
+      expect(result.turn.pinServiceTier).toBe(true);
+      expect(resolveTestServiceTier(result.turn, false)).toBe("priority");
+    }
+  });
+
+  test("arm C is grok-4.3 with reasoning none and pinned tier", () => {
+    const result = resolveTestArmFromBody({ testArm: "C", testRunId: "run-1" }, { nonce: "n1" });
+    expect(result.ok).toBe(true);
+    if (result.ok && result.turn) {
+      expect(result.turn.model).toBe("grok-4.3");
+      expect(result.turn.reasoningEffort).toBe("none");
+      expect(result.turn.pinServiceTier).toBe(true);
+      expect(resolveTestServiceTier(result.turn, true)).toBeUndefined();
+    }
+  });
+
+  test("arm D is grok-4.20-0309-non-reasoning and omits reasoning_effort", () => {
+    const result = resolveTestArmFromBody({ testArm: "D", testRunId: "run-1" }, { nonce: "n1" });
+    expect(result.ok).toBe(true);
+    if (result.ok && result.turn) {
+      expect(result.turn.model).toBe("grok-4.20-0309-non-reasoning");
+      expect(result.turn.omitReasoningEffort).toBe(true);
+      expect(grokModelOmitsReasoningEffort(result.turn.model)).toBe(true);
+    }
+  });
+
+  test("arm E is gpt-6-luna with reasoning none", () => {
+    const result = resolveTestArmFromBody({ testArm: "E", testRunId: "run-1" }, { nonce: "n1" });
+    expect(result.ok).toBe(true);
+    if (result.ok && result.turn) {
+      expect(result.turn.model).toBe("gpt-6-luna");
+      expect(result.turn.reasoningEffort).toBe("none");
+    }
+  });
+
+  test("cache bust prefix is prepended at the start of the prompt", () => {
+    const prefix = buildTestCacheBustPrefix({ arm: "A", testRunId: "r", nonce: "abc" });
+    expect(applyTestCacheBust("SYSTEM BODY", prefix)).toBe(`${prefix}SYSTEM BODY`);
+    expect(applyTestCacheBust("SYSTEM BODY", prefix).startsWith("TEST_COLD_CACHE")).toBe(true);
+  });
+
+  test("experiment tag matches the harness contract", () => {
+    expect(buildTestExperimentTag("B", "harness-9")).toBe("model-arms-dec30:B:harness-9");
+  });
+
+  test("isTestArmId accepts A-E only", () => {
+    expect(isTestArmId("A")).toBe(true);
+    expect(isTestArmId("E")).toBe(true);
+    expect(isTestArmId("F")).toBe(false);
+    expect(isTestArmId("a")).toBe(false);
+  });
+
+  test("arm A retry may still take priority; pinned arms do not", () => {
+    const armA = resolveTestArmFromBody({ testArm: "A", testRunId: "r" }, { nonce: "n" });
+    const armC = resolveTestArmFromBody({ testArm: "C", testRunId: "r" }, { nonce: "n" });
+    expect(armA.ok && armA.turn && resolveTestServiceTier(armA.turn, true)).toBe("priority");
+    expect(armC.ok && armC.turn && resolveTestServiceTier(armC.turn, true)).toBeUndefined();
+  });
+
+  test("recordTestModelCall sums usage across rounds", () => {
+    const bag: Parameters<typeof recordTestModelCall>[0] = { testTurnActive: true };
+    const message = (prompt: number, cached: number, completion: number) => ({
+      usage_metadata: { input_tokens: prompt, output_tokens: completion },
+      response_metadata: {
+        model: "grok-4.5",
+        service_tier: "priority",
+        tokenUsage: { prompt_tokens_details: { cached_tokens: cached } },
+      },
+    });
+    recordTestModelCall(bag, message(100, 10, 20), "first", "grok-4.5");
+    recordTestModelCall(bag, message(80, 40, 15), "followup", "grok-4.5");
+    expect(bag.promptTokens).toBe(180);
+    expect(bag.cachedTokens).toBe(50);
+    expect(bag.completionTokens).toBe(35);
+    expect(bag.returnedModel).toBe("grok-4.5");
+    expect(bag.returnedServiceTier).toBe("priority");
+    expect(bag.testCalls).toHaveLength(2);
+    expect(bag.costUsd).not.toBeNull();
+  });
+
+  test("toTestSources copies title and page text", () => {
+    expect(
+      toTestSources([
+        { pageContent: "chunk text", metadata: { title: "Autobiography" } },
+        { pageContent: "", metadata: { source: "fallback", text: "meta text" } },
+      ])
+    ).toEqual([
+      { title: "Autobiography", content: "chunk text" },
+      { title: "fallback", content: "meta text" },
+    ]);
+  });
+
+  test("priority doubles estimated grok-4.5 cost", () => {
+    const standard = estimateCostUsd({
+      model: "grok-4.5",
+      promptTokens: 1_000_000,
+      cachedTokens: 0,
+      completionTokens: 0,
+    });
+    const priority = estimateCostUsd({
+      model: "grok-4.5",
+      promptTokens: 1_000_000,
+      cachedTokens: 0,
+      completionTokens: 0,
+      returnedServiceTier: "priority",
+    });
+    expect(standard).toBe(2);
+    expect(priority).toBe(4);
+  });
+});

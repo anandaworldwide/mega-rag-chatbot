@@ -115,6 +115,13 @@ import {
   isValidClientRequestId,
   releaseChatRequestLock,
 } from "@/utils/server/chatRequestIdempotency";
+import {
+  buildTestExperimentTag,
+  isPreviewTestEnv,
+  resolveTestArmFromBody,
+  type TestMetricsPayload,
+  type TestTurnRuntime,
+} from "@/utils/server/testModelArms";
 
 export const runtime = "nodejs";
 export const maxDuration = 240;
@@ -183,6 +190,7 @@ interface TimingMetrics {
   hedgeFired?: boolean;
   hedgeWinner?: "primary" | "hedge";
   spanRecorder?: RequestSpanRecorder;
+  testMetrics?: TestMetricsPayload;
 }
 
 interface ChatRequestBody {
@@ -206,6 +214,9 @@ interface ChatRequestBody {
     libraries?: boolean;
     mediaTypes?: boolean;
   };
+  /** Preview-only harness arm. Ignored unless VERCEL_ENV === "preview". */
+  testArm?: string;
+  testRunId?: string;
 }
 
 // Define a minimal type that matches PineconeStore.fromExistingIndex expectations
@@ -846,8 +857,9 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
     return response;
   }
 
-  // Store the model name for logging
-  const modelName = siteConfig.modelName || "unknown";
+  // Store the model name for logging. Preview testArm may replace this after validation.
+  let modelName = siteConfig.modelName || "unknown";
+  let testTurn: TestTurnRuntime | null = null;
 
   // Check CORS restrictions
   const corsCheckResult = corsMiddleware.handleCors(req, siteConfig);
@@ -873,6 +885,23 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
   }
 
   const { sanitizedInput, displayQuestion } = validationResult;
+  if (isPreviewTestEnv()) {
+    const resolvedArm = resolveTestArmFromBody({
+      testArm: sanitizedInput.testArm,
+      testRunId: sanitizedInput.testRunId,
+    });
+    if (!resolvedArm.ok) {
+      return corsMiddleware.addCorsHeaders(
+        NextResponse.json({ error: resolvedArm.error }, { status: 400 }),
+        req,
+        siteConfig
+      );
+    }
+    testTurn = resolvedArm.turn;
+    if (testTurn) {
+      modelName = testTurn.model;
+    }
+  }
   const questionHash = hashQuestion(displayQuestion || sanitizedInput.question);
   // Access comes from the Bearer JWT email (issued from the auth cookie by
   // /api/web-token). Do not read x-library-access here: middleware may not
@@ -1197,7 +1226,10 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
               resolvedTitleScope.selection?.displayTitle,
               effectiveAccess.level,
               promptCacheKey,
-              { streamFollowUp: sanitizedInput.streamFollowUp }
+              {
+                streamFollowUp: sanitizedInput.streamFollowUp,
+                ...(testTurn ? { testTurn } : {}),
+              }
             )
           );
         // --- End of Encapsulated Call ---
@@ -1352,10 +1384,19 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
           status: requestStatus,
           totalTokens: timingMetrics.totalTokens || 0,
           tokensPerSecond: timingMetrics.tokensPerSecond || 0,
-          experiment: resolveTtfbExperiment(),
+          experiment: testTurn
+            ? buildTestExperimentTag(testTurn.arm, testTurn.testRunId)
+            : resolveTtfbExperiment(),
           isTemporarySession: sanitizedInput.temporarySession === true,
+          deploymentEnv: process.env.VERCEL_ENV,
           ...(savedDocIdForAfter && sanitizedInput.temporarySession !== true
             ? { chatLogDocId: savedDocIdForAfter }
+            : {}),
+          ...(testTurn
+            ? {
+                experimentTag: buildTestExperimentTag(testTurn.arm, testTurn.testRunId),
+                testMetrics: timingMetrics.testMetrics,
+              }
             : {}),
         };
 
@@ -1524,6 +1565,34 @@ ${aiProcessingLines.join("\n")}
         Answer complete: ${metrics.answerStreamingComplete ? ((metrics.answerStreamingComplete - metrics.startTime) / 1000).toFixed(2) : "N/A"}s
         Total session: ${(timings.totalSessionTime / 1000).toFixed(2)}s (${context.totalTokens || 0} completion tokens, ${metrics.totalCharacters || 0} characters)
       `);
+
+    if (context.testMetrics) {
+      context.testMetrics = {
+        ...context.testMetrics,
+        ttfbMs: timings.ttfb,
+        modelWaitMs: timings.answerModelWaitMs,
+        totalMs: timings.totalSessionTime,
+        pineconeSetupMs: timings.pineconeSetup,
+        vectorStoreSetupMs: timings.vectorStoreSetup,
+        chainExecutionMs: timings.chainExecution,
+        llmThinkTimeMs: timings.llmThinkTime,
+        tokenDeliveryMs: timings.tokenDelivery,
+        answerStreamingMs: timings.answerStreaming,
+        retrievalMs: timings.retrievalMs,
+        retrievalToolMs: timings.retrievalToolMs,
+        geoIntentMs: timings.geoIntentMs,
+        promptLoadMs: timings.promptLoadMs,
+        rephraseMs: timings.rephraseMs,
+        suggestionsGenerationMs: timings.suggestionsGeneration,
+        documentSaveMs: timings.documentSave,
+        totalSessionMs: timings.totalSessionTime,
+        toolRounds: timings.toolRounds,
+        inputTokens: timings.promptTokens,
+        cachedTokens: timings.cachedTokens,
+        outputTokens: timings.completionTokens,
+        reasoningTokens: timings.reasoningTokens,
+      };
+    }
 
     const record = performanceTracker.buildRecord(metrics, context);
     await performanceTracker.recordChatPerformance(record);

@@ -16,6 +16,8 @@ export {
   OPENAI_FAST_MODEL,
 } from "@/utils/server/llmModelIds";
 
+export type GrokReasoningEffort = "low" | "medium" | "high";
+
 export type ChatModelOptions = {
   model: string;
   temperature: number;
@@ -33,9 +35,14 @@ export type ChatModelOptions = {
    * ChatOpenAI forwards this through `modelKwargs.service_tier`.
    */
   serviceTier?: "auto" | "default" | "flex" | "priority";
+  /**
+   * Override xAI reasoning_effort. Production Grok uses resolveGrokReasoningEffort().
+   * grok-4.3 accepts "none"; grok-4.5 rejects it.
+   */
+  reasoningEffort?: GrokReasoningEffort | "none";
+  /** grok-4.20-*-non-reasoning rejects the reasoning_effort parameter. */
+  omitReasoningEffort?: boolean;
 };
-
-export type GrokReasoningEffort = "low" | "medium" | "high";
 
 const XAI_API_BASE_URL = "https://api.x.ai/v1";
 const DEFAULT_GROK_REASONING_EFFORT: GrokReasoningEffort = "low";
@@ -66,7 +73,17 @@ export function resolveGrokReasoningEffort(): GrokReasoningEffort {
  * Returns a LangChain chat model for OpenAI, Anthropic, or xAI (Grok) based on the model id.
  */
 export function getChatModel(options: ChatModelOptions): BaseChatModel {
-  const { model, temperature, streaming = false, maxTokens, effort, promptCacheKey, serviceTier } = options;
+  const {
+    model,
+    temperature,
+    streaming = false,
+    maxTokens,
+    effort,
+    promptCacheKey,
+    serviceTier,
+    reasoningEffort: reasoningEffortOverride,
+    omitReasoningEffort,
+  } = options;
 
   if (isAnthropicModel(model)) {
     const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -99,7 +116,11 @@ export function getChatModel(options: ChatModelOptions): BaseChatModel {
       throw new Error("XAI_API_KEY is required for Grok models but is not set");
     }
 
-    const reasoningEffort = resolveGrokReasoningEffort();
+    const skipReasoningEffort =
+      omitReasoningEffort === true || model.toLowerCase().includes("non-reasoning");
+    const reasoningEffort = skipReasoningEffort
+      ? undefined
+      : reasoningEffortOverride ?? resolveGrokReasoningEffort();
     const defaultHeaders =
       promptCacheKey && promptCacheKey.trim().length > 0
         ? { "x-grok-conv-id": promptCacheKey.trim() }
@@ -114,9 +135,9 @@ export function getChatModel(options: ChatModelOptions): BaseChatModel {
         ...(defaultHeaders ? { defaultHeaders } : {}),
       },
       // xAI Chat Completions accepts reasoning_effort for grok-4.5 (API default high; we use low for TTFB).
-      // service_tier is a request-body field; ChatOpenAI passes modelKwargs through.
+      // grok-4.20-*-non-reasoning rejects the parameter. service_tier is a request-body field.
       modelKwargs: {
-        reasoning_effort: reasoningEffort,
+        ...(reasoningEffort !== undefined ? { reasoning_effort: reasoningEffort } : {}),
         ...(serviceTier ? { service_tier: serviceTier } : {}),
       },
       ...(maxTokens !== undefined ? { maxTokens } : {}),

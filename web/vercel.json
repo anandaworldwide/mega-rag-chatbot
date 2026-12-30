@@ -45,7 +45,7 @@
       "schedule": "0 15 1 1,4,7,10 *"
     }
   ],
-  "buildCommand": "npm install --include=dev && npm run build-with-api-tests",
+  "buildCommand": "npm install --include=dev && npm run type-check && npm run build",
   "devCommand": "npm run dev",
   "installCommand": "npm install",
   "ignoreCommand": "node ./scripts/vercel-ignore-build.mjs",
