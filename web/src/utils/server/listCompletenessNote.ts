@@ -2,23 +2,12 @@
  * Optional post-answer note for exhaustive list questions.
  * All wording and the catalog URL come from site config. No env var.
  * Detection is a narrow English check on the user question only.
+ * The resolver takes that result as a boolean so a later step can replace it.
  */
 
 import type { ListCompletenessNoteConfig } from "@/types/siteConfig";
 
 export type { ListCompletenessNoteConfig };
-
-/** Human-readable forms the detector matches. English only. */
-export const EXHAUSTIVE_LIST_PATTERN_IDS = [
-  "list all",
-  "list every",
-  "all of X's books",
-  "all the books by",
-  "every book",
-  "complete list",
-  "full list",
-  "all titles",
-] as const;
 
 const EXHAUSTIVE_LIST_PATTERNS: RegExp[] = [
   /\blist all\b/,
@@ -31,12 +20,14 @@ const EXHAUSTIVE_LIST_PATTERNS: RegExp[] = [
   /\ball titles\b/,
 ];
 
+const MARKDOWN_LIST_ITEM = /^\s*(?:[-*]|\d+\.)\s+\S/;
+const MIN_LIST_ITEMS_FOR_NOTE = 3;
+
 export type ListCompletenessNoteInput = {
   config?: ListCompletenessNoteConfig | null;
-  question: string;
   answer: string;
-  isRefusal?: boolean;
-  isError?: boolean;
+  isListRequest: boolean;
+  isAborted?: boolean;
   answerWasStreamed?: boolean;
 };
 
@@ -44,12 +35,21 @@ function asTrimmedString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function isHttpsCatalogUrl(url: string): boolean {
+  try {
+    return new URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function parseListCompletenessNote(raw: unknown): ListCompletenessNoteConfig | undefined {
   if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
     return undefined;
   }
   const obj = raw as Record<string, unknown>;
-  const catalogUrl = asTrimmedString(obj.catalogUrl);
+  const rawUrl = asTrimmedString(obj.catalogUrl);
+  const catalogUrl = rawUrl && isHttpsCatalogUrl(rawUrl) ? rawUrl : "";
   const noteText = asTrimmedString(obj.noteText);
   const enabled = obj.enabled === true;
   if (!enabled && !catalogUrl && !noteText) {
@@ -122,22 +122,29 @@ function answerContainsCatalogUrl(answer: string, catalogUrl: string): boolean {
   return withoutSlash.length > 0 && answer.includes(withoutSlash);
 }
 
+function countMarkdownListItems(answer: string): number {
+  return answer.split(/\r?\n/).filter((line) => MARKDOWN_LIST_ITEM.test(line)).length;
+}
+
 /**
  * Returns a markdown paragraph suffix to append once, or null when the note
  * must not be added.
  */
 export function resolveListCompletenessNoteParagraph(input: ListCompletenessNoteInput): string | null {
-  if (input.isError === true || input.isRefusal === true || input.answerWasStreamed === false) {
+  if (input.isAborted === true || input.answerWasStreamed === false) {
+    return null;
+  }
+  if (input.isListRequest !== true) {
     return null;
   }
   if (!isListCompletenessNoteEnabled(input.config)) {
     return null;
   }
-  if (!isExhaustiveListQuestion(input.question)) {
-    return null;
-  }
   const answer = typeof input.answer === "string" ? input.answer : "";
   if (!answer.trim()) {
+    return null;
+  }
+  if (countMarkdownListItems(answer) < MIN_LIST_ITEMS_FOR_NOTE) {
     return null;
   }
   const catalogUrl = asTrimmedString(input.config?.catalogUrl);

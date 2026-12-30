@@ -150,7 +150,10 @@ import {
   type GeographicLocationCheckResult,
 } from "@/utils/server/geographicLocationCheck";
 import { TechniqueRefusalStreamFilter } from "@/utils/server/techniqueRefusal";
-import { resolveListCompletenessNoteParagraph } from "@/utils/server/listCompletenessNote";
+import {
+  isExhaustiveListQuestion,
+  resolveListCompletenessNoteParagraph,
+} from "@/utils/server/listCompletenessNote";
 import {
   FirstPassCleanupHold,
   FollowUpStreamGate,
@@ -3190,9 +3193,9 @@ export async function setupAndExecuteLanguageModelChain(
 
       const listNote = resolveListCompletenessNoteParagraph({
         config: siteConfig?.listCompletenessNote,
-        question: sanitizedQuestion,
         answer: fullResponse,
-        isRefusal: techniqueRefusalFilter.isTechniqueRefusal(),
+        isListRequest: isExhaustiveListQuestion(sanitizedQuestion),
+        isAborted: request?.signal?.aborted === true,
         answerWasStreamed: followUpVisibleReleased,
       });
       if (listNote) {

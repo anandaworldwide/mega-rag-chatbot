@@ -209,6 +209,8 @@ async function runLoop(
     streamFollowUp?: boolean;
     siteId?: string;
     timingMetrics?: Record<string, unknown>;
+    listCompletenessNote?: SiteConfig["listCompletenessNote"];
+    request?: { signal?: AbortSignal };
   }
 ) {
   const events: StreamingResponseData[] = [];
@@ -239,6 +241,7 @@ async function runLoop(
     enableGeoAwareness: false,
     includedLibraries: ["Ananda Library"],
     collectionConfig: { whole_library: "Whole library" },
+    ...(options?.listCompletenessNote ? { listCompletenessNote: options.listCompletenessNote } : {}),
   } as SiteConfig;
 
   const result = await setupAndExecuteLanguageModelChain(
@@ -251,7 +254,7 @@ async function runLoop(
     siteConfig,
     Date.now(),
     true,
-    undefined,
+    options?.request as never,
     options?.timingMetrics ?? {},
     "grok-4.5",
     undefined,
@@ -1349,6 +1352,47 @@ describe("makechain retrieval tool loop", () => {
       expect(executeRetrievalTool).toHaveBeenCalled();
       expect(result.fullResponse).toBe(FINAL_ANSWER);
       expect(console.warn).toHaveBeenCalled();
+    });
+  });
+
+  describe("list completeness note", () => {
+    const LIST_QUESTION = "List all of the author's books.";
+    const THREE_ITEM_LIST = `- Autobiography of a Yogi
+- The New Path
+- The Essence of Self-Realization`;
+    const NOTE_CONFIG = {
+      enabled: true as const,
+      catalogUrl: "https://catalog.example.com/books/",
+      noteText: "This list can be incomplete. See the full catalog: [Books]({catalogUrl}).",
+    };
+    const RENDERED_NOTE =
+      "This list can be incomplete. See the full catalog: [Books](https://catalog.example.com/books/).";
+
+    it("appends the note once after a streamed 3-item list", async () => {
+      stubFirstPassTextOnly(THREE_ITEM_LIST, LIST_QUESTION);
+      mockFollowUpContent = THREE_ITEM_LIST;
+      const { result, events } = await runLoop(LIST_QUESTION, {
+        streamFollowUp: true,
+        listCompletenessNote: NOTE_CONFIG,
+      });
+      expect(collectedAnswer(events)).toBe(`${THREE_ITEM_LIST}\n\n${RENDERED_NOTE}`);
+      expect(result.fullResponse).toBe(`${THREE_ITEM_LIST}\n\n${RENDERED_NOTE}`);
+      expect(result.fullResponse.split(RENDERED_NOTE)).toHaveLength(2);
+    });
+
+    it("does not add the note after a tool round when config is off", async () => {
+      stubFirstPass('{"query":"author books","k":8}', LIST_QUESTION);
+      mockFollowUpContent = THREE_ITEM_LIST;
+      (executeRetrievalTool as jest.Mock).mockResolvedValue({
+        ok: true,
+        documents: [fetchedDoc],
+        content: { documents: [{ content: fetchedDoc.pageContent }], message: "Retrieved 1 additional source(s)." },
+      });
+      const { result, events } = await runLoop(LIST_QUESTION, { streamFollowUp: true });
+      expect(executeRetrievalTool).toHaveBeenCalled();
+      expect(collectedAnswer(events)).toBe(THREE_ITEM_LIST);
+      expect(result.fullResponse).toBe(THREE_ITEM_LIST);
+      expect(result.fullResponse).not.toContain(RENDERED_NOTE);
     });
   });
 });

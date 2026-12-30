@@ -131,10 +131,16 @@ function parseSiteConfig(siteId: string = "default"): SiteConfig | null {
         typeof siteConfig.downvoteFeedbackHint === "string" && siteConfig.downvoteFeedbackHint.trim()
           ? siteConfig.downvoteFeedbackHint.trim()
           : DEFAULT_DOWNVOTE_FEEDBACK_HINT,
-      listCompletenessNote: parseListCompletenessNote(
-        (siteConfig as { listCompletenessNote?: unknown }).listCompletenessNote
-      ),
     } as SiteConfig;
+
+    const listCompletenessNote = parseListCompletenessNote(
+      (siteConfig as { listCompletenessNote?: unknown }).listCompletenessNote
+    );
+    if (listCompletenessNote) {
+      parsedConfig.listCompletenessNote = listCompletenessNote;
+    } else {
+      delete parsedConfig.listCompletenessNote;
+    }
 
     assertAuthorScopeBlendConfig(parsedConfig);
     warnAutoAuthorScopeConfigConflict(parsedConfig);
