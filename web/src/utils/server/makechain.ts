@@ -92,33 +92,28 @@ function coerceAnswerMessages(promptValue: unknown): unknown[] | null {
   return null;
 }
 
-/** Arm F only: one reminder copy per answer-model call, after retrieved context. */
+/** Arm F only: insert the reminder into human message index 1, never a new turn. */
 function applyArmFFinalReminder<T>(promptValue: T, timingMetrics: Record<string, unknown> | undefined): T {
   const turn = testTurnFromTiming(timingMetrics);
   if (!turn?.finalReminder) {
     return promptValue;
   }
   const messages = coerceAnswerMessages(promptValue);
-  if (!messages) {
+  if (!messages || messages.length < 2) {
     return promptValue;
   }
-  if (messages.some((message) => contentHasFinalReminder((message as { content?: unknown })?.content))) {
-    return messages as T;
+  const humanContent = (messages[1] as { content?: unknown } | undefined)?.content;
+  if (typeof humanContent !== "string" || contentHasFinalReminder(humanContent)) {
+    return promptValue;
   }
-  const reminder = TEST_ARM_F_FINAL_REMINDER;
+  const nextHuman = insertFinalReminderBeforeQuestion(humanContent, TEST_ARM_F_FINAL_REMINDER);
+  if (nextHuman === humanContent) {
+    return promptValue;
+  }
   noteFinalReminderApplied(timingMetrics as TestUsageBag);
-  if (messages.length > 2) {
-    return [...messages, new HumanMessage(reminder)] as T;
-  }
-  return messages.map((message, index) => {
-    if (index === 1) {
-      const content = (message as { content?: unknown })?.content;
-      if (typeof content === "string") {
-        return new HumanMessage(insertFinalReminderBeforeQuestion(content, reminder));
-      }
-    }
-    return message;
-  }) as T;
+  const next = messages.slice();
+  next[1] = new HumanMessage(nextHuman);
+  return next as T;
 }
 
 /**

@@ -128,14 +128,16 @@ describe("testModelArms", () => {
       expect(armF.turn.promptCacheKey).not.toBe(armD.turn.promptCacheKey);
     }
     const human = "# Context\nchunk\n\nQuestion: How do I meditate?\nHelpful answer:";
-    expect(insertFinalReminderBeforeQuestion(human, TEST_ARM_F_FINAL_REMINDER)).toBe(
+    const withReminder = insertFinalReminderBeforeQuestion(human, TEST_ARM_F_FINAL_REMINDER);
+    expect(withReminder).toBe(
       `# Context\nchunk\n\n${TEST_ARM_F_FINAL_REMINDER}\n\nQuestion: How do I meditate?\nHelpful answer:`
     );
-    expect(insertFinalReminderBeforeQuestion(human, TEST_ARM_F_FINAL_REMINDER)).toContain(
-      "# Final Reminder (read this before you answer)"
+    expect(withReminder.indexOf("# Final Reminder (read this before you answer)")).toBeLessThan(
+      withReminder.indexOf("Question:")
     );
+    expect(withReminder.endsWith("Question: How do I meditate?\nHelpful answer:")).toBe(true);
+    expect(insertFinalReminderBeforeQuestion(withReminder, TEST_ARM_F_FINAL_REMINDER)).toBe(withReminder);
     expect(human).not.toContain("# Final Reminder");
-    expect(TEST_ARM_F_FINAL_REMINDER.startsWith("# Final Reminder (read this before you answer)")).toBe(true);
   });
 
   test("cache bust prefix is prepended at the start of the prompt", () => {
