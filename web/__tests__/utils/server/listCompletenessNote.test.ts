@@ -284,8 +284,10 @@ describe("bundled site config", () => {
         enabledCount += 1;
         expect(raw?.catalogUrl).toBe("https://www.ananda.org/books/");
         expect(raw?.noteText).toContain("{catalogUrl}");
+      } else {
+        expect(raw?.enabled === true).toBe(false);
       }
     }
-    expect(enabledCount).toBe(1);
+    expect(enabledCount).toBeGreaterThanOrEqual(1);
   });
 });
