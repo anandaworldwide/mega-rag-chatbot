@@ -9,9 +9,13 @@ import {
   isPreviewTestEnv,
   isTestArmId,
   recordTestModelCall,
+  resolvePreviewTestArmRateLimitBucket,
   resolveTestArmFromBody,
   resolveTestServiceTier,
   TEST_ARM_MODELS,
+  TEST_ARMS_RATE_LIMIT_MAX,
+  TEST_ARMS_RATE_LIMIT_NAME,
+  testArmRateLimitBucketFromBody,
   toTestSources,
 } from "@/utils/server/testModelArms";
 
@@ -160,6 +164,42 @@ describe("testModelArms", () => {
       { title: "Autobiography", content: "chunk text" },
       { title: "fallback", content: "meta text" },
     ]);
+  });
+
+  test("preview valid testArm uses query-test-arms bucket of 320", async () => {
+    const previewEnv = { VERCEL_ENV: "preview" } as NodeJS.ProcessEnv;
+    expect(TEST_ARMS_RATE_LIMIT_NAME).toBe("query-test-arms");
+    expect(TEST_ARMS_RATE_LIMIT_MAX).toBe(320);
+    expect(testArmRateLimitBucketFromBody({ testArm: "A", testRunId: "run-1" }, previewEnv)).toEqual({
+      name: TEST_ARMS_RATE_LIMIT_NAME,
+      max: TEST_ARMS_RATE_LIMIT_MAX,
+    });
+    const originalBody = { testArm: "B", testRunId: "run-1" };
+    let originalJsonCalls = 0;
+    const req = {
+      json: async () => {
+        originalJsonCalls += 1;
+        return originalBody;
+      },
+      clone: () => ({
+        json: async () => originalBody,
+      }),
+    };
+    await expect(resolvePreviewTestArmRateLimitBucket(req, previewEnv)).resolves.toEqual({
+      name: "query-test-arms",
+      max: 320,
+    });
+    expect(originalJsonCalls).toBe(0);
+  });
+
+  test("production and invalid arms leave the shared query bucket", async () => {
+    const productionEnv = { VERCEL_ENV: "production" } as NodeJS.ProcessEnv;
+    const previewEnv = { VERCEL_ENV: "preview" } as NodeJS.ProcessEnv;
+    expect(
+      testArmRateLimitBucketFromBody({ testArm: "A", testRunId: "run-1" }, productionEnv)
+    ).toBeNull();
+    expect(testArmRateLimitBucketFromBody({ testArm: "Z", testRunId: "run-1" }, previewEnv)).toBeNull();
+    expect(testArmRateLimitBucketFromBody({}, previewEnv)).toBeNull();
   });
 
   test("priority doubles estimated grok-4.5 cost", () => {

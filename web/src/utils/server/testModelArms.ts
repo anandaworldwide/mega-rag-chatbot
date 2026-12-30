@@ -22,6 +22,8 @@ export type {
 } from "@/types/testArmMetrics";
 
 export const TEST_ARMS_EXPERIMENT_PREFIX = "model-arms-dec30";
+export const TEST_ARMS_RATE_LIMIT_NAME = "query-test-arms";
+export const TEST_ARMS_RATE_LIMIT_MAX = 320;
 
 export type TestTurnRuntime = {
   arm: TestArmId;
@@ -183,6 +185,45 @@ export function resolveTestArmFromBody(
       promptCacheKey: `test-arms:${arm}:${testRunId}:${nonce}`,
     },
   };
+}
+
+export function testArmRateLimitBucketFromBody(
+  body: { testArm?: unknown; testRunId?: unknown },
+  env: NodeJS.ProcessEnv = process.env
+): { name: string; max: number } | null {
+  if (!isPreviewTestEnv(env)) {
+    return null;
+  }
+  const resolved = resolveTestArmFromBody(body);
+  if (resolved.ok && resolved.turn) {
+    return { name: TEST_ARMS_RATE_LIMIT_NAME, max: TEST_ARMS_RATE_LIMIT_MAX };
+  }
+  return null;
+}
+
+/**
+ * Rate-limit bucket for authenticated preview test-arm requests.
+ * The chat limiter runs before the body is fully validated; clone the request
+ * so the original stream is still readable. Production never peeks and never
+ * uses this bucket. Invalid JSON, missing arm, or unknown arm leave the
+ * shared `query` counter untouched.
+ */
+export async function resolvePreviewTestArmRateLimitBucket(
+  req: { clone: () => { json: () => Promise<unknown> } },
+  env: NodeJS.ProcessEnv = process.env
+): Promise<{ name: string; max: number } | null> {
+  if (!isPreviewTestEnv(env)) {
+    return null;
+  }
+  try {
+    const body = await req.clone().json();
+    if (!body || typeof body !== "object") {
+      return null;
+    }
+    return testArmRateLimitBucketFromBody(body as { testArm?: unknown; testRunId?: unknown }, env);
+  } catch {
+    return null;
+  }
 }
 
 export function resolveTestServiceTier(
