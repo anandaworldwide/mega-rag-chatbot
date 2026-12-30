@@ -53,11 +53,14 @@ describe("llmCapacityRetry policy", () => {
     expect(shouldUsePriorityTier("grok-4.5", 1, 3)).toBe(false);
     expect(shouldUsePriorityTier("grok-4.5", 2, 3)).toBe(false);
     expect(shouldUsePriorityTier("grok-4.5", 3, 3)).toBe(true);
+    expect(shouldUsePriorityTier("grok-4.20-0309-non-reasoning", 1, 3)).toBe(false);
+    expect(shouldUsePriorityTier("grok-4.20-0309-non-reasoning", 3, 3)).toBe(true);
     expect(shouldUsePriorityTier("gpt-4o", 3, 3)).toBe(false);
   });
 
   test("infers xAI from Grok model ids", () => {
     expect(inferProviderFromModel("grok-4.5")).toBe("xAI (Grok)");
+    expect(inferProviderFromModel("grok-4.20-0309-non-reasoning")).toBe("xAI (Grok)");
   });
 });
 

@@ -112,6 +112,7 @@ describe("ttfbMetrics", () => {
 
   test("buildTtfbMetricsPayload includes splits and experiment", () => {
     process.env.TTFB_EXPERIMENT = "baseline";
+    delete process.env.GROK_REASONING_EFFORT;
     const payload = buildTtfbMetricsPayload({
       model: "grok-4.5",
       ttfbMs: 4200,
@@ -161,8 +162,28 @@ describe("ttfbMetrics", () => {
     expect(payload.source).toBe("server");
     expect(payload.hedgeFired).toBe(false);
     expect(payload.hedgeWinner).toBe("primary");
+    expect(payload.reasoningEffort).toBe("low");
     expect(payload.authMs).toBe(12);
     expect(JSON.stringify(payload)).not.toContain("What is karma");
+  });
+
+  test("buildTtfbMetricsPayload omits reasoningEffort for grok-4.20-0309-non-reasoning", () => {
+    const payload = buildTtfbMetricsPayload({
+      model: "grok-4.20-0309-non-reasoning",
+      ttfbMs: 1000,
+      pineconeSetupMs: 1,
+      vectorStoreSetupMs: 1,
+      chainExecutionMs: 900,
+      llmThinkTimeMs: 800,
+      tokenDeliveryMs: 10,
+      splits: {},
+      promptSizes: {},
+      usage: {},
+      requestId: "req-420",
+      questionHash: "dddddddddddd",
+    });
+    expect(payload.model).toBe("grok-4.20-0309-non-reasoning");
+    expect(payload.reasoningEffort).toBeNull();
   });
 
   test("appendTtfbMetricsFile writes JSONL in local development", () => {

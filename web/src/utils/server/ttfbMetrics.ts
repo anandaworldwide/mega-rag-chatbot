@@ -19,7 +19,7 @@
 
 import fs from "fs";
 import path from "path";
-import { resolveGrokReasoningEffort, isGrokModel } from "@/utils/server/llmProvider";
+import { grokSupportsReasoningEffort, isGrokModel, resolveGrokReasoningEffort } from "@/utils/server/llmProvider";
 
 /** Rough token estimate used elsewhere in makechain (~4 chars/token). */
 export function estimatePromptTokens(text: string): number {
@@ -233,7 +233,8 @@ export function buildTtfbMetricsPayload(params: {
   hedgeWinner?: "primary" | "hedge";
   spanFields?: Record<string, number>;
 }): TtfbMetricsPayload {
-  const reasoningEffort = isGrokModel(params.model) ? resolveGrokReasoningEffort() : null;
+  const reasoningEffort =
+    isGrokModel(params.model) && grokSupportsReasoningEffort(params.model) ? resolveGrokReasoningEffort() : null;
   return {
     source: TTFB_METRICS_SOURCE_SERVER,
     requestId: params.requestId,

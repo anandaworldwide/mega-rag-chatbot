@@ -2,6 +2,7 @@ import { ChatOpenAI } from "@langchain/openai";
 import { ChatAnthropic } from "@langchain/anthropic";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import {
+  grokSupportsReasoningEffort,
   isAnthropicModel,
   isGrokModel,
   isOpenAiGpt6Model,
@@ -9,6 +10,7 @@ import {
 } from "@/utils/server/llmModelIds";
 
 export {
+  grokSupportsReasoningEffort,
   isAnthropicModel,
   isGrokModel,
   isOpenAiGpt6Model,
@@ -99,7 +101,8 @@ export function getChatModel(options: ChatModelOptions): BaseChatModel {
       throw new Error("XAI_API_KEY is required for Grok models but is not set");
     }
 
-    const reasoningEffort = resolveGrokReasoningEffort();
+    const sendReasoningEffort = grokSupportsReasoningEffort(model);
+    const reasoningEffort = sendReasoningEffort ? resolveGrokReasoningEffort() : undefined;
     const defaultHeaders =
       promptCacheKey && promptCacheKey.trim().length > 0
         ? { "x-grok-conv-id": promptCacheKey.trim() }
@@ -113,10 +116,10 @@ export function getChatModel(options: ChatModelOptions): BaseChatModel {
         baseURL: XAI_API_BASE_URL,
         ...(defaultHeaders ? { defaultHeaders } : {}),
       },
-      // xAI Chat Completions accepts reasoning_effort for grok-4.5 (API default high; we use low for TTFB).
-      // service_tier is a request-body field; ChatOpenAI passes modelKwargs through.
+      // xAI accepts reasoning_effort on grok-4.5. API default is high. This code sends low.
+      // Models that reject the field omit it. service_tier is a request body field.
       modelKwargs: {
-        reasoning_effort: reasoningEffort,
+        ...(reasoningEffort !== undefined ? { reasoning_effort: reasoningEffort } : {}),
         ...(serviceTier ? { service_tier: serviceTier } : {}),
       },
       ...(maxTokens !== undefined ? { maxTokens } : {}),

@@ -1511,7 +1511,7 @@ Error details: ${errorString}`,
     if (modelName.toLowerCase().includes("claude")) {
       return 200000;
     }
-    // Grok 4.5 has 500k context; keep a practical RAG packing budget
+    // Grok models have a large context window. Keep a practical RAG packing budget.
     if (modelName.toLowerCase().includes("grok")) {
       return 200000;
     }

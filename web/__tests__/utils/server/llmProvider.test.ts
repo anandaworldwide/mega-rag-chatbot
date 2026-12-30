@@ -13,6 +13,7 @@ import { ChatAnthropic } from "@langchain/anthropic";
 import {
   anthropicSupportsSamplingTemperature,
   getChatModel,
+  grokSupportsReasoningEffort,
   isAnthropicModel,
   isGrokModel,
   resolveGrokReasoningEffort,
@@ -39,8 +40,14 @@ describe("llmProvider", () => {
 
   test("isGrokModel detects Grok model ids", () => {
     expect(isGrokModel("grok-4.5")).toBe(true);
+    expect(isGrokModel("grok-4.20-0309-non-reasoning")).toBe(true);
     expect(isGrokModel("Grok-Build")).toBe(true);
     expect(isGrokModel("gpt-4o")).toBe(false);
+  });
+
+  test("grokSupportsReasoningEffort is false for grok-4.20-0309-non-reasoning", () => {
+    expect(grokSupportsReasoningEffort("grok-4.20-0309-non-reasoning")).toBe(false);
+    expect(grokSupportsReasoningEffort("grok-4.5")).toBe(true);
   });
 
   test("anthropicSupportsSamplingTemperature is false for Fable/Mythos/Opus 4.7+", () => {
@@ -127,6 +134,34 @@ describe("llmProvider", () => {
     expect(ChatOpenAI).toHaveBeenCalledWith(
       expect.objectContaining({
         modelKwargs: { reasoning_effort: "low", service_tier: "priority" },
+      })
+    );
+  });
+
+  test("getChatModel omits reasoning_effort for grok-4.20-0309-non-reasoning", () => {
+    process.env.XAI_API_KEY = "xai-test-key";
+    getChatModel({
+      model: "grok-4.20-0309-non-reasoning",
+      temperature: 0.4,
+      streaming: true,
+    });
+    const call = (ChatOpenAI as unknown as jest.Mock).mock.calls[0][0];
+    expect(call.model).toBe("grok-4.20-0309-non-reasoning");
+    expect(call.modelKwargs.reasoning_effort).toBeUndefined();
+  });
+
+  test("getChatModel keeps service_tier when grok-4.20-0309-non-reasoning omits reasoning_effort", () => {
+    process.env.XAI_API_KEY = "xai-test-key";
+    getChatModel({
+      model: "grok-4.20-0309-non-reasoning",
+      temperature: 0.4,
+      streaming: true,
+      serviceTier: "priority",
+    });
+    expect(ChatOpenAI).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: "grok-4.20-0309-non-reasoning",
+        modelKwargs: { service_tier: "priority" },
       })
     );
   });

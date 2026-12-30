@@ -439,6 +439,13 @@ describe("retrievalTools", () => {
         true
       );
       expect(
+        shouldBindRetrievalTools(
+          { enableRetrievalTools: true } as SiteConfig,
+          "grok-4.20-0309-non-reasoning",
+          isAnthropic
+        )
+      ).toBe(true);
+      expect(
         shouldBindRetrievalTools({ enableRetrievalTools: true } as SiteConfig, "claude-fable-5", isAnthropic)
       ).toBe(false);
       expect(shouldBindRetrievalTools({ enableRetrievalTools: false } as SiteConfig, "gpt-4o", isAnthropic)).toBe(
