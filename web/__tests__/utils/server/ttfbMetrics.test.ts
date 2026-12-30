@@ -161,8 +161,38 @@ describe("ttfbMetrics", () => {
     expect(payload.source).toBe("server");
     expect(payload.hedgeFired).toBe(false);
     expect(payload.hedgeWinner).toBe("primary");
+    expect(payload.hedgeCalls).toEqual([]);
     expect(payload.authMs).toBe(12);
     expect(JSON.stringify(payload)).not.toContain("What is karma");
+  });
+
+  test("buildTtfbMetricsPayload keeps top-level hedge fields and lists every call", () => {
+    const payload = buildTtfbMetricsPayload({
+      model: "grok-4.5",
+      ttfbMs: 100,
+      pineconeSetupMs: 1,
+      vectorStoreSetupMs: 1,
+      chainExecutionMs: 90,
+      llmThinkTimeMs: 80,
+      tokenDeliveryMs: 10,
+      splits: {},
+      promptSizes: {},
+      usage: {},
+      requestId: "req-hedge",
+      questionHash: "dddddddddddd",
+      hedgeFired: true,
+      hedgeWinner: "hedge",
+      hedgeCalls: [
+        { name: "answer", fired: true, winner: "primary", firstTokenMs: 21000 },
+        { name: "followUp", fired: true, winner: "hedge", firstTokenMs: 1200 },
+      ],
+    });
+    expect(payload.hedgeFired).toBe(true);
+    expect(payload.hedgeWinner).toBe("hedge");
+    expect(payload.hedgeCalls).toEqual([
+      { name: "answer", fired: true, winner: "primary", firstTokenMs: 21000 },
+      { name: "followUp", fired: true, winner: "hedge", firstTokenMs: 1200 },
+    ]);
   });
 
   test("appendTtfbMetricsFile writes JSONL in local development", () => {

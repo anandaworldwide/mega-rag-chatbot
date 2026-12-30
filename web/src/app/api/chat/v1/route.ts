@@ -95,6 +95,7 @@ import { updateUserActivity } from "@/utils/server/userActivityUtils";
 import { ModelPerformanceRecordContext, ModelPerformanceTracker } from "@/utils/server/modelPerformanceUtils";
 import type { RetrievalToolCallLog } from "@/utils/server/retrievalToolCallLog";
 import { buildTtfbMetricsPayload, logTtfbMetrics, resolveTtfbExperiment } from "@/utils/server/ttfbMetrics";
+import type { HedgeCallMetrics } from "@/utils/server/firstTokenHedge";
 import { RequestSpanRecorder } from "@/utils/server/requestSpanRecorder";
 import { computeStreamRate } from "@/utils/server/streamRate";
 import { hashQuestion } from "@/utils/server/questionHash";
@@ -182,6 +183,7 @@ interface TimingMetrics {
   totalCharacters?: number;
   hedgeFired?: boolean;
   hedgeWinner?: "primary" | "hedge";
+  hedgeCalls?: HedgeCallMetrics[];
   spanRecorder?: RequestSpanRecorder;
 }
 
@@ -1470,6 +1472,7 @@ async function logPerformanceMetrics(
       tokensPerSecond: context.tokensPerSecond || 0,
       hedgeFired: metrics.hedgeFired === true,
       hedgeWinner: metrics.hedgeWinner === "hedge" ? "hedge" : "primary",
+      hedgeCalls: metrics.hedgeCalls,
       spanFields,
     });
     logTtfbMetrics(ttfbPayload);

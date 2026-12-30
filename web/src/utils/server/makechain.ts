@@ -47,13 +47,33 @@ import {
 } from "@/utils/server/ttfbMetrics";
 import { markSpanEnd, markSpanStart } from "@/utils/server/requestSpanRecorder";
 import { computeStreamRate } from "@/utils/server/streamRate";
-import { consumeHedgedStream, HEDGE_FIRST_TOKEN_MS, type HedgeDecision } from "@/utils/server/firstTokenHedge";
+import {
+  consumeHedgedStream,
+  HEDGE_FIRST_TOKEN_MS,
+  type HedgeCallMetrics,
+  type HedgeDecision,
+} from "@/utils/server/firstTokenHedge";
 import { runWithQueryEmbeddingCache } from "@/utils/server/queryEmbedding";
+import { extractGeoToolCalls, extractStreamedTextDelta } from "@/utils/server/geoToolCalls";
 
-function recordHedgeDecision(timingMetrics: Record<string, unknown> | undefined, decision: HedgeDecision): void {
+function recordHedgeDecision(
+  timingMetrics: Record<string, unknown> | undefined,
+  decision: HedgeDecision,
+  callName: string
+): void {
   if (!timingMetrics) {
     return;
   }
+  const entry: HedgeCallMetrics = {
+    name: callName,
+    fired: decision.hedgeFired,
+    winner: decision.hedgeWinner,
+    firstTokenMs: decision.firstTokenMs,
+  };
+  const existing = Array.isArray(timingMetrics.hedgeCalls)
+    ? (timingMetrics.hedgeCalls as HedgeCallMetrics[])
+    : [];
+  timingMetrics.hedgeCalls = [...existing, entry];
   timingMetrics.hedgeFired = decision.hedgeFired;
   timingMetrics.hedgeWinner = decision.hedgeWinner;
 }
@@ -106,7 +126,8 @@ export async function streamHedgedAnswer(
   messages: unknown,
   timingMetrics: Record<string, unknown> | undefined,
   onChunk: (chunk: unknown) => void | Promise<void>,
-  delayMs: number = HEDGE_FIRST_TOKEN_MS
+  delayMs: number = HEDGE_FIRST_TOKEN_MS,
+  callName: string = "answer"
 ): Promise<unknown> {
   let assembled: { concat?: (chunk: unknown) => unknown } | null = null;
   const decision = await consumeHedgedStream({
@@ -121,12 +142,13 @@ export async function streamHedgedAnswer(
       })();
     },
     extractText: (chunk) => extractStreamedTextDelta(chunk) || "",
+    hasToolCalls: (chunk) => extractGeoToolCalls(chunk).length > 0,
     onChunk: async (chunk) => {
       assembled = assembled?.concat ? (assembled.concat(chunk) as typeof assembled) : (chunk as typeof assembled);
       await onChunk(chunk);
     },
   });
-  recordHedgeDecision(timingMetrics, decision);
+  recordHedgeDecision(timingMetrics, decision, callName);
   return assembled;
 }
 
@@ -163,7 +185,6 @@ import { BaseCallbackHandler } from "@langchain/core/callbacks/base";
 import { SiteConfig as AppSiteConfig, LibraryConfigEntry } from "@/types/siteConfig";
 import { ChatMessage, convertChatHistory } from "@/utils/shared/chatHistory";
 import { NextRequest } from "next/server";
-import { extractGeoToolCalls, extractStreamedTextDelta } from "@/utils/server/geoToolCalls";
 import { stripQuotedTitlesFromAttributionLines } from "@/utils/server/quoteAttribution";
 import {
   buildRetrievalReinvokeMessages,
@@ -1665,15 +1686,22 @@ Error details: ${errorString}`,
         ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
       };
       const handlers = tokenHandlersFromConfig(config);
-      return streamHedgedAnswer(streamModel, promptValue, timingMetrics, async (chunk) => {
-        const text = extractStreamedTextDelta(chunk);
-        if (!text) {
-          return;
-        }
-        for (const handler of handlers) {
-          await handler(text);
-        }
-      });
+      return streamHedgedAnswer(
+        streamModel,
+        promptValue,
+        timingMetrics,
+        async (chunk) => {
+          const text = extractStreamedTextDelta(chunk);
+          if (!text) {
+            return;
+          }
+          for (const handler of handlers) {
+            await handler(text);
+          }
+        },
+        HEDGE_FIRST_TOKEN_MS,
+        "answer"
+      );
     }),
   ]);
 
@@ -2583,7 +2611,9 @@ export async function setupAndExecuteLanguageModelChain(
                 } else {
                   recoveryBuffered += text;
                 }
-              }
+              },
+              HEDGE_FIRST_TOKEN_MS,
+              "recovery"
             );
           } catch (error) {
             if (!forcedGate?.hasReleased()) {
@@ -2938,7 +2968,9 @@ export async function setupAndExecuteLanguageModelChain(
                     return;
                   }
                   emitVisibleAnswerToken(text);
-                }
+                },
+                HEDGE_FIRST_TOKEN_MS,
+                "followUp"
               );
             } catch (error) {
               if (!followUpGate?.hasReleased()) {
