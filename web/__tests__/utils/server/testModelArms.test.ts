@@ -140,6 +140,19 @@ describe("testModelArms", () => {
     expect(human).not.toContain("# Final Reminder");
   });
 
+  test("arm G enables the answer-model guard on D settings", () => {
+    const result = resolveTestArmFromBody({ testArm: "G", testRunId: "run-1" }, { nonce: "n1" });
+    expect(result.ok).toBe(true);
+    if (result.ok && result.turn) {
+      expect(result.turn.model).toBe("grok-4.20-0309-non-reasoning");
+      expect(result.turn.omitReasoningEffort).toBe(true);
+      expect(result.turn.pinServiceTier).toBe(true);
+      expect(result.turn.finalReminder).toBe(false);
+      expect(result.turn.answerModelGuard).toBe(true);
+      expect(result.turn.promptCacheKey).toContain("test-arms:G:");
+    }
+  });
+
   test("cache bust prefix is prepended at the start of the prompt", () => {
     const prefix = buildTestCacheBustPrefix({ arm: "A", testRunId: "r", nonce: "abc" });
     expect(applyTestCacheBust("SYSTEM BODY", prefix)).toBe(`${prefix}SYSTEM BODY`);
@@ -150,11 +163,12 @@ describe("testModelArms", () => {
     expect(buildTestExperimentTag("B", "harness-9")).toBe("model-arms-dec30:B:harness-9");
   });
 
-  test("isTestArmId accepts A-F only", () => {
+  test("isTestArmId accepts A-G only", () => {
     expect(isTestArmId("A")).toBe(true);
     expect(isTestArmId("E")).toBe(true);
     expect(isTestArmId("F")).toBe(true);
-    expect(isTestArmId("G")).toBe(false);
+    expect(isTestArmId("G")).toBe(true);
+    expect(isTestArmId("H")).toBe(false);
     expect(isTestArmId("a")).toBe(false);
   });
 
@@ -198,10 +212,10 @@ describe("testModelArms", () => {
     ]);
   });
 
-  test("preview valid testArm uses query-test-arms-r2 bucket of 200", async () => {
+  test("preview valid testArm uses query-test-arms-r4 bucket of 150", async () => {
     const previewEnv = { VERCEL_ENV: "preview" } as NodeJS.ProcessEnv;
-    expect(TEST_ARMS_RATE_LIMIT_NAME).toBe("query-test-arms-r2");
-    expect(TEST_ARMS_RATE_LIMIT_MAX).toBe(200);
+    expect(TEST_ARMS_RATE_LIMIT_NAME).toBe("query-test-arms-r4");
+    expect(TEST_ARMS_RATE_LIMIT_MAX).toBe(150);
     expect(testArmRateLimitBucketFromBody({ testArm: "A", testRunId: "run-1" }, previewEnv)).toEqual({
       name: TEST_ARMS_RATE_LIMIT_NAME,
       max: TEST_ARMS_RATE_LIMIT_MAX,
@@ -218,8 +232,8 @@ describe("testModelArms", () => {
       }),
     };
     await expect(resolvePreviewTestArmRateLimitBucket(req, previewEnv)).resolves.toEqual({
-      name: "query-test-arms-r2",
-      max: 200,
+      name: "query-test-arms-r4",
+      max: 150,
     });
     expect(originalJsonCalls).toBe(0);
   });

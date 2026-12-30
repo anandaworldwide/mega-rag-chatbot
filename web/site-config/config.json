@@ -166,6 +166,13 @@
     "enableApplySuggestions": true,
     "temperature": 0.4,
     "modelName": "grok-4.5",
+    "answerModelGuard": {
+      "enabled": false,
+      "guardedModel": "grok-4.5",
+      "defaultModel": "grok-4.20-0309-non-reasoning",
+      "classifierInstructionsFile": "answer-model-guard-classifier-v1.txt",
+      "finalReminderFile": "answer-model-guard-reminder.txt"
+    },
     "enableGeoAwareness": true,
     "enableGeographicLocationCheck": true,
     "enableRetrievalTools": true,

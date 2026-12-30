@@ -22,8 +22,8 @@ export type {
 } from "@/types/testArmMetrics";
 
 export const TEST_ARMS_EXPERIMENT_PREFIX = "model-arms-dec30";
-export const TEST_ARMS_RATE_LIMIT_NAME = "query-test-arms-r2";
-export const TEST_ARMS_RATE_LIMIT_MAX = 200;
+export const TEST_ARMS_RATE_LIMIT_NAME = "query-test-arms-r4";
+export const TEST_ARMS_RATE_LIMIT_MAX = 150;
 
 export type TestTurnRuntime = {
   arm: TestArmId;
@@ -37,8 +37,12 @@ export type TestTurnRuntime = {
   cacheBustPrefix: string;
   promptCacheKey: string;
   nonce: string;
-  /** Arm F only: verbatim final-reminder block on every answer-model call. */
+  /** Insert the final-reminder block on every answer-model call. */
   finalReminder: boolean;
+  /** Reminder text when finalReminder is true. Arm F uses TEST_ARM_F_FINAL_REMINDER. */
+  finalReminderText?: string;
+  /** Preview arm G: run the site answer-model guard for this turn. */
+  answerModelGuard?: boolean;
 };
 
 export type ResolveTestArmResult =
@@ -46,7 +50,7 @@ export type ResolveTestArmResult =
   | { ok: true; turn: TestTurnRuntime }
   | { ok: false; error: string };
 
-const TEST_ARM_IDS: readonly TestArmId[] = ["A", "B", "C", "D", "E", "F"];
+const TEST_ARM_IDS: readonly TestArmId[] = ["A", "B", "C", "D", "E", "F", "G"];
 const MAX_TEST_RUN_ID_LENGTH = 128;
 
 /** Exact ids from xAI GET /v1/language-models and OpenAI model docs. */
@@ -57,6 +61,7 @@ export const TEST_ARM_MODELS = {
   D: "grok-4.20-0309-non-reasoning",
   E: "gpt-6-luna",
   F: "grok-4.20-0309-non-reasoning",
+  G: "grok-4.20-0309-non-reasoning",
 } as const;
 
 /** Verbatim arm-F reminder. Inserted after retrieved context, before Question. */
@@ -169,6 +174,14 @@ function armConfig(arm: TestArmId): Pick<
         serviceTier: null,
         pinServiceTier: true,
       };
+    case "G":
+      return {
+        model: TEST_ARM_MODELS.G,
+        reasoningEffort: null,
+        omitReasoningEffort: true,
+        serviceTier: null,
+        pinServiceTier: true,
+      };
   }
 }
 
@@ -184,7 +197,7 @@ export function resolveTestArmFromBody(
     return { ok: true, turn: null };
   }
   if (!isTestArmId(body.testArm)) {
-    return { ok: false, error: 'Unknown testArm. Expected "A", "B", "C", "D", "E", or "F".' };
+    return { ok: false, error: 'Unknown testArm. Expected "A", "B", "C", "D", "E", "F", or "G".' };
   }
   if (typeof body.testRunId !== "string" || body.testRunId.trim().length === 0) {
     return { ok: false, error: "testRunId is required when testArm is set" };
@@ -207,6 +220,8 @@ export function resolveTestArmFromBody(
       cacheBustPrefix: buildTestCacheBustPrefix({ arm, testRunId, nonce }),
       promptCacheKey: `test-arms:${arm}:${testRunId}:${nonce}`,
       finalReminder: arm === "F",
+      ...(arm === "F" ? { finalReminderText: TEST_ARM_F_FINAL_REMINDER } : {}),
+      ...(arm === "G" ? { answerModelGuard: true } : {}),
     },
   };
 }
@@ -351,6 +366,11 @@ export type TestUsageBag = {
   rephrased?: boolean;
   finalReminderApplied?: boolean;
   finalReminderCalls?: number;
+  routedModel?: string | null;
+  guardRoute?: "guarded" | "default";
+  guardStatus?: string;
+  classifierMs?: number;
+  guardWaitMs?: number;
 };
 
 export function recordTestModelCall(
@@ -365,7 +385,7 @@ export function recordTestModelCall(
   const usage: TtfbProviderUsage = extractProviderUsage(message);
   const returned = extractReturnedProviderFields(message);
   const costUsd = estimateCostUsd({
-    model: requestedModel,
+    model: timingMetrics.routedModel || requestedModel,
     promptTokens: usage.promptTokens,
     cachedTokens: usage.cachedTokens,
     completionTokens: usage.completionTokens,
@@ -451,6 +471,11 @@ export function buildTestMetricsPayload(params: {
     calls: TestModelCallDetail[];
     finalReminderApplied?: boolean;
     finalReminderCalls?: number;
+    routedModel?: string | null;
+    guardRoute?: "guarded" | "default";
+    guardStatus?: string;
+    classifierMs?: number;
+    guardWaitMs?: number;
   };
   hedgeFired: boolean;
   hedgeWinner: "primary" | "hedge";
@@ -494,5 +519,14 @@ export function buildTestMetricsPayload(params: {
     calls: params.usage.calls,
     finalReminderApplied: params.usage.finalReminderApplied === true,
     finalReminderCalls: Number(params.usage.finalReminderCalls) || 0,
+    ...(params.turn.answerModelGuard
+      ? {
+          guardRoute: params.usage.guardRoute,
+          guardStatus: params.usage.guardStatus as TestMetricsPayload["guardStatus"],
+          classifierMs: Number(params.usage.classifierMs) || 0,
+          guardWaitMs: Number(params.usage.guardWaitMs) || 0,
+          routedModel: params.usage.routedModel || params.turn.model,
+        }
+      : {}),
   };
 }

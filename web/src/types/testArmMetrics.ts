@@ -1,4 +1,8 @@
-export type TestArmId = "A" | "B" | "C" | "D" | "E" | "F";
+export type TestArmId = "A" | "B" | "C" | "D" | "E" | "F" | "G";
+
+export type GuardRoute = "guarded" | "default";
+
+export type GuardClassifierStatus = "ok" | "timeout" | "error" | "unparseable" | "empty";
 
 export type GrokReasoningEffortOverride = "none" | "low";
 
@@ -57,4 +61,9 @@ export type TestMetricsPayload = {
   calls: TestModelCallDetail[];
   finalReminderApplied: boolean;
   finalReminderCalls: number;
+  guardRoute?: GuardRoute;
+  guardStatus?: GuardClassifierStatus;
+  classifierMs?: number;
+  guardWaitMs?: number;
+  routedModel?: string;
 };

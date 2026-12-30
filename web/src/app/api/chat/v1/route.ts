@@ -408,7 +408,7 @@ async function validateAndPreprocessInput(
 
 async function applyRateLimiting(req: NextRequest, siteConfig: SiteConfig): Promise<NextResponse | null> {
   // Auth already ran. Preview + valid testArm uses a separate Firestore doc
-  // (`query-test-arms-r2`) so the shared production `query` counter is untouched.
+  // (`query-test-arms-r4`) so the shared production `query` counter is untouched.
   // Same get+set/update round trip; only the document id and max change.
   const testArmBucket = await resolvePreviewTestArmRateLimitBucket(req);
   const isAllowed = await genericRateLimiter(
@@ -1238,6 +1238,9 @@ async function handleChatRequest(req: NextRequest, token: JwtPayload, spans: Req
             )
           );
         // --- End of Encapsulated Call ---
+        if (typeof model === "string" && model.trim()) {
+          modelName = model;
+        }
         timingMetrics.answerStreamingComplete = Date.now();
 
         if (!sanitizedInput.temporarySession && sanitizedInput.convId && !conversationId) {

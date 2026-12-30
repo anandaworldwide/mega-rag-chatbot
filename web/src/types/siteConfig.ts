@@ -100,6 +100,17 @@ export interface SiteConfig {
   defaultNumSources?: number;
   temperature?: number; // Added for LLM temperature setting
   modelName?: string; // Added for LLM model selection
+  /**
+   * Optional answer-model routing. Off unless `enabled` is true, or a preview
+   * test arm turns it on. Site config only. No environment variable.
+   */
+  answerModelGuard?: {
+    enabled?: boolean;
+    guardedModel: string;
+    defaultModel: string;
+    classifierInstructionsFile: string;
+    finalReminderFile: string;
+  };
   showRelatedQuestions?: boolean; // Added to control visibility of related questions
   enableGeoAwareness?: boolean; // Added for geo-awareness functionality
   /**

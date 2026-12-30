@@ -32,6 +32,7 @@ import {
   applyTestCacheBust,
   buildTestMetricsPayload,
   contentHasFinalReminder,
+  grokModelOmitsReasoningEffort,
   insertFinalReminderBeforeQuestion,
   noteFinalReminderApplied,
   recordTestModelCall,
@@ -41,6 +42,10 @@ import {
   type TestTurnRuntime,
   type TestUsageBag,
 } from "@/utils/server/testModelArms";
+import {
+  startAnswerModelGuard,
+  type AnswerModelGuardDecision,
+} from "@/utils/server/answerModelGuard";
 import {
   isOpenAiGpt6Model,
   OPENAI_FAST_MODEL,
@@ -106,7 +111,8 @@ function applyArmFFinalReminder<T>(promptValue: T, timingMetrics: Record<string,
   if (typeof humanContent !== "string" || contentHasFinalReminder(humanContent)) {
     return promptValue;
   }
-  const nextHuman = insertFinalReminderBeforeQuestion(humanContent, TEST_ARM_F_FINAL_REMINDER);
+  const reminder = turn.finalReminderText || TEST_ARM_F_FINAL_REMINDER;
+  const nextHuman = insertFinalReminderBeforeQuestion(humanContent, reminder);
   if (nextHuman === humanContent) {
     return promptValue;
   }
@@ -187,7 +193,12 @@ export async function streamHedgedAnswer(
   recordHedgeDecision(timingMetrics, decision);
   const testTurn = testTurnFromTiming(timingMetrics as Record<string, unknown> | undefined);
   if (testTurn) {
-    recordTestModelCall(timingMetrics as TestUsageBag, assembled, "answer_stream", testTurn.model);
+    recordTestModelCall(
+      timingMetrics as TestUsageBag,
+      assembled,
+      "answer_stream",
+      (timingMetrics as TestUsageBag)?.routedModel || testTurn.model
+    );
   }
   return assembled;
 }
@@ -802,18 +813,25 @@ export const makeChain = async (
   cachedRag?: CachedRagContext,
   onRagReady?: (ctx: CachedRagContext) => void
 ) => {
-  const { model, temperature, label, serviceTier, reasoningEffort, omitReasoningEffort } = modelConfig;
+  const { temperature, label, serviceTier, reasoningEffort, omitReasoningEffort } = modelConfig;
+  let model = modelConfig.model;
   const testCacheBustPrefix = testTurnFromTiming(timingMetrics)?.cacheBustPrefix;
-  const answerChatOptions = () => ({
-    temperature,
-    model,
-    streaming: true as const,
-    ...(promptCacheKey ? { promptCacheKey } : {}),
-    ...(serviceTier ? { serviceTier } : {}),
-    ...(reasoningEffort ? { reasoningEffort } : {}),
-    ...(omitReasoningEffort ? { omitReasoningEffort: true } : {}),
-  });
+  const answerChatOptions = () => {
+    const turn = testTurnFromTiming(timingMetrics);
+    return {
+      temperature,
+      model,
+      streaming: true as const,
+      ...(promptCacheKey ? { promptCacheKey } : {}),
+      ...(serviceTier ? { serviceTier } : {}),
+      ...(turn?.reasoningEffort ? { reasoningEffort: turn.reasoningEffort } : {}),
+      ...(turn?.omitReasoningEffort ? { omitReasoningEffort: true } : {}),
+      ...(!turn && reasoningEffort ? { reasoningEffort } : {}),
+      ...(!turn && omitReasoningEffort ? { omitReasoningEffort: true } : {}),
+    };
+  };
   let answerModel: BaseLanguageModel; // Renamed for clarity
+  let ensureAnswerModelFn: (() => Promise<BaseLanguageModel>) | null = null;
   let rephraseModel: BaseLanguageModel; // New model for rephrasing
   let activeInitModel = rephraseModelConfig.model;
   let isLocationQuery = false; // Flag to track if this is a location query
@@ -947,60 +965,94 @@ export const makeChain = async (
     }
 
     activeInitModel = model;
-    const baseAnswerModel = getChatModel(answerChatOptions());
-
-    // Retrieval tools: bound for non-Anthropic models when enabled.
-    // Guidance is always answer-first; tools still bind for intentional expansion.
+    let geoConfirmed = false;
     const bindRetrievalTools = shouldBindRetrievalTools(siteConfig, model, isAnthropicModel);
+    let ensureAnswerModelPromise: Promise<BaseLanguageModel> | null = null;
 
-    const toolsToBind: any[] = [];
-    if (shouldUseGeoTools && geoTools.length > 0 && request) {
-      toolsToBind.push(...geoTools);
-    }
-    if (bindRetrievalTools) {
-      toolsToBind.push(...RETRIEVAL_TOOL_DEFINITIONS);
-    }
-
-    if (toolsToBind.length > 0) {
-      answerModel = bindFirstAnswerTurnTools(baseAnswerModel, toolsToBind, model) as BaseLanguageModel;
-
-      if (shouldUseGeoTools) {
-        console.log(
-          "✅ Geo-awareness tools conditionally bound to chat model for location query:",
-          originalQuestion?.substring(0, 100),
-          `(model=${model})`
-        );
-        // Status only — must not be a token (would falsely start TTFB / chars/sec clocks)
-        if (sendData) {
-          sendData({
-            status: "searching_locations",
-            isLocationQuery: true,
-          });
+    const applyGuardDecision = (decision: AnswerModelGuardDecision) => {
+      model = decision.model;
+      if (timingMetrics) {
+        timingMetrics.routedModel = decision.model;
+        timingMetrics.guardRoute = decision.route;
+        timingMetrics.guardStatus = decision.status;
+        timingMetrics.classifierMs = decision.classifierMs;
+      }
+      const turn = testTurnFromTiming(timingMetrics);
+      if (turn) {
+        turn.finalReminder = decision.applyFinalReminder;
+        if (decision.applyFinalReminder) {
+          turn.finalReminderText = decision.reminderText;
+        }
+        if (decision.route === "guarded") {
+          turn.omitReasoningEffort = false;
+          turn.reasoningEffort = "low";
+        } else {
+          turn.omitReasoningEffort = grokModelOmitsReasoningEffort(decision.model);
+          turn.reasoningEffort = turn.omitReasoningEffort ? null : turn.reasoningEffort;
         }
       }
-      if (bindRetrievalTools) {
-        console.log(`✅ Retrieval tools bound to chat model (model=${model})`);
+      if (sendData) {
+        sendData({ model: decision.model });
       }
-    } else {
-      answerModel = baseAnswerModel as BaseLanguageModel;
+    };
+
+    const ensureAnswerModel = async (): Promise<BaseLanguageModel> => {
+      if (ensureAnswerModelPromise) {
+        return ensureAnswerModelPromise;
+      }
+      ensureAnswerModelPromise = (async () => {
+        const guardPromise = timingMetrics?._answerModelGuardPromise as
+          | Promise<AnswerModelGuardDecision>
+          | null
+          | undefined;
+        if (guardPromise) {
+          const waitStart = Date.now();
+          const decision = await guardPromise;
+          if (timingMetrics) {
+            timingMetrics.guardWaitMs = Date.now() - waitStart;
+          }
+          applyGuardDecision(decision);
+        }
+
+        const baseAnswerModel = getChatModel(answerChatOptions());
+        const toolsToBind: any[] = [];
+        if ((shouldUseGeoTools || geoConfirmed) && geoTools.length > 0 && request) {
+          toolsToBind.push(...geoTools);
+        }
+        if (bindRetrievalTools) {
+          toolsToBind.push(...RETRIEVAL_TOOL_DEFINITIONS);
+        }
+        if (toolsToBind.length > 0) {
+          answerModel = bindFirstAnswerTurnTools(baseAnswerModel, toolsToBind, model) as BaseLanguageModel;
+          if (shouldUseGeoTools || geoConfirmed) {
+            console.log(
+              "✅ Geo-awareness tools conditionally bound to chat model for location query:",
+              originalQuestion?.substring(0, 100),
+              `(model=${model})`
+            );
+          }
+          if (bindRetrievalTools) {
+            console.log(`✅ Retrieval tools bound to chat model (model=${model})`);
+          }
+        } else {
+          answerModel = baseAnswerModel as BaseLanguageModel;
+        }
+        return answerModel;
+      })();
+      return ensureAnswerModelPromise;
+    };
+
+    if (shouldUseGeoTools && sendData) {
+      sendData({
+        status: "searching_locations",
+        isLocationQuery: true,
+      });
     }
 
     if (candidateLocationQuery && pendingLocationCheck) {
       confirmDeferredGeoPath = () => {
         isLocationQuery = true;
-        const geoAnswerModel = getChatModel(answerChatOptions());
-        const deferredTools: any[] = [];
-        if (geoTools.length > 0 && request) {
-          deferredTools.push(...geoTools);
-        }
-        if (bindRetrievalTools) {
-          deferredTools.push(...RETRIEVAL_TOOL_DEFINITIONS);
-        }
-        if (deferredTools.length > 0) {
-          answerModel = bindFirstAnswerTurnTools(geoAnswerModel, deferredTools, model) as BaseLanguageModel;
-        } else {
-          answerModel = geoAnswerModel as BaseLanguageModel;
-        }
+        geoConfirmed = true;
         console.log(
           "✅ Geo-awareness tools bound after location check:",
           originalQuestion?.substring(0, 100),
@@ -1017,6 +1069,7 @@ export const makeChain = async (
 
     // Capture shouldUseGeoTools for use in retrieval sequence
     isLocationQuery = shouldUseGeoTools;
+    ensureAnswerModelFn = ensureAnswerModel;
   } catch (error) {
     const errorMsg = `Failed to initialize models: ${error}`;
     console.error(errorMsg, error);
@@ -1713,14 +1766,15 @@ Error details: ${errorString}`,
       };
     },
     answerPrompt,
-    (promptValue: unknown) => {
+    (promptValue: unknown) => promptValue,
+    RunnableLambda.from(async (promptValue: unknown, config?: { callbacks?: unknown }) => {
+      if (ensureAnswerModelFn) {
+        await ensureAnswerModelFn();
+      }
       if (timingMetrics) {
         timingMetrics.answerModelStart = Date.now();
       }
       markSpanStart(timingMetrics, "answerModelWait");
-      return applyArmFFinalReminder(promptValue, timingMetrics);
-    },
-    RunnableLambda.from(async (promptValue: unknown, config?: { callbacks?: unknown }) => {
       const streamModel = answerModel as unknown as {
         stream: (
           messages: unknown,
@@ -1728,7 +1782,11 @@ Error details: ${errorString}`,
         ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
       };
       const handlers = tokenHandlersFromConfig(config);
-      return streamHedgedAnswer(streamModel, promptValue, timingMetrics, async (chunk) => {
+      return streamHedgedAnswer(
+        streamModel,
+        applyArmFFinalReminder(promptValue, timingMetrics),
+        timingMetrics,
+        async (chunk) => {
         const text = extractStreamedTextDelta(chunk);
         if (!text) {
           return;
@@ -2155,8 +2213,19 @@ export async function setupAndExecuteLanguageModelChain(
     sendData(data);
   };
 
-  // Expose the answer model early so the admin UI can show it while streaming
-  sendData({ model: modelName });
+  const guardPromise = startAnswerModelGuard({
+    siteConfig,
+    testTurn,
+    question: sanitizedQuestion,
+    history,
+  });
+  if (timingMetrics && guardPromise) {
+    timingMetrics._answerModelGuardPromise = guardPromise;
+  }
+
+  if (!guardPromise) {
+    sendData({ model: modelName });
+  }
 
   // Send site ID immediately
   if (siteConfig?.siteId) {
@@ -2193,14 +2262,17 @@ export async function setupAndExecuteLanguageModelChain(
       execute: async ({ usePriorityTier }) => {
       streamingDeadline.reset();
       const serviceTier = resolveTestServiceTier(testTurn, usePriorityTier);
-      const retryAnswerChatOptions = {
-        temperature,
-        model: modelName,
-        streaming: true as const,
-        ...(effectivePromptCacheKey ? { promptCacheKey: effectivePromptCacheKey } : {}),
-        ...(serviceTier ? { serviceTier } : {}),
-        ...(testTurn?.reasoningEffort ? { reasoningEffort: testTurn.reasoningEffort } : {}),
-        ...(testTurn?.omitReasoningEffort ? { omitReasoningEffort: true } : {}),
+      const retryAnswerChatOptions = () => {
+        const routed = (timingMetrics?.routedModel as string | undefined) || modelName;
+        return {
+          temperature,
+          model: routed,
+          streaming: true as const,
+          ...(effectivePromptCacheKey ? { promptCacheKey: effectivePromptCacheKey } : {}),
+          ...(serviceTier ? { serviceTier } : {}),
+          ...(testTurn?.reasoningEffort ? { reasoningEffort: testTurn.reasoningEffort } : {}),
+          ...(testTurn?.omitReasoningEffort ? { omitReasoningEffort: true } : {}),
+        };
       };
       const chain = await makeChain(
         retriever,
@@ -2606,7 +2678,7 @@ export async function setupAndExecuteLanguageModelChain(
             activeFiltersSummary,
             allowMoreTools: false,
           });
-          const answerOnlyModel = getChatModel(retryAnswerChatOptions);
+          const answerOnlyModel = getChatModel(retryAnswerChatOptions());
           answerModelUsed = modelName;
           if (!keepVisibleAnswer) {
             techniqueRefusalFilter.reset();
@@ -2895,7 +2967,7 @@ export async function setupAndExecuteLanguageModelChain(
 
             // Follow-up answer turn after tools run. Do not bind get_user_location again.
             // Geo: no RAG sources (centers only). Retrieval: merge tool docs into context and answer.
-            let nextModel = getChatModel(retryAnswerChatOptions);
+            let nextModel = getChatModel(retryAnswerChatOptions());
             answerModelUsed = modelName;
 
             // Only allow another retrieval tool round when the last round returned nothing usable,
@@ -3327,6 +3399,11 @@ export async function setupAndExecuteLanguageModelChain(
             calls: usageBag.testCalls || [],
             finalReminderApplied: usageBag.finalReminderApplied === true,
             finalReminderCalls: Number(usageBag.finalReminderCalls) || 0,
+            routedModel: (usageBag.routedModel as string | undefined) || testTurn.model,
+            guardRoute: usageBag.guardRoute as TestUsageBag["guardRoute"],
+            guardStatus: usageBag.guardStatus,
+            classifierMs: Number(usageBag.classifierMs) || 0,
+            guardWaitMs: Number(usageBag.guardWaitMs) || 0,
           },
           hedgeFired: timingMetrics?.hedgeFired === true,
           hedgeWinner: timingMetrics?.hedgeWinner === "hedge" ? "hedge" : "primary",
